@@ -28,6 +28,18 @@ int disk_fs_read_file(const char *path, char *buffer, int max_size)
     return fat32_read_file(path, buffer, max_size);
 }
 
+int disk_fs_write_file(const char *path, const char *buffer, int size)
+{
+    if (!g_disk_fs_ready || !path || !buffer || size < 0)
+        return -1;
+    return fat32_write_file(path, buffer, size);
+}
+
+int disk_fs_is_ready(void)
+{
+    return g_disk_fs_ready;
+}
+
 int disk_fs_list_root(char *buffer, int max_size)
 {
     fat32_direntry_t entries[16];

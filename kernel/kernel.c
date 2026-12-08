@@ -23,6 +23,7 @@
 #include "../include/disk_fs.h"
 #include "../include/multiboot.h"
 #include "../include/framebuffer.h"
+#include "../include/xhci.h"
 
 /* External: System Integration */
 extern int nebula_system_init(void);
@@ -449,15 +450,10 @@ if (nvidia_fb_init() == 0) {
     serial_write_line("[nebula] user runtime ready");
 
     /* 7. Minimal desktop layout for early UI test */
-    dbg("F: usb_mouse_init");
-    usb_mouse_init();
+    dbg("F: xhci_probe");
+    (void)xhci_probe();
 
-    dbg("G: usb_mouse_probe");
-    if (usb_mouse_probe() == 0) {
-        serial_write_line("[nebula] usb mouse ready");
-    }
-
-    dbg("H: mouse_init");
+    dbg("G: mouse_init");
     mouse_init();
 
     dbg("I: desktop_render");

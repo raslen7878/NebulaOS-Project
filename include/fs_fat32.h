@@ -43,6 +43,7 @@ int fat32_init(void);
 
 /* قراءة ملف */
 int fat32_read_file(const char *path, char *buffer, int max_size);
+int fat32_write_file(const char *path, const char *buffer, int size);
 
 /* قراءة محتويات مجلد */
 int fat32_list_dir(const char *path, fat32_direntry_t *entries, int max_entries);

@@ -11,6 +11,8 @@
 
 int disk_fs_init(void);
 int disk_fs_read_file(const char *path, char *buffer, int max_size);
+int disk_fs_write_file(const char *path, const char *buffer, int size);
+int disk_fs_is_ready(void);
 int disk_fs_list_root(char *buffer, int max_size);
 int disk_fs_get_volume_label(char *label, int max_len);
 

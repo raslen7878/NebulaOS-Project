@@ -1,18 +1,26 @@
 /*
  * NebulaOS Boot Entry Point
- * Multiboot 1 compliant - the bootloader reads the ELF program headers
- * (no address fields, no video mode request).
+ * Multiboot 1 compliant - ask GRUB for a 32-bit linear graphics mode.
  */
 .section .multiboot, "a"
 .align 4
 
 #define MULTIBOOT_MAGIC     0x1BADB002
-#define MULTIBOOT_FLAGS     0x00000003   /* bit 0 = align modules, bit 1 = memory info */
+#define MULTIBOOT_FLAGS     0x00000007   /* modules, memory info, and video mode request */
 #define MULTIBOOT_CHECKSUM  -(MULTIBOOT_MAGIC + MULTIBOOT_FLAGS)
 
 .long MULTIBOOT_MAGIC
 .long MULTIBOOT_FLAGS
 .long MULTIBOOT_CHECKSUM
+.long 0             /* reserved address fields (flag bit 16 is clear) */
+.long 0
+.long 0
+.long 0
+.long 0
+.long 0             /* mode_type: linear graphics */
+.long 1024           /* preferred width */
+.long 768            /* preferred height */
+.long 32             /* preferred color depth */
 
 .section .data
 .align 4

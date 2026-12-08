@@ -28,7 +28,7 @@
    ============================================================ */
 static unsigned char scancode_to_ascii[256] = {
     0,    /* 0x00 */
-    0,    /* 0x01 ESC */
+    0x1B, /* 0x01 ESC */
     '1',  /* 0x02 */
     '2',  /* 0x03 */
     '3',  /* 0x04 */
@@ -109,6 +109,12 @@ static void kbd_buffer_push(char c)
     g_kbd_head = next;
 }
 
+/* باش drivers أخرى (الماوس) تنجم تبعث أزرار */
+void kbd_inject_char(char c)
+{
+    kbd_buffer_push(c);
+}
+
 static char apply_shift_symbol(char c)
 {
     switch (c) {
@@ -141,27 +147,41 @@ static char apply_shift_symbol(char c)
    kbd_handle_scancode - معالجة scan code
    (مستخرج من keyboard.c - kbd_event)
    ============================================================ */
-static bool release = false;
+static bool extended = false;   /* وصلنا prefix 0xE0 */
 
 int kbd_handle_scancode(uint8_t scancode)
 {
     char c;
+    bool was_extended;
 
-    /* هل هذا release code؟ */
-    if (scancode == 0xF0) {
-        release = true;
+    if (scancode == 0xE0) {
+        extended = true;
         return 0;
     }
+    was_extended = extended;
+    extended = false;
 
-    /* هل هذا key release؟ */
-    if (release) {
-        release = false;
-
-        /* تحديث حالة modifiers */
+    /* Scancode Set 1: key release is the same code + 0x80 */
+    if (scancode & 0x80) {
+        scancode &= 0x7F;
         if (scancode == 0x1D) ctrl_pressed = false;
-        if (scancode == 0x2A || scancode == 0x36) shift_pressed = false;
+        if (!was_extended && (scancode == 0x2A || scancode == 0x36))
+            shift_pressed = false;
         return 0;
     }
+
+    if (was_extended) {
+        switch (scancode) {
+        case 0x49: kbd_buffer_push(0x15); return 0; /* PageUp   = Ctrl+U */
+        case 0x51: kbd_buffer_push(0x04); return 0; /* PageDown = Ctrl+D */
+        case 0x48: kbd_buffer_push(0x10); return 0; /* Up       = Ctrl+P */
+        case 0x50: kbd_buffer_push(0x0E); return 0; /* Down     = Ctrl+N */
+        case 0x2A: case 0x36: return 0;             /* fake shift */
+        }
+    }
+
+    /* Caps Lock قبل فحص المدى، خاطر 0x3A > 0x39 */
+    if (scancode == 0x3A) { caps_lock = !caps_lock; return 0; }
 
     /* key press - تحويل scancode إلى حرف */
     if (scancode > 0x39)
@@ -172,7 +192,6 @@ int kbd_handle_scancode(uint8_t scancode)
         /* modifier keys */
         if (scancode == 0x1D) { ctrl_pressed = true; return 0; }
         if (scancode == 0x2A || scancode == 0x36) { shift_pressed = true; return 0; }
-        if (scancode == 0x3A) { caps_lock = !caps_lock; return 0; }
         return 0;
     }
 
@@ -211,7 +230,7 @@ int kbd_init(void)
     shift_pressed = false;
     ctrl_pressed = false;
     caps_lock = false;
-    release = false;
+    extended = false;
     g_kbd_head = 0;
     g_kbd_tail = 0;
 

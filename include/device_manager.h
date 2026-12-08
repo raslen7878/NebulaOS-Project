@@ -14,6 +14,8 @@
 #define DEVICE_TYPE_CHAR      2
 #define DEVICE_TYPE_NETWORK   3
 
+struct device;
+
 /* Device operations structure */
 typedef struct device_operations {
     int (*open)(struct device *dev);

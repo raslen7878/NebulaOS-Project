@@ -18,5 +18,9 @@ void desktop_draw_file_explorer_window(void);
 void desktop_draw_system_window(void);
 void desktop_draw_usb_mouse_window(void);
 void desktop_render(const char *message);
+void desktop_gui_poll(void);
+int desktop_gui_wants_keyboard(void);
+void desktop_gui_handle_key(char key);
+int desktop_open_file_manager_at(const char *path);
 
 #endif /* NEBULA_DESKTOP_H */

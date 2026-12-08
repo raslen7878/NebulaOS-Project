@@ -26,7 +26,8 @@ static usb_mouse_t g_usb_mouse = {
 
 int usb_mouse_init(void)
 {
-    g_usb_mouse.connected = true;
+    /* A USB mouse is connected only after the host driver receives a report. */
+    g_usb_mouse.connected = false;
     g_usb_mouse.left_button = false;
     g_usb_mouse.right_button = false;
     g_usb_mouse.middle_button = false;
@@ -60,6 +61,7 @@ uint16_t usb_mouse_get_product_id(void)
 
 void usb_mouse_set_packet(int dx, int dy, bool left, bool right, bool middle)
 {
+    g_usb_mouse.connected = true;
     g_usb_mouse.last_dx = dx;
     g_usb_mouse.last_dy = dy;
     g_usb_mouse.left_button = left;

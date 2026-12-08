@@ -1,0 +1,812 @@
+.
+├── ai
+│   ├── include
+│   │   ├── anti_brick.h
+│   │   ├── anti_tamper.h
+│   │   ├── behavior_detect.h
+│   │   ├── camouflage.h
+│   │   ├── cpu_ram_bridge.h
+│   │   ├── data_bridge.h
+│   │   ├── decoy_fs.h
+│   │   ├── hwtbl_ai.h
+│   │   ├── hyperboot.h
+│   │   ├── net_firewall.h
+│   │   ├── runtime_integrity.h
+│   │   └── self_healing.h
+│   └── neural_net.c
+├── arch
+│   ├── gdt.c
+│   ├── gdt_idt.asm
+│   ├── idt.c
+│   ├── irq.c
+│   └── pic.c
+├── archive
+│   ├── ai
+│   │   └── core
+│   │       ├── ai_core.c
+│   │       ├── anti_brick.c
+│   │       ├── anti_tamper.c
+│   │       ├── camouflage.c
+│   │       ├── cpu_ram_bridge.c
+│   │       ├── data_bridge.c
+│   │       ├── decoy_fs.c
+│   │       ├── hw_detect.c
+│   │       ├── hyperboot.c
+│   │       ├── runtime_integrity.c
+│   │       └── self_healing.c
+│   ├── arch
+│   │   └── timer.c
+│   ├── boot
+│   │   └── boot_stub.S
+│   ├── core
+│   │   ├── anti_brick.c
+│   │   ├── anti_gravity_cooling.c
+│   │   ├── anti_tamper.c
+│   │   ├── camouflage.c
+│   │   ├── decoy_fs.c
+│   │   ├── error_recovery.c
+│   │   ├── hyperboot.c
+│   │   ├── negative_charging_system.c
+│   │   ├── network.c
+│   │   ├── quantum_encryption.c
+│   │   ├── quantum_sleep_mode.c
+│   │   ├── runtime_integrity.c
+│   │   ├── self_healing.c
+│   │   ├── teleportation_transfer.c
+│   │   └── time_dilation_mode.c
+│   ├── drivers
+│   │   └── input
+│   │       ├── atkbd.c
+│   │       └── keyboard.c
+│   ├── fs
+│   │   └── compressed_fs.c
+│   ├── gui
+│   │   └── mouse.pipe
+│   ├── include
+│   │   ├── anti_gravity_cooling.h
+│   │   ├── negative_charging_system.h
+│   │   ├── quantum_encryption.h
+│   │   ├── quantum_sleep_mode.h
+│   │   ├── teleportation_transfer.h
+│   │   └── time_dilation_mode.h
+│   ├── kernel
+│   │   ├── abd_security_layer.c
+│   │   ├── advanced_predictive_cache.c
+│   │   ├── advanced_system_optimizations.c
+│   │   ├── maximum_physical_optimization.c
+│   │   ├── msi_x_interrupts.c
+│   │   ├── multi_language_layer.c
+│   │   ├── ring_security.c
+│   │   └── ultimate_performance_system.c
+│   ├── lang
+│   │   └── erlang_elixir_support.c
+│   ├── os_ui
+│   │   ├── fb_primitives.c
+│   │   ├── fb_primitives.h
+│   │   ├── fb_simulator
+│   │   ├── fb_simulator.c
+│   │   ├── Makefile
+│   │   ├── simple_compositor
+│   │   ├── simple_compositor.c
+│   │   ├── simulator.log
+│   │   ├── stb_image.h
+│   │   ├── wallpaper.png
+│   │   ├── window.c
+│   │   └── window.h
+│   ├── security
+│   │   └── hack_resistance_analysis.c
+│   ├── sys
+│   │   ├── tty
+│   │   │   ├── n_tty.c
+│   │   │   ├── tty_baudrate.c
+│   │   │   ├── tty_buffer.c
+│   │   │   ├── tty_io.c
+│   │   │   ├── tty_ioctl.c
+│   │   │   ├── tty_jobctrl.c
+│   │   │   ├── tty_ldisc.c
+│   │   │   ├── tty_mutex.c
+│   │   │   └── tty_port.c
+│   │   └── vfs
+│   │       ├── dcache.c
+│   │       ├── filesystems.c
+│   │       ├── inode.c
+│   │       ├── namei.c
+│   │       ├── open.c
+│   │       ├── readdir.c
+│   │       ├── read_write.c
+│   │       └── stat.c
+│   ├── tests
+│   │   └── ai
+│   │       ├── test_anti_brick.c
+│   │       ├── test_cpu_ram_bridge.c
+│   │       ├── test_data_bridge.c
+│   │       ├── test_hyperboot.c
+│   │       ├── test_integration.c
+│   │       └── test_security.c
+│   ├── tools
+│   │   ├── hwtbl_cli.c
+│   │   └── hwtbl_generator.c
+│   └── ui
+│       ├── apps
+│       │   ├── app_center
+│       │   │   ├── app_center.cpp
+│       │   │   ├── app_center.hpp
+│       │   │   └── app_center.o
+│       │   ├── calculator
+│       │   │   ├── calculator.cpp
+│       │   │   ├── calculator.hpp
+│       │   │   └── calculator.o
+│       │   ├── color_picker
+│       │   │   ├── color_picker.cpp
+│       │   │   ├── color_picker.hpp
+│       │   │   ├── color_picker.o
+│       │   │   ├── theme_store.cpp
+│       │   │   ├── theme_store.hpp
+│       │   │   └── theme_store.o
+│       │   ├── file_manager
+│       │   │   ├── file_manager.cpp
+│       │   │   ├── file_manager.hpp
+│       │   │   └── file_manager.o
+│       │   ├── image_viewer
+│       │   │   ├── image_viewer.cpp
+│       │   │   ├── image_viewer.hpp
+│       │   │   └── image_viewer.o
+│       │   ├── search
+│       │   │   ├── search.cpp
+│       │   │   ├── search.hpp
+│       │   │   └── search.o
+│       │   ├── settings
+│       │   │   ├── settings.cpp
+│       │   │   ├── settings.hpp
+│       │   │   └── settings.o
+│       │   ├── storage_manager
+│       │   │   ├── storage_manager.cpp
+│       │   │   ├── storage_manager.hpp
+│       │   │   └── storage_manager.o
+│       │   ├── system_monitor
+│       │   │   ├── system_monitor.cpp
+│       │   │   ├── system_monitor.hpp
+│       │   │   └── system_monitor.o
+│       │   ├── terminal
+│       │   │   ├── terminal.cpp
+│       │   │   ├── terminal.hpp
+│       │   │   └── terminal.o
+│       │   └── text_editor
+│       │       ├── text_editor.cpp
+│       │       ├── text_editor.hpp
+│       │       └── text_editor.o
+│       ├── imgui.ini
+│       ├── include
+│       │   └── nebula
+│       │       ├── sys
+│       │       │   ├── common.hpp
+│       │       │   ├── devices.hpp
+│       │       │   ├── filesystem.hpp
+│       │       │   ├── input.hpp
+│       │       │   ├── internal
+│       │       │   │   └── backend.hpp
+│       │       │   ├── memory.hpp
+│       │       │   ├── process.hpp
+│       │       │   ├── storage.hpp
+│       │       │   ├── system.hpp
+│       │       │   ├── terminal.hpp
+│       │       │   └── time.hpp
+│       │       └── ui.hpp
+│       ├── Makefile
+│       ├── nebula_ui_demo
+│       ├── test
+│       │   └── test_terminal_engine.cpp
+│       ├── test_terminal_engine
+│       ├── uitest
+│       │   ├── alpha.txt
+│       │   ├── hello.txt
+│       │   ├── hello world.txt
+│       │   ├── imgui.ini
+│       │   ├── raslen
+│       │   │   ├── hi
+│       │   │   ├── imgui.ini
+│       │   │   └── Screenshot_2026-09-15_16-17-03.png
+│       │   └── text
+│       └── welcome
+│           ├── host_demo.cpp
+│           ├── host_demo.o
+│           ├── nebula_system_backend.cpp
+│           ├── nebula_system_backend.o
+│           ├── nebula_system.cpp
+│           ├── nebula_system.o
+│           ├── nebula_ui.cpp
+│           └── nebula_ui.o
+├── archive_orphans.sh
+├── assets
+│   └── icons
+│       └── apps
+│           └── README.md
+├── backups
+│   └── core
+│       └── teleportation_transfer.c.backup
+├── boot
+│   ├── boot.S
+│   └── multiboot.c
+├── core
+│   ├── access_predictor.c
+│   ├── access_predictor.h
+│   ├── acpi_driver.c
+│   ├── ai_core.c
+│   ├── ai_math_coprocessor.c
+│   ├── ai_model_bridge.c
+│   ├── ai_model_bridge.h
+│   ├── app_manager.c
+│   ├── app_manager.c.bak
+│   ├── cpu_ram_bridge.c
+│   ├── data_bridge.c
+│   ├── desktop.c
+│   ├── device_manager.c
+│   ├── disk_fs.c
+│   ├── dynamic_memory_manager.c
+│   ├── formal_verification.c
+│   ├── formal_verification.h
+│   ├── hibernation_manager.c
+│   ├── hw_detect.c
+│   ├── icon_loader.c
+│   ├── ipc.c
+│   ├── logging.c
+│   ├── logging.c.bak
+│   ├── memory_protection.c
+│   ├── multicore_ai_scheduler.c
+│   ├── power_monitor.c
+│   ├── power_predictor_lstm.c
+│   ├── process.c
+│   ├── process_energy_tracker.c
+│   ├── ramdisk.c
+│   ├── ram_monitor.c
+│   ├── ram_monitor.h
+│   ├── security_attestation.c
+│   ├── shell.c
+│   ├── shell.c.bak
+│   ├── smart_memory_optimizations.c
+│   ├── smart_memory_optimizations.h
+│   ├── smart_memory_system.c
+│   ├── smart_memory_system.h
+│   ├── smart_power_manager.c
+│   ├── spinlock.c
+│   ├── storage.c
+│   ├── system_info.c
+│   ├── system_integration.c
+│   ├── thermal_monitor.c
+│   ├── timer.c
+│   ├── ultra_fast_data_bridge.c
+│   ├── user.c
+│   ├── user_space.c
+│   └── vmm.c
+├── disk.img
+├── docs
+│   ├── ai_firmware.md
+│   ├── archive
+│   │   ├── EXTREME_POWER_REPORT.md
+│   │   ├── FINAL_ACHIEVEMENT_REPORT.md
+│   │   ├── NEBULAOS_FULL_REPORT.md
+│   │   ├── POWER_MANAGEMENT_REPORT.md
+│   │   └── POWER_USAGE_GUIDE.md
+│   └── reports
+│       ├── battery_analysis.md
+│       ├── energy_consumption_report.md
+│       ├── gaming_battery_analysis.md
+│       ├── gaming_battery_analysis_realistic.md
+│       └── real_performance_report.md
+├── drivers
+│   ├── ar9485.c
+│   ├── bios.c
+│   ├── cpu.c
+│   ├── disk
+│   │   ├── ata.c
+│   │   └── fat32.c
+│   ├── driver_manager.c
+│   ├── driver_stub.c
+│   ├── framebuffer.c
+│   ├── keyboard.c
+│   ├── motherboard.c
+│   ├── mouse.c
+│   ├── network.c
+│   ├── network_driver.c
+│   ├── nvidia_fb.c
+│   ├── pit.c
+│   ├── README.md
+│   ├── serial.c
+│   ├── usb_mouse.c
+│   ├── vgacon.c
+│   └── vgacon.c.bak
+├── fix_logging.py
+├── fs
+│   └── ext2.c
+├── grub.independent.cfg
+├── imgui
+│   ├── backends
+│   │   ├── imgui_impl_opengl3.cpp
+│   │   ├── imgui_impl_opengl3.h
+│   │   ├── imgui_impl_opengl3_loader.h
+│   │   ├── imgui_impl_opengl3.o
+│   │   ├── imgui_impl_sdl2.cpp
+│   │   ├── imgui_impl_sdl2.h
+│   │   ├── imgui_impl_sdl2.o
+│   │   └── imgui_impl_sdlgpu3_shaders.h
+│   ├── docs
+│   │   ├── BACKENDS.md
+│   │   ├── CHANGELOG.txt
+│   │   ├── CONTRIBUTING.md
+│   │   ├── EXAMPLES.md
+│   │   ├── FAQ.md
+│   │   ├── FONTS.md
+│   │   ├── README.md
+│   │   ├── SECURITY.md
+│   │   └── TODO.txt
+│   ├── examples
+│   │   ├── example_allegro5
+│   │   │   ├── example_allegro5.vcxproj
+│   │   │   ├── example_allegro5.vcxproj.filters
+│   │   │   ├── imconfig_allegro5.h
+│   │   │   ├── main.cpp
+│   │   │   └── README.md
+│   │   ├── example_android_opengl3
+│   │   │   ├── android
+│   │   │   │   ├── app
+│   │   │   │   │   └── src
+│   │   │   │   │       └── main
+│   │   │   │   │           ├── AndroidManifest.xml
+│   │   │   │   │           └── java
+│   │   │   │   │               └── MainActivity.kt
+│   │   │   │   ├── gradle
+│   │   │   │   │   └── libs.versions.toml
+│   │   │   │   └── settings.gradle
+│   │   │   ├── CMakeLists.txt
+│   │   │   └── main.cpp
+│   │   ├── example_apple_metal
+│   │   │   ├── example_apple_metal.xcodeproj
+│   │   │   │   └── project.pbxproj
+│   │   │   ├── iOS
+│   │   │   │   ├── Info-iOS.plist
+│   │   │   │   └── LaunchScreen.storyboard.xml
+│   │   │   ├── macOS
+│   │   │   │   ├── Info-macOS.plist
+│   │   │   │   └── MainMenu.storyboard.xml
+│   │   │   ├── main.mm
+│   │   │   ├── Makefile
+│   │   │   └── README.md
+│   │   ├── example_apple_metal4
+│   │   │   ├── example_apple_metal4.xcodeproj
+│   │   │   │   └── project.pbxproj
+│   │   │   ├── iOS
+│   │   │   │   ├── Info-iOS.plist
+│   │   │   │   └── LaunchScreen.storyboard.xml
+│   │   │   ├── macOS
+│   │   │   │   ├── Info-macOS.plist
+│   │   │   │   └── MainMenu.storyboard.xml
+│   │   │   ├── main.mm
+│   │   │   ├── Makefile
+│   │   │   └── README.md
+│   │   ├── example_apple_opengl2
+│   │   │   ├── example_apple_opengl2.xcodeproj
+│   │   │   │   └── project.pbxproj
+│   │   │   ├── main.mm
+│   │   │   └── Makefile
+│   │   ├── example_apple_opengl3
+│   │   │   ├── example_apple_opengl3.xcodeproj
+│   │   │   │   └── project.pbxproj
+│   │   │   ├── main.mm
+│   │   │   └── Makefile
+│   │   ├── example_glfw_metal
+│   │   │   ├── main.mm
+│   │   │   └── Makefile
+│   │   ├── example_glfw_opengl2
+│   │   │   ├── example_glfw_opengl2.vcxproj
+│   │   │   ├── example_glfw_opengl2.vcxproj.filters
+│   │   │   ├── main.cpp
+│   │   │   └── Makefile
+│   │   ├── example_glfw_opengl3
+│   │   │   ├── example_glfw_opengl3.vcxproj
+│   │   │   ├── example_glfw_opengl3.vcxproj.filters
+│   │   │   ├── main.cpp
+│   │   │   ├── Makefile
+│   │   │   └── Makefile.emscripten
+│   │   ├── example_glfw_vulkan
+│   │   │   ├── CMakeLists.txt
+│   │   │   ├── example_glfw_vulkan.vcxproj
+│   │   │   ├── example_glfw_vulkan.vcxproj.filters
+│   │   │   ├── main.cpp
+│   │   │   └── Makefile
+│   │   ├── example_glfw_wgpu
+│   │   │   ├── CMakeLists.txt
+│   │   │   ├── main.cpp
+│   │   │   ├── Makefile.emscripten
+│   │   │   └── README.md
+│   │   ├── example_glut_opengl2
+│   │   │   ├── example_glut_opengl2.vcxproj
+│   │   │   ├── example_glut_opengl2.vcxproj.filters
+│   │   │   ├── main.cpp
+│   │   │   └── Makefile
+│   │   ├── example_null
+│   │   │   ├── example_null.vcxproj
+│   │   │   ├── example_null.vcxproj.filters
+│   │   │   ├── main.cpp
+│   │   │   └── Makefile
+│   │   ├── example_qnx_opengl3
+│   │   │   ├── common.mk
+│   │   │   ├── main.cpp
+│   │   │   ├── Makefile
+│   │   │   ├── nto
+│   │   │   │   ├── aarch64
+│   │   │   │   │   ├── Makefile
+│   │   │   │   │   └── o.le
+│   │   │   │   │       └── Makefile
+│   │   │   │   ├── Makefile
+│   │   │   │   └── x86_64
+│   │   │   │       ├── Makefile
+│   │   │   │       └── o
+│   │   │   │           └── Makefile
+│   │   │   └── README.md
+│   │   ├── example_qnx_vulkan
+│   │   │   ├── common.mk
+│   │   │   ├── main.cpp
+│   │   │   ├── Makefile
+│   │   │   ├── nto
+│   │   │   │   ├── aarch64
+│   │   │   │   │   ├── Makefile
+│   │   │   │   │   └── o.le
+│   │   │   │   │       └── Makefile
+│   │   │   │   ├── Makefile
+│   │   │   │   └── x86_64
+│   │   │   │       ├── Makefile
+│   │   │   │       └── o
+│   │   │   │           └── Makefile
+│   │   │   └── README.md
+│   │   ├── example_sdl2_directx11
+│   │   │   ├── example_sdl2_directx11.vcxproj
+│   │   │   ├── example_sdl2_directx11.vcxproj.filters
+│   │   │   └── main.cpp
+│   │   ├── example_sdl2_metal
+│   │   │   ├── main.mm
+│   │   │   └── Makefile
+│   │   ├── example_sdl2_opengl2
+│   │   │   ├── example_sdl2_opengl2.vcxproj
+│   │   │   ├── example_sdl2_opengl2.vcxproj.filters
+│   │   │   ├── main.cpp
+│   │   │   ├── Makefile
+│   │   │   └── README.md
+│   │   ├── example_sdl2_opengl3
+│   │   │   ├── example_sdl2_opengl3.vcxproj
+│   │   │   ├── example_sdl2_opengl3.vcxproj.filters
+│   │   │   ├── main.cpp
+│   │   │   ├── Makefile
+│   │   │   ├── Makefile.emscripten
+│   │   │   └── README.md
+│   │   ├── example_sdl2_sdlrenderer2
+│   │   │   ├── example_sdl2_sdlrenderer2.vcxproj
+│   │   │   ├── example_sdl2_sdlrenderer2.vcxproj.filters
+│   │   │   ├── main.cpp
+│   │   │   ├── Makefile
+│   │   │   └── README.md
+│   │   ├── example_sdl2_vulkan
+│   │   │   ├── example_sdl2_vulkan.vcxproj
+│   │   │   ├── example_sdl2_vulkan.vcxproj.filters
+│   │   │   ├── main.cpp
+│   │   │   └── Makefile
+│   │   ├── example_sdl2_wgpu
+│   │   │   ├── CMakeLists.txt
+│   │   │   ├── main.cpp
+│   │   │   ├── Makefile.emscripten
+│   │   │   └── README.md
+│   │   ├── example_sdl3_directx11
+│   │   │   ├── example_sdl3_directx11.vcxproj
+│   │   │   ├── example_sdl3_directx11.vcxproj.filters
+│   │   │   └── main.cpp
+│   │   ├── example_sdl3_metal
+│   │   │   ├── main.mm
+│   │   │   └── Makefile
+│   │   ├── example_sdl3_metal4
+│   │   │   ├── main.mm
+│   │   │   └── Makefile
+│   │   ├── example_sdl3_opengl3
+│   │   │   ├── example_sdl3_opengl3.vcxproj
+│   │   │   ├── example_sdl3_opengl3.vcxproj.filters
+│   │   │   ├── main.cpp
+│   │   │   ├── Makefile
+│   │   │   ├── Makefile.emscripten
+│   │   │   └── README.md
+│   │   ├── example_sdl3_sdlgpu3
+│   │   │   ├── example_sdl3_sdlgpu3.vcxproj.filters
+│   │   │   ├── example_sdl3_sdlgpu3.vcxproj.xml
+│   │   │   ├── main.cpp
+│   │   │   └── Makefile
+│   │   ├── example_sdl3_sdlrenderer3
+│   │   │   ├── example_sdl3_sdlrenderer3.vcxproj
+│   │   │   ├── example_sdl3_sdlrenderer3.vcxproj.filters
+│   │   │   ├── main.cpp
+│   │   │   └── Makefile
+│   │   ├── example_sdl3_vulkan
+│   │   │   ├── example_sdl3_vulkan.vcxproj
+│   │   │   ├── example_sdl3_vulkan.vcxproj.filters
+│   │   │   ├── main.cpp
+│   │   │   └── Makefile
+│   │   ├── example_sdl3_wgpu
+│   │   │   ├── CMakeLists.txt
+│   │   │   ├── main.cpp
+│   │   │   ├── Makefile.emscripten
+│   │   │   └── README.md
+│   │   ├── example_win32_directx10
+│   │   │   ├── example_win32_directx10.vcxproj
+│   │   │   ├── example_win32_directx10.vcxproj.filters
+│   │   │   └── main.cpp
+│   │   ├── example_win32_directx11
+│   │   │   ├── example_win32_directx11.vcxproj
+│   │   │   ├── example_win32_directx11.vcxproj.filters
+│   │   │   └── main.cpp
+│   │   ├── example_win32_directx12
+│   │   │   ├── example_win32_directx12.vcxproj
+│   │   │   ├── example_win32_directx12.vcxproj.filters
+│   │   │   └── main.cpp
+│   │   ├── example_win32_directx9
+│   │   │   ├── example_win32_directx9.vcxproj
+│   │   │   ├── example_win32_directx9.vcxproj.filters
+│   │   │   └── main.cpp
+│   │   ├── example_win32_opengl3
+│   │   │   ├── example_win32_opengl3.vcxproj
+│   │   │   ├── example_win32_opengl3.vcxproj.filters
+│   │   │   └── main.cpp
+│   │   ├── example_win32_vulkan
+│   │   │   ├── example_win32_vulkan.vcxproj
+│   │   │   ├── example_win32_vulkan.vcxproj.filters
+│   │   │   └── main.cpp
+│   │   ├── imgui_examples.sln
+│   │   ├── libs
+│   │   │   ├── emscripten
+│   │   │   │   ├── emscripten_mainloop_stub.h
+│   │   │   │   └── shell_minimal.html
+│   │   │   ├── glfw
+│   │   │   │   ├── COPYING.txt
+│   │   │   │   ├── include
+│   │   │   │   │   └── GLFW
+│   │   │   │   │       ├── glfw3.h
+│   │   │   │   │       └── glfw3native.h
+│   │   │   │   ├── lib-vc2010-32
+│   │   │   │   │   └── glfw3.lib
+│   │   │   │   └── lib-vc2010-64
+│   │   │   │       └── glfw3.lib
+│   │   │   └── usynergy
+│   │   │       ├── README.txt
+│   │   │       ├── uSynergy.c
+│   │   │       └── uSynergy.h
+│   │   └── README.txt
+│   ├── imconfig.h
+│   ├── imgui.cpp
+│   ├── imgui_demo.cpp
+│   ├── imgui_draw.cpp
+│   ├── imgui_draw.o
+│   ├── imgui.h
+│   ├── imgui_internal.h
+│   ├── imgui.o
+│   ├── imgui_tables.cpp
+│   ├── imgui_tables.o
+│   ├── imgui_widgets.cpp
+│   ├── imgui_widgets.o
+│   ├── imstb_rectpack.h
+│   ├── imstb_textedit.h
+│   ├── imstb_truetype.h
+│   ├── LICENSE.txt
+│   └── misc
+│       ├── cpp
+│       │   ├── imgui_stdlib.cpp
+│       │   ├── imgui_stdlib.h
+│       │   └── README.txt
+│       ├── debuggers
+│       │   ├── imgui.gdb
+│       │   ├── imgui_lldb.py
+│       │   ├── imgui.natstepfilter.xml
+│       │   ├── imgui.natvis
+│       │   └── README.txt
+│       ├── fonts
+│       │   ├── binary_to_compressed_c.cpp
+│       │   ├── Cousine-Regular.ttf
+│       │   ├── DroidSans.ttf
+│       │   ├── Karla-Regular.ttf
+│       │   ├── ProggyClean.ttf
+│       │   ├── ProggyTiny.ttf
+│       │   └── Roboto-Medium.ttf
+│       ├── freetype
+│       │   ├── imgui_freetype.cpp
+│       │   ├── imgui_freetype.h
+│       │   └── README.md
+│       ├── README.txt
+│       └── single_file
+│           └── imgui_single_file.h
+├── imgui.ini
+├── include
+│   ├── acpi_driver.h
+│   ├── aes.h
+│   ├── ai_math_coprocessor.h
+│   ├── anti_brick.h
+│   ├── anti_tamper.h
+│   ├── app_manager.h
+│   ├── ar9485.h
+│   ├── behavior_detect.h
+│   ├── bios.h
+│   ├── camouflage.h
+│   ├── cpu.h
+│   ├── cpu_ram_bridge.h
+│   ├── data_bridge.h
+│   ├── decoy_fs.h
+│   ├── desktop.h
+│   ├── device_manager.h
+│   ├── disk
+│   │   └── ata.h
+│   ├── disk_fs.h
+│   ├── driver.h
+│   ├── dynamic_memory_manager.h
+│   ├── error_recovery.h
+│   ├── ethernet.h
+│   ├── ext2.h
+│   ├── framebuffer.h
+│   ├── fs_fat32.h
+│   ├── fs.h
+│   ├── hibernation_manager.h
+│   ├── hwtbl_ai.h
+│   ├── hyperboot.h
+│   ├── icon_loader.h
+│   ├── io.h
+│   ├── ipc.h
+│   ├── ip.h
+│   ├── kernel_debugger.h
+│   ├── keyboard.h
+│   ├── loader
+│   │   └── elf.h
+│   ├── logging.h
+│   ├── memory_protection.h
+│   ├── motherboard.h
+│   ├── mouse.h
+│   ├── multiboot.h
+│   ├── multicore_ai_scheduler.h
+│   ├── nebula
+│   │   └── sys
+│   │       ├── common.hpp
+│   │       ├── devices.hpp
+│   │       ├── filesystem.hpp
+│   │       ├── input.hpp
+│   │       ├── memory.hpp
+│   │       ├── process.hpp
+│   │       ├── system.hpp
+│   │       ├── terminal.hpp
+│   │       └── time.hpp
+│   ├── net_firewall.h
+│   ├── net.h
+│   ├── network.h
+│   ├── neural_net.h
+│   ├── null_cache.h
+│   ├── null_error.h
+│   ├── null_loader.h
+│   ├── null_net_thread.h
+│   ├── nvidia_fb.h
+│   ├── pit.h
+│   ├── power_monitor.h
+│   ├── power_predictor_lstm.h
+│   ├── process_energy_tracker.h
+│   ├── process.h
+│   ├── ramdisk.h
+│   ├── runtime_integrity.h
+│   ├── sched
+│   │   ├── scheduler.h
+│   │   └── scheduler_test.h
+│   ├── security_attestation.h
+│   ├── self_healing.h
+│   ├── serial.h
+│   ├── shell.h
+│   ├── smart_power_manager.h
+│   ├── spinlock.h
+│   ├── stdio.h
+│   ├── storage.h
+│   ├── string.h
+│   ├── sys
+│   │   └── syscall.h
+│   ├── syscalls_complete.h
+│   ├── system.h
+│   ├── system_info.h
+│   ├── tcp.h
+│   ├── test.h
+│   ├── thermal_monitor.h
+│   ├── timer.h
+│   ├── types.h
+│   ├── ultra_fast_data_bridge.h
+│   ├── usb_mouse.h
+│   ├── user.h
+│   ├── user_space.h
+│   ├── vgacon.h
+│   ├── vmm.h
+│   └── vt.h
+├── iso
+│   └── boot
+│       ├── grub
+│       │   └── grub.cfg
+│       ├── nebula.bin
+│       └── nebula.elf
+├── kernel
+│   ├── kernel.c
+│   ├── kernel.c.bak
+│   ├── page_fault.c
+│   ├── sched
+│   │   ├── context_switch.asm
+│   │   ├── scheduler.c
+│   │   └── scheduler_test.c
+│   └── vt.c
+├── lib
+│   ├── compiler_helpers.c
+│   ├── file_explorer.c
+│   ├── fs.c
+│   └── stdio.c
+├── linker.independent.ld
+├── linker.ld
+├── loader
+│   ├── elf.c
+│   ├── null_cache.c
+│   ├── null_decrypt.c
+│   ├── null_error.c
+│   ├── null_loader.c
+│   └── null_net_thread.c
+├── Makefile
+├── Makefile.ai
+├── Makefile.bak
+├── Makefile.independent
+├── make_iso.sh
+├── mm
+│   └── memory.c
+├── mouse.pipe
+├── nebula.iso
+├── network
+│   ├── ethernet.c
+│   ├── ip.c
+│   ├── net_stack.c
+│   └── tcp.c
+├── orphans.txt
+├── patch_shell_redirect.py
+├── projects.zip
+├── README.md
+├── run.log
+├── safety_monitor.ali
+├── safety_monitor.o
+├── security
+│   ├── aes.c
+│   ├── safety_monitor.adb
+│   ├── safety_monitor.ads
+│   ├── secure_boot.rs
+│   └── security_stubs.c
+├── serial_boot.log
+├── serial_debug.log
+├── serial_gdb.log
+├── serial_iso.log
+├── serial.log
+├── sys
+│   ├── syscall.c
+│   └── tty
+│       ├── serial.h
+│       ├── tty_driver.h
+│       ├── tty.h
+│       └── tty_ldisc.h
+├── test_power_management.sh
+├── tests
+│   ├── fixtures
+│   │   └── test_output.hwtbl
+│   └── unit_tests.c
+├── tools
+│   ├── add_early_dbg.py
+│   ├── embed_app_icons.py
+│   ├── fix_app_manager.py
+│   └── makefile_remove.py
+├── tree.txt
+├── usb.log
+├── verification
+│   └── formal
+│       ├── formal_cache.v
+│       ├── formal_memory.ads
+│       ├── formal_memory.fst
+│       ├── formal_system.ads
+│       ├── formal_system.fst
+│       └── formal_system.v
+└── xfwm4-source.tar.gz
+
+161 directories, 649 files

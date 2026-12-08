@@ -12,8 +12,25 @@
 #include "../include/disk_fs.h"
 #include "../include/pit.h"
 #include "../include/sched/scheduler_test.h"
+#include "../include/desktop.h"
 
 static char g_current_dir[256] = "/";
+
+const char *shell_get_current_dir(void)
+{
+    return g_current_dir;
+}
+
+int shell_set_current_dir(const char *path)
+{
+    fs_stat_t stat;
+    if (!path || path[0] != '/' || strlen(path) >= sizeof(g_current_dir) ||
+        fs_stat(path, &stat) < 0 || !(stat.st_mode & S_IFDIR))
+        return -1;
+    strcpy(g_current_dir, path);
+    session_set_current_dir(g_current_dir);
+    return 0;
+}
 
 /* output capture, implemented in drivers/vgacon.c */
 extern void vgacon_capture_begin(char *buf, int size);
@@ -344,21 +361,17 @@ int cmd_ls(int argc, char **argv)
 
 int cmd_cd(int argc, char **argv)
 {
-    fs_stat_t stat;
     char path[256];
 
     if (argc < 2) {
-        strcpy(g_current_dir, "/");
+        strcpy(path, "/");
     } else {
         shell_path(argv[1], path, sizeof(path));
-        if (fs_stat(path, &stat) < 0 || !(stat.st_mode & S_IFDIR)) {
-            vgacon_print("cd: directory not found\n");
-            return -1;
-        }
-        strncpy(g_current_dir, path, sizeof(g_current_dir) - 1);
-        g_current_dir[sizeof(g_current_dir) - 1] = '\0';
     }
-    session_set_current_dir(g_current_dir);
+    if (shell_set_current_dir(path) < 0) {
+        vgacon_print("cd: directory not found\n");
+        return -1;
+    }
     return 0;
 }
 
@@ -684,6 +697,15 @@ void shell_run(void)
         input_length = 0;
         input[0] = '\0';
         while (1) {
+            desktop_gui_poll();
+            if (desktop_gui_wants_keyboard()) {
+                if (kbd_getchar_nonblock(&ch)) {
+                    desktop_gui_handle_key(ch);
+                } else {
+                    __asm__ volatile("hlt");
+                }
+                continue;
+            }
             if (!shell_read_char(&ch)) {
                 __asm__ volatile("hlt");
                 continue;

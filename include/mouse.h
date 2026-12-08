@@ -23,8 +23,12 @@ typedef struct {
 } mouse_state_t;
 
 int mouse_init(void);
+void mouse_irq_handler(void *ignored);
+void mouse_poll(void);
 void mouse_set_position(int x, int y);
 void mouse_get_position(int *x, int *y);
+int mouse_take_left_click(int *x, int *y);
+int mouse_take_right_click(int *x, int *y);
 void mouse_set_visible(bool visible);
 void mouse_draw_cursor(void);
 void mouse_clear_cursor(void);

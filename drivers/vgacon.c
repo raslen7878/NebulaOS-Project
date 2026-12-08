@@ -181,9 +181,22 @@ int vgacon_scroll(int lines)
 static char *capture_buf = 0;
 static int capture_size = 0;
 static int capture_len = 0;
+static struct {
+    char *buf;
+    int size;
+    int len;
+} capture_stack[8];
+static unsigned int capture_depth = 0u;
 
 void vgacon_capture_begin(char *buf, int size)
 {
+    if (capture_buf && capture_depth <
+        sizeof(capture_stack) / sizeof(capture_stack[0])) {
+        capture_stack[capture_depth].buf = capture_buf;
+        capture_stack[capture_depth].size = capture_size;
+        capture_stack[capture_depth].len = capture_len;
+        ++capture_depth;
+    }
     capture_buf = buf;
     capture_size = size;
     capture_len = 0;
@@ -194,9 +207,16 @@ void vgacon_capture_begin(char *buf, int size)
 int vgacon_capture_end(void)
 {
     int len = capture_len;
-    capture_buf = 0;
-    capture_size = 0;
-    capture_len = 0;
+    if (capture_depth) {
+        --capture_depth;
+        capture_buf = capture_stack[capture_depth].buf;
+        capture_size = capture_stack[capture_depth].size;
+        capture_len = capture_stack[capture_depth].len;
+    } else {
+        capture_buf = 0;
+        capture_size = 0;
+        capture_len = 0;
+    }
     return len;
 }
 

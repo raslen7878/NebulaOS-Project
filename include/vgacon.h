@@ -40,4 +40,8 @@ int vgacon_scroll(int lines);
 /* إظهار/إخفاء الشاشة */
 int vgacon_blank(int blank);
 
+/* Redirect vgacon output to a buffer; nested captures are supported. */
+void vgacon_capture_begin(char *buf, int size);
+int vgacon_capture_end(void);
+
 #endif /* NEBULA_VGACON_H */

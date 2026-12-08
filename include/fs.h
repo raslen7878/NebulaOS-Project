@@ -37,7 +37,7 @@ typedef struct {
 #define FS_TYPE_LINK    2
 
 #define FS_NAME_MAX     64
-#define FS_DIRENT_MAX   32
+#define FS_DIRENT_MAX   64
 
 typedef struct {
     char name[FS_NAME_MAX];   /* اسم الملف */
@@ -52,6 +52,7 @@ typedef struct {
 
 /* تهيئة نظام الملفات */
 int fs_init(void);
+int fs_disk_save_ok(void);
 
 /* الحصول على معلومات ملف */
 int fs_stat(const char *path, fs_stat_t *stat);
@@ -66,6 +67,7 @@ int fs_open(const char *path);
 int fs_read(int fd, char *buf, int count);
 int fs_write(const char *path, const char *content);
 int fs_delete(const char *path);
+int fs_rename(const char *old_path, const char *new_path);
 int fs_chmod(const char *path, uint32_t mode);
 int fs_chown(const char *path, uint32_t uid, uint32_t gid);
 

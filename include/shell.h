@@ -30,6 +30,8 @@ void shell_run(void);
 void shell_prompt(void);
 int shell_parse(const char *input, shell_cmd_t *cmd);
 int shell_execute(shell_cmd_t *cmd);
+const char *shell_get_current_dir(void);
+int shell_set_current_dir(const char *path);
 
 /* Built-in commands */
 int cmd_help(int argc, char **argv);

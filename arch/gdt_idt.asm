@@ -8,6 +8,7 @@
 .global idt_load
 .global irq_handler_0
 .global irq_handler_1
+.global irq_handler_12
 .global irq_handler_32
 
 /* ============================================================
@@ -52,6 +53,12 @@ irq_handler_0:
 irq_handler_1:
     push $0
     push $33
+    jmp irq_common_stub
+
+/* IRQ12 - PS/2 Mouse */
+irq_handler_12:
+    push $0
+    push $44
     jmp irq_common_stub
 
 /* IRQ32 - System call (placeholder) */

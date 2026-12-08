@@ -18,6 +18,7 @@ typedef struct {
 extern void idt_load(idt_ptr_t *ptr);
 extern void irq_handler_0(void);
 extern void irq_handler_1(void);
+extern void irq_handler_12(void);
 
 static idt_entry_t g_idt[256];
 static idt_ptr_t g_idt_ptr;
@@ -41,6 +42,7 @@ void idt_init(void)
 
     idt_set_gate(32, (uint32_t)irq_handler_0, 0x08, 0x8E);
     idt_set_gate(33, (uint32_t)irq_handler_1, 0x08, 0x8E);
+    idt_set_gate(44, (uint32_t)irq_handler_12, 0x08, 0x8E);
 
     g_idt_ptr.limit = (uint16_t)(sizeof(g_idt) - 1);
     g_idt_ptr.base = (uint32_t)g_idt;

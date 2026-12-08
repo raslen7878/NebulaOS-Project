@@ -19,6 +19,7 @@ LDFLAGS = -T linker.ld -nostdlib -no-pie
 
 # Directories
 BUILD_DIR = build
+ICON_ASSETS = $(wildcard assets/icons/apps/*.bmp)
 
 # Source files
 KERNEL_SRCS = kernel/kernel.c kernel/vt.c
@@ -62,11 +63,15 @@ DRIVER_OBJS += $(BUILD_DIR)/serial.o $(BUILD_DIR)/framebuffer.o
 DRIVER_OBJS += $(BUILD_DIR)/driver_manager.o $(BUILD_DIR)/driver_stub.o
 DRIVER_OBJS += $(BUILD_DIR)/network_driver.o $(BUILD_DIR)/nvidia_fb.o $(BUILD_DIR)/cpu.o
 DRIVER_OBJS += $(BUILD_DIR)/ata.o $(BUILD_DIR)/fat32.o
+DRIVER_OBJS += $(BUILD_DIR)/xhci.o
 DRIVER_OBJS += $(BUILD_DIR)/network.o $(BUILD_DIR)/ar9485.o $(BUILD_DIR)/pit.o $(BUILD_DIR)/motherboard.o $(BUILD_DIR)/bios.o $(BUILD_DIR)/mouse.o $(BUILD_DIR)/usb_mouse.o
 LIB_OBJS = $(BUILD_DIR)/fs.o $(BUILD_DIR)/file_explorer.o $(BUILD_DIR)/ext2.o $(BUILD_DIR)/stdio.o $(BUILD_DIR)/compiler_helpers.o
 CORE_OBJS = $(BUILD_DIR)/system_integration.o $(BUILD_DIR)/ai_core.o $(BUILD_DIR)/hw_detect.o
 CORE_OBJS += $(BUILD_DIR)/device_manager.o
 CORE_OBJS += $(BUILD_DIR)/logging.o $(BUILD_DIR)/timer.o $(BUILD_DIR)/shell.o $(BUILD_DIR)/user.o $(BUILD_DIR)/desktop.o $(BUILD_DIR)/disk_fs.o
+CORE_OBJS += $(BUILD_DIR)/icon_loader.o
+CORE_OBJS += $(BUILD_DIR)/terminal_app.o
+ICON_OBJS = $(BUILD_DIR)/icon_assets.o
 CORE_OBJS += $(BUILD_DIR)/smart_power_manager.o $(BUILD_DIR)/power_monitor.o $(BUILD_DIR)/ai_math_coprocessor.o $(BUILD_DIR)/ultra_fast_data_bridge.o $(BUILD_DIR)/app_manager.o $(BUILD_DIR)/system_info.o
 CORE_OBJS += $(BUILD_DIR)/dynamic_memory_manager.o $(BUILD_DIR)/multicore_ai_scheduler.o
 CORE_OBJS += $(BUILD_DIR)/data_bridge.o $(BUILD_DIR)/cpu_ram_bridge.o
@@ -83,7 +88,7 @@ SYS_OBJS = $(BUILD_DIR)/syscall.o $(BUILD_DIR)/ipc.o
 SECURITY_OBJS = $(BUILD_DIR)/security_stubs.o
 TEST_OBJS = $(BUILD_DIR)/unit_tests.o
 LOADER_OBJS = $(BUILD_DIR)/elf.o
-ALL_OBJS = $(BOOT_ASM_OBJS) $(BOOT_C_OBJS) $(KERNEL_OBJS) $(DRIVER_OBJS) $(LIB_OBJS) $(CORE_OBJS) $(SECURITY_OBJS) $(TEST_OBJS) $(ARCH_OBJS) $(ARCH_ASM_OBJS) $(MM_OBJS) $(SYS_OBJS) $(LOADER_OBJS)
+ALL_OBJS = $(BOOT_ASM_OBJS) $(BOOT_C_OBJS) $(KERNEL_OBJS) $(DRIVER_OBJS) $(LIB_OBJS) $(CORE_OBJS) $(ICON_OBJS) $(SECURITY_OBJS) $(TEST_OBJS) $(ARCH_OBJS) $(ARCH_ASM_OBJS) $(MM_OBJS) $(SYS_OBJS) $(LOADER_OBJS)
 
 # Targets
 ELF_TARGET = $(BUILD_DIR)/nebula.elf
@@ -185,6 +190,10 @@ $(BUILD_DIR)/usb_mouse.o: drivers/usb_mouse.c | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 	@echo "  [CC]    $< -> $@"
 
+$(BUILD_DIR)/xhci.o: drivers/usb/xhci.c include/xhci.h | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+	@echo "  [CC]    $< -> $@"
+
 # Compile lib
 $(BUILD_DIR)/fs.o: lib/fs.c | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
@@ -242,6 +251,21 @@ $(BUILD_DIR)/user.o: core/user.c | $(BUILD_DIR)
 $(BUILD_DIR)/desktop.o: core/desktop.c | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 	@echo "  [CC]    $< -> $@"
+
+$(BUILD_DIR)/terminal_app.o: apps/terminal/terminal.c apps/terminal/terminal.h | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+	@echo "  [CC]    $< -> $@"
+
+$(BUILD_DIR)/icon_loader.o: core/icon_loader.c include/icon_loader.h include/framebuffer.h | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+	@echo "  [CC]    $< -> $@"
+
+$(BUILD_DIR)/icon_assets.c: tools/embed_app_icons.py $(ICON_ASSETS) | $(BUILD_DIR)
+	python3 tools/embed_app_icons.py assets/icons/apps $@
+
+$(BUILD_DIR)/icon_assets.o: $(BUILD_DIR)/icon_assets.c include/icon_loader.h
+	$(CC) $(CFLAGS) -c $< -o $@
+	@echo "  [CC]    embedded app icons -> $@"
 
 $(BUILD_DIR)/disk_fs.o: core/disk_fs.c | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
@@ -525,3 +549,9 @@ help:
 	@echo "  help         - Show this help"
 
 .PHONY: all clean qemu qemu-graphic help
+
+iso: $(ELF_TARGET)
+	cp $(ELF_TARGET) iso/boot/nebula.elf
+	grub-mkrescue -o nebula.iso iso/
+
+.PHONY: iso

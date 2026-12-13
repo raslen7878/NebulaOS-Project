@@ -49,11 +49,12 @@ static char g_file_manager_create_error[32];
 
 #define FILE_MANAGER_PLACE_COUNT 8u
 #define FILE_MANAGER_COPY_DEPTH 8
-#define FILE_MANAGER_CONTENT_MAX 1024 /* matches MAX_CONTENT in lib/fs.c */
+#define FILE_MANAGER_CONTENT_MAX 16384 /* what the viewer/editor holds in RAM */
 
 static char g_file_manager_clipboard[256]; /* full path, empty = nothing */
 static int g_viewer_open;
 static int g_viewer_editing;
+static int g_viewer_truncated; /* file is bigger than the buffer: view only */
 static int g_viewer_dirty;
 static uint32_t g_viewer_scroll;
 static uint32_t g_viewer_lines;
@@ -148,6 +149,9 @@ static int file_manager_name_matches_search(const char *name)
     return 0;
 }
 
+static void gui_fill(uint32_t x, uint32_t y, uint32_t w, uint32_t h,
+                     uint32_t color);
+
 static uint32_t gui_color(uint8_t r, uint8_t g, uint8_t b)
 {
     return framebuffer_rgb(r, g, b);
@@ -168,24 +172,72 @@ static uint32_t gui_color(uint8_t r, uint8_t g, uint8_t b)
 #define C_DANGER    gui_color(184u, 50u, 74u)
 #define C_SHADOW    gui_color(1u, 1u, 2u)
 
+/*
+ * Flicker-free drawing: the window is composed in RAM one horizontal strip at
+ * a time, and only the finished strip is copied to the screen.
+ */
+#define GUI_BAND_W 1216u
+#define GUI_BAND_H 32u
+
+static uint32_t g_band[GUI_BAND_W * GUI_BAND_H];
+static int g_band_active;
+static uint32_t g_band_x, g_band_y, g_band_w, g_band_h;
+
+static volatile uint32_t *gui_screen_pixel(uint32_t x, uint32_t y)
+{
+    return (volatile uint32_t *)(uintptr_t)(framebuffer_get_address() +
+               y * framebuffer_get_pitch() + x * 4u);
+}
+
+static void gui_fill(uint32_t x, uint32_t y, uint32_t w, uint32_t h,
+                     uint32_t color)
+{
+    uint32_t left, top, right, bottom, px, py;
+    if (!g_band_active) {
+        framebuffer_fill_rect(x, y, w, h, color);
+        return;
+    }
+    left = x > g_band_x ? x : g_band_x;
+    top = y > g_band_y ? y : g_band_y;
+    right = x + w < g_band_x + g_band_w ? x + w : g_band_x + g_band_w;
+    bottom = y + h < g_band_y + g_band_h ? y + h : g_band_y + g_band_h;
+    for (py = top; py < bottom; ++py)
+        for (px = left; px < right; ++px)
+            g_band[(py - g_band_y) * g_band_w + (px - g_band_x)] = color;
+}
+
 /* Alpha-blend one pixel. Works byte by byte, so any 8:8:8 channel order is fine. */
 static void gui_blend_pixel(uint32_t x, uint32_t y, uint32_t color, uint32_t alpha)
 {
     uint32_t under, result = 0u, shift;
-    if (alpha == 0u || x >= framebuffer_get_width() || y >= framebuffer_get_height())
+    uint32_t *band = NULL;
+    if (alpha == 0u)
         return;
-    if (alpha >= 255u) {
-        framebuffer_put_pixel(x, y, color);
+    if (g_band_active) {
+        if (x < g_band_x || x >= g_band_x + g_band_w ||
+            y < g_band_y || y >= g_band_y + g_band_h)
+            return;
+        band = &g_band[(y - g_band_y) * g_band_w + (x - g_band_x)];
+    } else if (x >= framebuffer_get_width() || y >= framebuffer_get_height()) {
         return;
     }
-    under = *(volatile uint32_t *)(uintptr_t)(framebuffer_get_address() +
-                y * framebuffer_get_pitch() + x * 4u);
+    if (alpha >= 255u) {
+        if (band)
+            *band = color;
+        else
+            framebuffer_put_pixel(x, y, color);
+        return;
+    }
+    under = band ? *band : *gui_screen_pixel(x, y);
     for (shift = 0u; shift < 24u; shift += 8u) {
         uint32_t a = (color >> shift) & 0xFFu;
         uint32_t b = (under >> shift) & 0xFFu;
         result |= ((a * alpha + b * (255u - alpha)) / 255u) << shift;
     }
-    framebuffer_put_pixel(x, y, result);
+    if (band)
+        *band = result;
+    else
+        framebuffer_put_pixel(x, y, result);
 }
 
 /* Filled rectangle with anti-aliased rounded corners. */
@@ -194,12 +246,12 @@ static void gui_round_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h,
 {
     uint32_t px, py;
     if (w < 2u * r || h < 2u * r) {
-        framebuffer_fill_rect(x, y, w, h, color);
+        gui_fill(x, y, w, h, color);
         return;
     }
-    framebuffer_fill_rect(x + r, y, w - 2u * r, r, color);
-    framebuffer_fill_rect(x, y + r, w, h - 2u * r, color);
-    framebuffer_fill_rect(x + r, y + h - r, w - 2u * r, r, color);
+    gui_fill(x + r, y, w - 2u * r, r, color);
+    gui_fill(x, y + r, w, h - 2u * r, color);
+    gui_fill(x + r, y + h - r, w - 2u * r, r, color);
     for (py = 0u; py < r; ++py) {
         for (px = 0u; px < r; ++px) {
             uint32_t hits = 0u, sx, sy, alpha;
@@ -252,7 +304,8 @@ static void gui_text(uint32_t x, uint32_t y, const char *text, uint32_t max_w,
     uint32_t used = 0u, dots, limit;
     int cut, tail = 0;
 
-    if (!text)
+    if (!text || (g_band_active && (y >= g_band_y + g_band_h ||
+                                    y + UI_FONT_HEIGHT <= g_band_y)))
         return;
     cut = gui_text_width(text, bold) > max_w;
     dots = 2u * widths['.' - 32];
@@ -289,8 +342,8 @@ static void gui_cross(uint32_t x, uint32_t y, uint32_t color)
 {
     uint32_t i;
     for (i = 0u; i < 9u; ++i) {
-        framebuffer_fill_rect(x + i, y + i, 2u, 1u, color);
-        framebuffer_fill_rect(x + 8u - i, y + i, 2u, 1u, color);
+        gui_fill(x + i, y + i, 2u, 1u, color);
+        gui_fill(x + 8u - i, y + i, 2u, 1u, color);
     }
 }
 
@@ -301,10 +354,10 @@ static void gui_chevron(uint32_t x, uint32_t y, int direction, uint32_t color)
     for (i = 0u; i < 5u; ++i) {
         uint32_t d = i < 3u ? i : 4u - i;
         if (direction < 2)
-            framebuffer_fill_rect(x + (direction ? d * 2u : 4u - d * 2u),
+            gui_fill(x + (direction ? d * 2u : 4u - d * 2u),
                                   y + i * 2u, 2u, 2u, color);
         else
-            framebuffer_fill_rect(x + i * 2u,
+            gui_fill(x + i * 2u,
                                   y + (direction == 3 ? d * 2u : 4u - d * 2u),
                                   2u, 2u, color);
     }
@@ -317,30 +370,30 @@ static void gui_folder_emblem(uint32_t x, uint32_t y, const char *name)
     uint32_t body = gui_color(18u, 13u, 30u);
     if (strcmp(name, "Desktop") == 0) {
         gui_box(x + 19u, y + 17u, 18u, 12u, 2u, c, body);
-        framebuffer_fill_rect(x + 27u, y + 29u, 2u, 3u, c);
-        framebuffer_fill_rect(x + 23u, y + 32u, 10u, 1u, c);
+        gui_fill(x + 27u, y + 29u, 2u, 3u, c);
+        gui_fill(x + 23u, y + 32u, 10u, 1u, c);
     } else if (strcmp(name, "Documents") == 0) {
         for (i = 0u; i < 4u; ++i)
-            framebuffer_fill_rect(x + 20u, y + 18u + i * 4u,
+            gui_fill(x + 20u, y + 18u + i * 4u,
                                   i == 3u ? 10u : 16u, 2u, c);
     } else if (strcmp(name, "Downloads") == 0) {
-        framebuffer_fill_rect(x + 27u, y + 16u, 2u, 11u, c);
+        gui_fill(x + 27u, y + 16u, 2u, 11u, c);
         gui_chevron(x + 23u, y + 23u, 3, c);
-        framebuffer_fill_rect(x + 20u, y + 31u, 16u, 2u, c);
+        gui_fill(x + 20u, y + 31u, 16u, 2u, c);
     } else if (strcmp(name, "Pictures") == 0) {
         gui_round_rect(x + 32u, y + 17u, 6u, 6u, 3u, c);
         for (i = 0u; i < 10u; ++i)
-            framebuffer_fill_rect(x + 25u - i, y + 22u + i, 2u * i + 2u, 1u, c);
+            gui_fill(x + 25u - i, y + 22u + i, 2u * i + 2u, 1u, c);
     } else if (strcmp(name, "Music") == 0) {
-        framebuffer_fill_rect(x + 29u, y + 17u, 2u, 13u, c);
-        framebuffer_fill_rect(x + 31u, y + 17u, 5u, 3u, c);
+        gui_fill(x + 29u, y + 17u, 2u, 13u, c);
+        gui_fill(x + 31u, y + 17u, 5u, 3u, c);
         gui_round_rect(x + 22u, y + 26u, 9u, 7u, 3u, c);
     } else if (strcmp(name, "Videos") == 0) {
         for (i = 0u; i < 15u; ++i)
-            framebuffer_fill_rect(x + 23u, y + 17u + i,
+            gui_fill(x + 23u, y + 17u + i,
                                   2u + (i < 8u ? i : 14u - i) * 3u / 2u, 1u, c);
     } else {
-        framebuffer_fill_rect(x + 8u, y + 36u, 40u, 1u, c);
+        gui_fill(x + 8u, y + 36u, 40u, 1u, c);
     }
 }
 
@@ -349,7 +402,7 @@ static void gui_folder_icon(uint32_t x, uint32_t y, const char *name)
     uint32_t rim = gui_color(94u, 66u, 158u);
     gui_box(x, y, 26u, 16u, 4u, rim, gui_color(18u, 13u, 30u));
     gui_box(x, y + 8u, 56u, 36u, 5u, rim, gui_color(18u, 13u, 30u));
-    framebuffer_fill_rect(x + 1u, y + 9u, 24u, 7u, gui_color(18u, 13u, 30u));
+    gui_fill(x + 1u, y + 9u, 24u, 7u, gui_color(18u, 13u, 30u));
     gui_folder_emblem(x, y, name);
 }
 
@@ -364,8 +417,8 @@ static void gui_file_icon(uint32_t x, uint32_t y, uint32_t behind,
     gui_box(x, y, 36u, 46u, 4u, gui_color(66u, 62u, 82u),
             gui_color(15u, 15u, 21u));
     for (i = 0u; i < 11u; ++i) {
-        framebuffer_fill_rect(x + 25u + i, y + i, 11u - i, 1u, behind);
-        framebuffer_fill_rect(x + 25u, y + i, i + 1u, 1u,
+        gui_fill(x + 25u + i, y + i, 11u - i, 1u, behind);
+        gui_fill(x + 25u, y + i, i + 1u, 1u,
                               gui_color(66u, 62u, 82u));
     }
     for (i = 1u; name[0] && name[i]; ++i)
@@ -379,8 +432,8 @@ static void gui_file_icon(uint32_t x, uint32_t y, uint32_t behind,
     if (n) {
         gui_text_centered(x + 1u, y + 22u, 34u, extension, 0, C_ACCENT);
     } else {
-        framebuffer_fill_rect(x + 8u, y + 24u, 20u, 1u, C_MUTED);
-        framebuffer_fill_rect(x + 8u, y + 30u, 14u, 1u, C_MUTED);
+        gui_fill(x + 8u, y + 24u, 20u, 1u, C_MUTED);
+        gui_fill(x + 8u, y + 30u, 14u, 1u, C_MUTED);
     }
 }
 
@@ -392,8 +445,8 @@ static void gui_brackets(uint32_t x, uint32_t y, uint32_t w, uint32_t h,
     for (i = 0u; i < 4u; ++i) {
         uint32_t cx = (i & 1u) ? x + w - 12u : x;
         uint32_t cy = (i & 2u) ? y + h - 2u : y;
-        framebuffer_fill_rect(cx, cy, 12u, 2u, color);
-        framebuffer_fill_rect((i & 1u) ? x + w - 2u : x,
+        gui_fill(cx, cy, 12u, 2u, color);
+        gui_fill((i & 1u) ? x + w - 2u : x,
                               (i & 2u) ? y + h - 12u : y, 2u, 12u, color);
     }
 }
@@ -737,14 +790,14 @@ static void file_manager_draw_context_menu(void)
         gui_text(x + 14u, y + 10u, "Rename", 150u, 0, C_TEXT);
         gui_text(x + 14u, y + row_h + 10u, "Copy", 150u, 0, C_TEXT);
         gui_text(x + 14u, y + row_h * 2u + 10u, "Move to...", 150u, 0, C_TEXT);
-        framebuffer_fill_rect(x + 8u, y + row_h * 3u, w - 16u, 1u, C_LINE);
+        gui_fill(x + 8u, y + row_h * 3u, w - 16u, 1u, C_LINE);
         gui_text(x + 14u, y + row_h * 3u + 10u, "Delete", 150u, 0, C_DANGER);
         gui_text(x + 14u, y + row_h * 4u + 10u,
                  "Open Terminal Here", 158u, 0, C_ACCENT);
     } else {
         gui_text(x + 14u, y + 10u, "New folder", 150u, 0, C_TEXT);
         gui_text(x + 14u, y + row_h + 10u, "New file", 150u, 0, C_TEXT);
-        framebuffer_fill_rect(x + 8u, y + row_h * 2u, w - 16u, 1u, C_LINE);
+        gui_fill(x + 8u, y + row_h * 2u, w - 16u, 1u, C_LINE);
         gui_text(x + 14u, y + row_h * 2u + 10u, "Paste", 150u, 0,
                  g_file_manager_clipboard[0] ? C_TEXT : C_MUTED);
     }
@@ -806,7 +859,7 @@ static void file_manager_draw_create_dialog(void)
                      g_file_manager_create_kind == 4 ? "/home" : "Type a name",
                      w - 56u, 0, C_MUTED);
         }
-        framebuffer_fill_rect(x + 28u + gui_text_width(shown, 0), y + 85u,
+        gui_fill(x + 28u + gui_text_width(shown, 0), y + 85u,
                               1u, 15u, C_ACCENT);
         button_label = g_file_manager_create_kind == 6 ? "Go" :
                        g_file_manager_create_kind == 3 ? "Rename" :
@@ -941,23 +994,19 @@ static int file_manager_remove_tree(const char *path)
 
 static int file_manager_copy_tree(const char *from, const char *to, int depth)
 {
-    static char content[FILE_MANAGER_CONTENT_MAX];
     fs_stat_t stat;
-    int count, i, fd, length;
+    int count, i;
 
     if (fs_stat(from, &stat) < 0)
         return -1;
     if ((stat.st_mode & S_IFMT) != S_IFDIR) {
-        fd = fs_open(from);
-        length = fd < 0 ? -1 : fs_read(fd, content, FILE_MANAGER_CONTENT_MAX - 1);
-        if (length < 0)
-            return -1;
-        content[length] = '\0';
-        return fs_create(to, content);
+        return fs_copy_file(from, to);
     }
     if (depth >= FILE_MANAGER_COPY_DEPTH || fs_mkdir(to) < 0)
         return -1;
     count = fs_readdir(from, g_copy_entries[depth], FS_DIRENT_MAX);
+    if (count >= FS_DIRENT_MAX)
+        return -1;                      /* too many items to copy safely */
     for (i = 0; i < count; ++i) {
         const char *name = g_copy_entries[depth][i].name;
         if (file_manager_is_dots(name))
@@ -1307,12 +1356,9 @@ static void file_manager_draw_viewer(void)
         gui_box(x + w - 151u, y + 7u, 40u, 26u, 5u, C_LINE, C_SURFACE);
         gui_text(x + w - 147u, y + 13u, "Cancel", 34u, 0, C_MUTED);
     }
-    gui_chevron(x + w - 98u, y + 17u, 2, g_viewer_scroll ? C_TEXT : C_LINE);
-    gui_chevron(x + w - 66u, y + 17u, 3,
-                g_viewer_scroll + rows < g_viewer_lines ? C_TEXT : C_LINE);
     gui_cross(x + w - 30u, y + 15u, C_DANGER);
-    framebuffer_fill_rect(x + 1u, y + 40u, w - 2u, 1u, C_LINE);
-    framebuffer_fill_rect(x + 1u, y + h - 30u, w - 2u, 29u, C_TITLE);
+    gui_fill(x + 1u, y + 40u, w - 2u, 1u, C_LINE);
+    gui_fill(x + 1u, y + h - 30u, w - 2u, 29u, C_TITLE);
     {
         char status[48];
         uint32_t i, line = 1u, col = 1u;
@@ -1331,7 +1377,7 @@ static void file_manager_draw_viewer(void)
         gui_format_uint(col, "", status);
         gui_text(x + 103u, y + h - 22u, status, 30u, 0, C_TEXT);
         gui_text(x + 150u, y + h - 22u,
-                 g_viewer_dirty ? "Unsaved" : (g_viewer_editing ? "Editing" : "Read only"),
+                 g_viewer_dirty ? "Unsaved" : (g_viewer_editing ? "Editing" : (g_viewer_truncated ? "Read only (first 16 KB)" : "Read only")),
                  w - 250u, 0, g_viewer_dirty ? C_ACCENT : C_MUTED);
         if (g_viewer_editing)
             gui_text(x + w - 82u, y + h - 22u, "Ctrl+S", 60u, 0, C_MUTED);
@@ -1361,7 +1407,7 @@ static void file_manager_draw_viewer(void)
             if (line >= g_viewer_scroll && line < g_viewer_scroll + rows) {
                 uint32_t text_y = y + 50u + (line - g_viewer_scroll) * 18u;
                 if (line == cursor_row)
-                    framebuffer_fill_rect(x + 42u, text_y - 2u, w - 54u,
+                    gui_fill(x + 42u, text_y - 2u, w - 54u,
                                           18u, C_HOVER);
                 if (draw_line_number) {
                     gui_format_uint(logical_line, "", number);
@@ -1386,10 +1432,12 @@ static void file_manager_draw_viewer(void)
         used += advance;
     }
     g_viewer_lines = line;
+    gui_chevron(x + w - 98u, y + 17u, 2, g_viewer_scroll ? C_TEXT : C_LINE);
+    gui_chevron(x + w - 66u, y + 17u, 3,
+                g_viewer_scroll + rows < g_viewer_lines ? C_TEXT : C_LINE);
     if (g_viewer_editing) {
-        uint32_t cursor_row = 0u, cursor_x = 0u;
         if (cursor_row >= g_viewer_scroll && cursor_row < g_viewer_scroll + rows)
-            framebuffer_fill_rect(x + 52u + cursor_x,
+            gui_fill(x + 52u + cursor_x,
                 y + 49u + (cursor_row - g_viewer_scroll) * 18u,
                 2u, 15u, C_ACCENT);
     }
@@ -1411,6 +1459,7 @@ static void file_manager_open_viewer(const fs_dirent_t *entry)
         return;
     }
     g_viewer_text[length] = '\0';
+    g_viewer_truncated = entry->size > (uint32_t)length;
     strcpy(g_viewer_name, entry->name);
     strcpy(g_viewer_path, path);
     g_viewer_editing = 0;
@@ -1448,6 +1497,8 @@ static void file_manager_viewer_click(uint32_t px, uint32_t py)
     } else if (py < y + 40u && px >= x + w - 210u && px < x + w - 154u) {
         if (g_viewer_editing) {
             file_manager_viewer_save();
+        } else if (g_viewer_truncated) {
+            strcpy(g_file_manager_status, "File too large to edit here");
         } else {
             g_viewer_editing = 1;
             g_viewer_cursor = strlen(g_viewer_text);
@@ -1479,7 +1530,7 @@ static void file_manager_viewer_click(uint32_t px, uint32_t py)
     }
 }
 
-static void file_manager_draw(void)
+static void file_manager_render(void)
 {
     uint32_t x, y, w, h;
     uint32_t sidebar_x, sidebar_y, sidebar_w, content_x, content_y, content_w;
@@ -1498,10 +1549,10 @@ static void file_manager_draw(void)
     gui_round_rect(x + 5u, y + 8u, w, h, 6u, C_SHADOW);
     gui_box(x, y, w, h, 6u, C_LINE, C_WINDOW);
     gui_round_rect(x + 1u, y + 1u, w - 2u, 42u, 5u, C_TITLE);
-    framebuffer_fill_rect(x + 1u, y + 30u, w - 2u, 14u, C_TITLE);
+    gui_fill(x + 1u, y + 30u, w - 2u, 14u, C_TITLE);
     {
         uint32_t column, half = (w - 2u) / 2u;
-        framebuffer_fill_rect(x + 1u, y + 44u, w - 2u, 1u, C_LINE);
+        gui_fill(x + 1u, y + 44u, w - 2u, 1u, C_LINE);
         for (column = 0u; column < w - 2u; ++column) {
             uint32_t distance = column > half ? column - half : half - column;
             if (distance < half)
@@ -1536,8 +1587,8 @@ static void file_manager_draw(void)
                 g_file_manager_search_active ? C_ACCENT : C_LINE, C_FIELD);
         gui_round_rect(search_x + 9u, y + 63u, 10u, 10u, 5u, C_MUTED);
         gui_round_rect(search_x + 11u, y + 65u, 6u, 6u, 3u, C_FIELD);
-        framebuffer_fill_rect(search_x + 17u, y + 71u, 3u, 3u, C_MUTED);
-        framebuffer_fill_rect(search_x + 19u, y + 73u, 3u, 3u, C_MUTED);
+        gui_fill(search_x + 17u, y + 71u, 3u, 3u, C_MUTED);
+        gui_fill(search_x + 19u, y + 73u, 3u, 3u, C_MUTED);
         if (g_file_manager_search_length) {
             gui_text(search_x + 28u, y + 60u, g_file_manager_search,
                      120u, 0, C_TEXT);
@@ -1564,9 +1615,9 @@ static void file_manager_draw(void)
             int active = strcmp(g_file_manager_path,
                                 g_file_manager_place_paths[i]) == 0;
             if (active) {
-                framebuffer_fill_rect(sidebar_x + 6u, py - 5u,
+                gui_fill(sidebar_x + 6u, py - 5u,
                                       sidebar_w - 12u, 30u, C_SELECT);
-                framebuffer_fill_rect(sidebar_x + 6u, py - 5u, 2u, 30u,
+                gui_fill(sidebar_x + 6u, py - 5u, 2u, 30u,
                                       C_ACCENT);
             }
             gui_round_rect(sidebar_x + 19u, py + 6u, 8u, 8u, 4u,
@@ -1580,7 +1631,7 @@ static void file_manager_draw(void)
     gui_round_rect(content_x, content_y, content_w, content_h, 8u, C_SURFACE);
     gui_stars(content_x + 4u, content_y + 36u, content_w - 24u, content_h - 40u);
     gui_text(content_x + 14u, content_y + 9u, "CONTENTS", 120u, 1, C_MUTED);
-    framebuffer_fill_rect(content_x + 10u, content_y + 32u, content_w - 20u,
+    gui_fill(content_x + 10u, content_y + 32u, content_w - 20u,
                           1u, C_LINE);
 
     file_manager_grid_metrics(content_w, content_h, &columns, &rows,
@@ -1603,7 +1654,7 @@ static void file_manager_draw(void)
         uint32_t behind = selected ? C_SELECT : C_SURFACE;
         if (selected)
             {
-            framebuffer_fill_rect(card_x, card_y, card_w, cell_h - 8u,
+            gui_fill(card_x, card_y, card_w, cell_h - 8u,
                                   C_SELECT);
             gui_brackets(card_x, card_y, card_w, cell_h - 8u, C_ACCENT);
         }
@@ -1658,6 +1709,46 @@ static void file_manager_draw(void)
         file_manager_draw_viewer();
 }
 
+static void file_manager_draw(void)
+{
+    uint32_t x, y, w, h, width, height, top, px, py;
+
+    if (!framebuffer_is_available() || framebuffer_get_width() < 420u ||
+        framebuffer_get_height() < 360u)
+        return;
+    file_manager_layout(&x, &y, &w, &h);
+    width = w + 6u;     /* include the drop shadow */
+    height = h + 9u;
+    if (x + width > framebuffer_get_width())
+        width = framebuffer_get_width() - x;
+    if (y + height > framebuffer_get_height())
+        height = framebuffer_get_height() - y;
+    if (width > GUI_BAND_W) {
+        file_manager_render();
+        return;
+    }
+
+    g_band_x = x;
+    g_band_w = width;
+    for (top = 0u; top < height; top += GUI_BAND_H) {
+        g_band_y = y + top;
+        g_band_h = height - top < GUI_BAND_H ? height - top : GUI_BAND_H;
+        for (py = 0u; py < g_band_h; ++py) {
+            volatile uint32_t *row = gui_screen_pixel(g_band_x, g_band_y + py);
+            for (px = 0u; px < g_band_w; ++px)
+                g_band[py * g_band_w + px] = row[px];
+        }
+        g_band_active = 1;
+        file_manager_render();
+        g_band_active = 0;
+        for (py = 0u; py < g_band_h; ++py) {
+            volatile uint32_t *row = gui_screen_pixel(g_band_x, g_band_y + py);
+            for (px = 0u; px < g_band_w; ++px)
+                row[px] = g_band[py * g_band_w + px];
+        }
+    }
+}
+
 static void file_manager_restore_desktop(void)
 {
     __asm__ volatile("cli");
@@ -1697,6 +1788,14 @@ void desktop_gui_poll(void)
     if (!framebuffer_is_available() || framebuffer_get_width() < 420u ||
         framebuffer_get_height() < 360u)
         return;
+
+    /* أنيميشن الترمنال: pit 100Hz => ticks * 10 = ms */
+    if (terminal_app_is_open() &&
+        terminal_app_tick(pit_get_ticks() * 10u)) {
+        mouse_clear_cursor();
+        terminal_app_draw_anim();
+        mouse_draw_cursor();
+    }
 
     {
         static int system_dirs_checked;
@@ -2015,6 +2114,18 @@ void desktop_gui_poll(void)
     }
 
     mouse_draw_cursor();
+}
+
+/* اختصار الكيبورد (T): يرجع 1 كان فتح الترمنال */
+int desktop_gui_open_terminal(void)
+{
+    if (!framebuffer_is_available() || terminal_app_is_open())
+        return 0;
+    mouse_clear_cursor();
+    terminal_app_open();
+    terminal_app_draw();
+    mouse_draw_cursor();
+    return 1;
 }
 
 int desktop_gui_wants_keyboard(void)

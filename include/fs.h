@@ -37,7 +37,8 @@ typedef struct {
 #define FS_TYPE_LINK    2
 
 #define FS_NAME_MAX     64
-#define FS_DIRENT_MAX   64
+#define FS_DIRENT_MAX   512
+#define FS_CONTENT_MAX  4096   /* max bytes per file */
 
 typedef struct {
     char name[FS_NAME_MAX];   /* اسم الملف */
@@ -76,5 +77,20 @@ int fs_mkdir(const char *path);
 
 /* إنشاء ملف */
 int fs_create(const char *path, const char *content);
+
+/* binary data, any size FAT32 allows */
+int fs_write_data(const char *path, const void *data, int length);   /* create or replace */
+int fs_create_data(const char *path, const void *data, int length);  /* fails if it exists */
+int fs_copy_file(const char *from, const char *to);   /* streams, any size */
+int fs_close(int fd);
+int fs_seek(int fd, uint32_t offset);
+
+/* page through big folders: entries after `skip`, no "." / "..";
+ * *more is set when the folder has more than what fit */
+int fs_readdir_from(const char *path, uint32_t skip, fs_dirent_t *entries,
+                    int max_entries, int *more);
+
+/* 1 when files live on the disk, 0 when running from the in-memory fallback */
+int fs_on_disk(void);
 
 #endif /* NEBULA_FS_H */

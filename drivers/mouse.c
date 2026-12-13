@@ -383,17 +383,21 @@ void mouse_apply_usb_packet(void)
     if (usb_mouse_read_packet(&dx, &dy, &left, &right, &middle) == 0) {
         bool was_left = g_mouse.left;
         bool was_right = g_mouse.right;
+        bool moved = (dx != 0 || dy != 0);
         uint32_t width = framebuffer_is_available() ? framebuffer_get_width() : 80u;
         uint32_t height = framebuffer_is_available() ? framebuffer_get_height() : 25u;
+        /* هامش من الحافة: الـ sprite متاع الـ cursor ما يطلعش برا الشاشة */
+        uint32_t margin = framebuffer_is_available() ? 24u : 1u;
         int new_x = g_mouse.x + dx;
         int new_y = g_mouse.y - dy;
 
         if (new_x < 0) new_x = 0;
         if (new_y < 0) new_y = 0;
-        if ((uint32_t)new_x >= width) new_x = (int)(width - 1u);
-        if ((uint32_t)new_y >= height) new_y = (int)(height - 1u);
+        if ((uint32_t)new_x + margin >= width) new_x = (int)(width - margin - 1u);
+        if ((uint32_t)new_y + margin >= height) new_y = (int)(height - margin - 1u);
 
-        if ((dx || dy) && g_mouse.visible)
+        /* نمسحو ونرسمو كان تحرك، وإلا ما نلمسوش الـ framebuffer */
+        if (moved && g_mouse.visible)
             mouse_clear_cursor();
         g_mouse.x = new_x;
         g_mouse.y = new_y;
@@ -410,7 +414,7 @@ void mouse_apply_usb_packet(void)
             g_right_click_y = new_y;
             g_right_click_pending = 1;
         }
-        if (g_mouse.visible)
+        if (moved && g_mouse.visible)
             mouse_draw_cursor();
     }
 }

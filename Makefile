@@ -88,6 +88,7 @@ SYS_OBJS = $(BUILD_DIR)/syscall.o $(BUILD_DIR)/ipc.o
 SECURITY_OBJS = $(BUILD_DIR)/security_stubs.o
 TEST_OBJS = $(BUILD_DIR)/unit_tests.o
 LOADER_OBJS = $(BUILD_DIR)/elf.o
+DRIVER_OBJS += $(BUILD_DIR)/ata.o $(BUILD_DIR)/fat32.o $(BUILD_DIR)/fatfs.o
 ALL_OBJS = $(BOOT_ASM_OBJS) $(BOOT_C_OBJS) $(KERNEL_OBJS) $(DRIVER_OBJS) $(LIB_OBJS) $(CORE_OBJS) $(ICON_OBJS) $(SECURITY_OBJS) $(TEST_OBJS) $(ARCH_OBJS) $(ARCH_ASM_OBJS) $(MM_OBJS) $(SYS_OBJS) $(LOADER_OBJS)
 
 # Targets
@@ -479,6 +480,9 @@ $(BUILD_DIR)/null_cache.o: loader/null_cache.c | $(BUILD_DIR)
 	@echo "  [CC]    $< -> $@"
 
 $(BUILD_DIR)/null_error.o: loader/null_error.c | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+	@echo "  [CC]    $< -> $@"
+$(BUILD_DIR)/fatfs.o: drivers/disk/fatfs.c include/fatfs.h | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 	@echo "  [CC]    $< -> $@"
 

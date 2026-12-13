@@ -1,786 +1,601 @@
 /*
- *  NebulaOS Filesystem - Simple RAM Filesystem
+ *  NebulaOS Filesystem
  *
- *  مستخرج من linux/fs/ (readdir.c, namei.c, open.c, stat.c)
- *  مع تبسيط هائل لنظام حقيقي - RAM-based filesystem
+ *  A thin layer over the FAT32 driver (drivers/disk/fatfs.c): real folders,
+ *  long names, files up to what FAT32 allows. Nothing is kept in RAM except
+ *  a few open-file slots. With no disk attached a small FAT32 image in
+ *  memory is used instead, so the rest of the system does not care.
+ *
+ *  Disks written by older NebulaOS builds (/NEBULA.DAT, formats NBLAFS01/02/03)
+ *  are imported once into real files and the old image is kept as
+ *  /NEBULA.OLD.
  */
 
 #include "../include/fs.h"
 #include "../include/string.h"
 #include "../include/disk_fs.h"
+#include "../include/fatfs.h"
 
-/* ============================================================
-   RAM Filesystem Structures (مستخرج من linux/fs/stat.c + linux/include/linux/stat.h)
-   ============================================================ */
+#define S_IRWXU     00700
+#define S_IRUSR     00400
+#define S_IWUSR     00200
+#define S_IRGRP     00040
+#define S_IROTH     00004
+#define S_IXGRP     00010
+#define S_IXOTH     00001
+#define S_IWGRP     00020
+#define S_IWOTH     00002
 
-/* File types (من stat.c) */
-#define S_IFMT      0170000  /* mask for file type */
-#define S_IFREG     0100000  /* regular file */
-#define S_IFDIR     0040000  /* directory */
-#define S_IFLNK     0120000  /* symbolic link */
-
-/* File permissions (من stat.c) */
-#define S_IRWXU     00700    /* owner rwx */
-#define S_IRUSR     00400    /* owner read */
-#define S_IWUSR     00200    /* owner write */
-#define S_IXUSR     00100    /* owner execute */
-#define S_IRWXG     00070    /* group rwx */
-#define S_IRGRP     00040    /* group read */
-#define S_IWGRP     00020    /* group write */
-#define S_IXGRP     00010    /* group execute */
-#define S_IRWXO     00007    /* other rwx */
-#define S_IROTH     00004    /* other read */
-#define S_IWOTH     00002    /* other write */
-#define S_IXOTH     00001    /* other execute */
-
-/* ============================================================
-   RAM Filesystem Internal Structures (مستخرج من linux/fs/internal.h)
-   ============================================================ */
-
-#define MAX_FILES     128     /* أقصى عدد ملفات */
-#define V1_MAX_FILES  64      /* the old NBLAFS01 image */
-#define MAX_NAME      64      /* أقصى طول اسم */
-#define MAX_PATH      256     /* أقصى طول مسار */
-#define MAX_CONTENT   1024    /* أقصى حجم محتوى الملف */
-
-typedef struct {
-    char name[MAX_NAME];          /* اسم الملف */
-    uint16_t mode;                /* النوع + الصلاحيات */
-    uint32_t size;                /* حجم الملف */
-    uint32_t inode;               /* رقم inode */
-    uint32_t parent_inode;        /* inode الأب */
-    uint32_t uid;                 /* المالك */
-    uint32_t gid;                 /* المجموعة */
-    char content[MAX_CONTENT];    /* محتوى الملف */
-    bool in_use;                  /* هل الملف مستخدم؟ */
-} ram_file_t;
-
-/* ============================================================
-   Global State (مستخرج من linux/fs/filesystems.c)
-   ============================================================ */
-static ram_file_t g_files[MAX_FILES];
-static uint32_t g_next_inode = 1;
-
-/* Old format: always the whole 64-entry table. Read only, for upgrading. */
-typedef struct {
-    char magic[8];
-    uint32_t version;
-    uint32_t next_inode;
-    uint32_t checksum;
-    ram_file_t files[V1_MAX_FILES];
-} fs_disk_image_v1_t;
-
-/* Current format: this header followed by `count` used entries only. */
-typedef struct {
-    char magic[8];
-    uint32_t version;
-    uint32_t next_inode;
-    uint32_t count;
-    uint32_t checksum;
-} fs_disk_header_t;
-
-#define FS_IMAGE_MAX (sizeof(fs_disk_header_t) + MAX_FILES * sizeof(ram_file_t))
-
-static uint8_t g_image[FS_IMAGE_MAX + 1u] __attribute__((aligned(4)));
-static int g_disk_save_ok;
-static int g_disk_image_conflict;
+static int g_on_disk;
+static int g_last_ok = 1;
 
 int fs_disk_save_ok(void)
 {
-    return g_disk_save_ok;
+    return g_on_disk && g_last_ok;
 }
 
-static uint32_t fs_checksum(const void *data, uint32_t length,
-                            uint32_t next_inode)
+int fs_on_disk(void)
 {
-    const uint8_t *bytes = (const uint8_t *)data;
-    uint32_t hash = 2166136261u;
-    uint32_t i;
-    for (i = 0; i < length; ++i)
-        hash = (hash ^ bytes[i]) * 16777619u;
-    hash = (hash ^ next_inode) * 16777619u;
-    return hash;
+    return g_on_disk;
 }
 
-static void fs_save_to_disk(void)
+static int done(int rc)
 {
-    fs_disk_header_t *header = (fs_disk_header_t *)g_image;
-    ram_file_t *records = (ram_file_t *)(g_image + sizeof(fs_disk_header_t));
-    uint32_t i, count = 0, length;
-
-    if (!disk_fs_is_ready() || g_disk_image_conflict) {
-        g_disk_save_ok = 0;
-        return;
-    }
-    for (i = 0; i < MAX_FILES; ++i)
-        if (g_files[i].in_use)
-            memcpy(&records[count++], &g_files[i], sizeof(ram_file_t));
-    memcpy(header->magic, "NBLAFS02", 8);
-    header->version = 2;
-    header->next_inode = g_next_inode;
-    header->count = count;
-    header->checksum = fs_checksum(records, count * sizeof(ram_file_t),
-                                   g_next_inode);
-    length = sizeof(fs_disk_header_t) + count * sizeof(ram_file_t);
-    g_disk_save_ok = disk_fs_write_file("/NEBULA.DAT", (const char *)g_image,
-                                        (int)length) == (int)length;
+    g_last_ok = rc >= 0;
+    return rc < 0 ? -1 : 0;
 }
 
-static int fs_records_valid(const ram_file_t *files, uint32_t count)
+/* names must fit fs_dirent_t, or they could be created but never listed */
+static int leaf_ok(const char *path)
 {
-    uint32_t i, j;
-    if (!files[0].in_use || files[0].inode != 1 || !(files[0].mode & S_IFDIR))
+    const char *leaf = path, *p;
+    size_t n = 0;
+    if (!path || !*path)
         return 0;
-    for (i = 0; i < count; ++i) {
-        if (!files[i].in_use)
-            continue;
-        if (files[i].name[MAX_NAME - 1] != '\0' ||
-            files[i].size >= MAX_CONTENT)
-            return 0;
-        for (j = 0; j < count; ++j)
-            if (files[j].in_use && files[j].inode == files[i].parent_inode)
-                break;
-        if (j == count)
-            return 0;
-    }
-    return 1;
-}
-
-static void fs_use_records(const ram_file_t *files, uint32_t count,
-                           uint32_t next_inode)
-{
-    memset(g_files, 0, sizeof(g_files));
-    memcpy(g_files, files, count * sizeof(ram_file_t));
-    g_next_inode = next_inode;
-}
-
-static void fs_load_from_disk(void)
-{
-    const fs_disk_header_t *header = (const fs_disk_header_t *)g_image;
-    const fs_disk_image_v1_t *old = (const fs_disk_image_v1_t *)g_image;
-    const ram_file_t *records =
-        (const ram_file_t *)(g_image + sizeof(fs_disk_header_t));
-    int bytes;
-
-    if (!disk_fs_is_ready())
-        return;
-    bytes = disk_fs_read_file("/NEBULA.DAT", (char *)g_image, sizeof(g_image));
-    if (bytes == -4)
-        return;                         /* first boot */
-
-    if (bytes >= (int)sizeof(fs_disk_header_t) &&
-        memcmp(header->magic, "NBLAFS02", 8) == 0 && header->version == 2 &&
-        header->count >= 1 && header->count <= MAX_FILES &&
-        bytes == (int)(sizeof(fs_disk_header_t) +
-                       header->count * sizeof(ram_file_t)) &&
-        header->checksum == fs_checksum(records,
-            header->count * sizeof(ram_file_t), header->next_inode) &&
-        fs_records_valid(records, header->count)) {
-        fs_use_records(records, header->count, header->next_inode);
-        g_disk_save_ok = 1;
-        return;
-    }
-
-    if (bytes == (int)sizeof(fs_disk_image_v1_t) &&
-        memcmp(old->magic, "NBLAFS01", 8) == 0 && old->version == 1 &&
-        old->checksum == fs_checksum(old->files, sizeof(old->files),
-                                     old->next_inode) &&
-        fs_records_valid(old->files, V1_MAX_FILES)) {
-        fs_use_records(old->files, V1_MAX_FILES, old->next_inode);
-        /* Keep the original before converting. No backup, no overwrite. */
-        if (disk_fs_write_file("/NEBULA.BAK", (const char *)g_image,
-                               bytes) != bytes) {
-            g_disk_image_conflict = 1;
-            return;
-        }
-        fs_save_to_disk();
-        return;
-    }
-
-    /* Unknown or damaged: leave the file untouched. */
-    g_disk_image_conflict = 1;
-}
-
-static void fs_ensure_directory(const char *path)
-{
-    fs_stat_t stat;
-    if (fs_stat(path, &stat) < 0)
-        (void)fs_mkdir(path);
-}
-
-static void fs_ensure_system_directories(void)
-{
-    fs_stat_t stat;
-    fs_ensure_directory("/system");
-    if (fs_stat("/system", &stat) < 0 ||
-        (stat.st_mode & S_IFMT) != S_IFDIR)
-        return;
-    fs_ensure_directory("/system/icons");
-    fs_ensure_directory("/system/wallpapers");
-    fs_ensure_directory("/system/fonts");
-    fs_ensure_directory("/system/themes");
+    for (p = path; *p; ++p)
+        if (*p == '/' && p[1])
+            leaf = p + 1;
+    while (leaf[n] && leaf[n] != '/')
+        ++n;
+    return n > 0 && n < FS_NAME_MAX;
 }
 
 /* ============================================================
-   Helper: إيجاد ملف بالـ inode
-   (مستخرج من namei.c - lookup_dcache)
+   stat / readdir
    ============================================================ */
-static ram_file_t *find_by_inode(uint32_t ino)
+int fs_stat(const char *path, fs_stat_t *st)
 {
-    int i;
-    for (i = 0; i < MAX_FILES; i++) {
-        if (g_files[i].in_use && g_files[i].inode == ino)
-            return &g_files[i];
-    }
-    return NULL;
-}
-
-/* ============================================================
-   Helper: إيجاد ملف بالاسم في مجلد
-   (مستخرج من namei.c - __lookup_hash)
-   ============================================================ */
-static ram_file_t *find_by_name(uint32_t parent_ino, const char *name)
-{
-    int i;
-    for (i = 0; i < MAX_FILES; i++) {
-        if (g_files[i].in_use &&
-            g_files[i].parent_inode == parent_ino &&
-            strcmp(g_files[i].name, name) == 0)
-            return &g_files[i];
-    }
-    return NULL;
-}
-
-static int parse_path(const char *path, char *dir_path, char *filename);
-
-/* a listing also holds "." and "..", so a folder takes two fewer */
-static int directory_is_full(uint32_t parent_ino)
-{
-    int i, children = 0;
-    for (i = 0; i < MAX_FILES; i++)
-        if (g_files[i].in_use && g_files[i].parent_inode == parent_ino &&
-            g_files[i].inode != parent_ino)
-            ++children;
-    return children >= FS_DIRENT_MAX - 2;
-}
-
-static ram_file_t *lookup_path(const char *path)
-{
-    char component[MAX_NAME];
-    ram_file_t *current = &g_files[0];
-    uint32_t current_inode = 1;
-    int index = 0;
-    int component_index = 0;
-
-    if (!path || path[0] == '\0')
-        return NULL;
-
-    if (strcmp(path, "/") == 0)
-        return current;
-
-    if (path[0] == '/')
-        index = 1;
-
-    while (1) {
-        char ch = path[index];
-
-        if (ch == '/' || ch == '\0') {
-            if (component_index > 0) {
-                component[component_index] = '\0';
-
-                if (strcmp(component, ".") != 0) {
-                    if (strcmp(component, "..") == 0)
-                        current = find_by_inode(current->parent_inode);
-                    else
-                        current = find_by_name(current_inode, component);
-
-                    if (!current)
-                        return NULL;
-
-                    current_inode = current->inode;
-                }
-
-                component_index = 0;
-            }
-
-            if (ch == '\0')
-                return current;
-        } else if (component_index < MAX_NAME - 1) {
-            component[component_index++] = ch;
-        } else {
-            return NULL;  /* name too long */
-        }
-
-        index++;
-    }
-}
-
-static int resolve_parent_and_name(const char *path, uint32_t *parent_ino, char *name_out)
-{
-    char dir_path[MAX_PATH];
-    char filename[MAX_NAME];
-    ram_file_t *parent;
-
-    if (!path || !parent_ino || !name_out)
+    fatfs_info_t info;
+    if (!path || !st || fatfs_stat(path, &info) < 0)
         return -1;
-
-    if (parse_path(path, dir_path, filename) < 0 || filename[0] == '\0')
-        return -1;
-
-    parent = lookup_path(dir_path);
-    if (!parent || !(parent->mode & S_IFDIR))
-        return -1;
-
-    *parent_ino = parent->inode;
-    strcpy(name_out, filename);
+    if (info.is_dir)
+        st->st_mode = S_IFDIR | S_IRWXU | S_IRGRP | S_IXGRP | S_IROTH | S_IXOTH;
+    else
+        st->st_mode = S_IFREG | S_IRUSR | ((info.attr & 1) ? 0 : S_IWUSR) |
+                      S_IRGRP | S_IROTH;
+    st->st_size = info.size;
+    st->st_ino = info.cluster ? info.cluster : 1u;
+    st->st_nlink = 1;
+    st->st_uid = 0;
+    st->st_gid = 0;
     return 0;
 }
 
-/* ============================================================
-   Helper: تحليل المسار
-   (مستخرج من namei.c - path_init + link_path_walk)
-   ============================================================ */
-static int parse_path(const char *path, char *dir_path, char *filename)
+typedef struct {
+    fs_dirent_t *out;
+    int count, max;
+    uint32_t skip;
+    int more;
+} list_ctx_t;
+
+static int list_cb(const char *name, const fatfs_info_t *info, void *vctx)
 {
-    /* نسخ المسار */
-    int len = strlen(path);
-    if (len >= MAX_PATH)
-        return -1;
+    list_ctx_t *c = (list_ctx_t *)vctx;
+    fs_dirent_t *e;
+    size_t n = strlen(name);
 
-    /* إيجاد آخر / */
-    int last_slash = -1;
-    int i;
-    for (i = 0; i < len; i++) {
-        if (path[i] == '/')
-            last_slash = i;
-    }
-
-    /* the name must fit in MAX_NAME and must not be . or .. */
-    if (len - last_slash - 1 >= MAX_NAME ||
-        strcmp(path + last_slash + 1, ".") == 0 ||
-        strcmp(path + last_slash + 1, "..") == 0)
-        return -1;
-
-    if (last_slash < 0) {
-        /* لا يوجد / - ملف في الجذر */
-        strcpy(dir_path, "/");
-        strcpy(filename, path);
+    if (n >= FS_NAME_MAX)
+        return 0;                       /* cannot be shown, skip */
+    if (c->skip) {
+        --c->skip;
         return 0;
     }
-
-    if (last_slash == 0) {
-        /* ملف في الجذر */
-        strcpy(dir_path, "/");
-        strcpy(filename, path + 1);
-        return 0;
+    if (c->count >= c->max) {
+        c->more = 1;
+        return 1;
     }
-
-    /* فصل المسار عن الاسم */
-    strncpy(dir_path, path, last_slash);
-    dir_path[last_slash] = '\0';
-    strcpy(filename, path + last_slash + 1);
-
+    e = &c->out[c->count++];
+    memcpy(e->name, name, n + 1);
+    e->inode = info->cluster ? info->cluster : 0x80000000u + (uint32_t)c->count;
+    e->type = info->is_dir ? FS_TYPE_DIR : FS_TYPE_FILE;
+    e->size = info->size;
     return 0;
 }
 
-/* ============================================================
-   fs_init - تهيئة نظام الملفات
-   (مستخرج من filesystems.c - fs_init)
-   ============================================================ */
-int fs_init(void)
+/* entries after the first `skip`, without "." and "..". *more says if the
+ * folder holds more than what fit. Returns the number stored, or -1. */
+int fs_readdir_from(const char *path, uint32_t skip, fs_dirent_t *entries,
+                    int max_entries, int *more)
 {
-    /* مسح كل الملفات */
-    memset(g_files, 0, sizeof(g_files));
-
-    /* إنشاء الجذر / */
-    g_files[0].in_use = true;
-    g_files[0].inode = 1;
-    g_files[0].parent_inode = 1;  /* الجذر أب لنفسه */
-    g_files[0].mode = S_IFDIR | S_IRWXU | S_IRWXG | S_IRWXO;
-    g_files[0].size = 0;
-    g_files[0].uid = 0;
-    g_files[0].gid = 0;
-    strcpy(g_files[0].name, "/");
-
-    /* إنشاء بعض المجلدات الافتراضية */
-    /* /bin */
-    g_files[1].in_use = true;
-    g_files[1].inode = 2;
-    g_files[1].parent_inode = 1;
-    g_files[1].mode = S_IFDIR | S_IRWXU | S_IRGRP | S_IXGRP | S_IROTH | S_IXOTH;
-    g_files[1].size = 0;
-    g_files[1].uid = 0;
-    g_files[1].gid = 0;
-    strcpy(g_files[1].name, "bin");
-
-    /* /etc */
-    g_files[2].in_use = true;
-    g_files[2].inode = 3;
-    g_files[2].parent_inode = 1;
-    g_files[2].mode = S_IFDIR | S_IRWXU | S_IRGRP | S_IXGRP | S_IROTH | S_IXOTH;
-    g_files[2].size = 0;
-    g_files[2].uid = 0;
-    g_files[2].gid = 0;
-    strcpy(g_files[2].name, "etc");
-
-    /* /home */
-    g_files[3].in_use = true;
-    g_files[3].inode = 4;
-    g_files[3].parent_inode = 1;
-    g_files[3].mode = S_IFDIR | S_IRWXU | S_IRGRP | S_IXGRP | S_IROTH | S_IXOTH;
-    g_files[3].size = 0;
-    g_files[3].uid = 0;
-    g_files[3].gid = 0;
-    strcpy(g_files[3].name, "home");
-
-    /* ملف في /etc */
-    g_files[4].in_use = true;
-    g_files[4].inode = 5;
-    g_files[4].parent_inode = 3;
-    g_files[4].mode = S_IFREG | S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH;
-    g_files[4].size = 16;
-    g_files[4].uid = 0;
-    g_files[4].gid = 0;
-    strcpy(g_files[4].name, "hostname");
-    strcpy(g_files[4].content, "nebula-os.local\n");
-
-    g_next_inode = 6;
-
-    fs_load_from_disk();
-    fs_ensure_system_directories();
-
-    return 0;
+    list_ctx_t ctx;
+    fatfs_info_t info;
+    if (!path || !entries || max_entries < 1 || fatfs_stat(path, &info) < 0 ||
+        !info.is_dir)
+        return -1;
+    ctx.out = entries; ctx.count = 0; ctx.max = max_entries;
+    ctx.skip = skip; ctx.more = 0;
+    if (fatfs_foreach(path, list_cb, &ctx) < 0)
+        return -1;
+    if (more)
+        *more = ctx.more;
+    return ctx.count;
 }
 
-/* ============================================================
-   fs_stat - الحصول على معلومات ملف
-   (مستخرج من stat.c - vfs_stat)
-   ============================================================ */
-int fs_stat(const char *path, fs_stat_t *stat)
-{
-    ram_file_t *file;
-
-    if (!path || !stat)
-        return -1;
-
-    file = lookup_path(path);
-    if (!file)
-        return -1;
-
-    /* ملء struct stat */
-    stat->st_mode = file->mode;
-    stat->st_size = file->size;
-    stat->st_ino = file->inode;
-    stat->st_nlink = 1;
-    stat->st_uid = file->uid;
-    stat->st_gid = file->gid;
-
-    return 0;
-}
-
-/* ============================================================
-   fs_readdir - قراءة محتوى مجلد
-   (مستخرج من readdir.c - iterate_dir)
-   ============================================================ */
 int fs_readdir(const char *path, fs_dirent_t *entries, int max_entries)
 {
-    ram_file_t *dir;
-    int i, count = 0;
+    int n;
+    fatfs_info_t info;
 
-    if (!path || !entries || max_entries < 2)
+    if (!path || !entries || max_entries < 2 || fatfs_stat(path, &info) < 0 ||
+        !info.is_dir)
         return -1;
-
-    dir = lookup_path(path);
-    if (!dir || !(dir->mode & S_IFDIR))
-        return -1;
-
-    /* إضافة . و .. */
-    entries[0].inode = dir->inode;
     strcpy(entries[0].name, ".");
+    entries[0].inode = info.cluster ? info.cluster : 1u;
     entries[0].type = FS_TYPE_DIR;
     entries[0].size = 0;
-    count++;
-
-    /* إيجاد .. */
-    if (dir) {
-        entries[1].inode = dir->parent_inode;
-        strcpy(entries[1].name, "..");
-        entries[1].type = FS_TYPE_DIR;
-        entries[1].size = 0;
-        count++;
-    }
-
-    /* قراءة الملفات في المجلد */
-    for (i = 0; i < MAX_FILES && count < max_entries; i++) {
-        if (g_files[i].in_use &&
-            g_files[i].parent_inode == dir->inode &&
-            g_files[i].inode != dir->inode) {
-            entries[count].inode = g_files[i].inode;
-            strcpy(entries[count].name, g_files[i].name);
-            entries[count].type = (g_files[i].mode & S_IFDIR) ? FS_TYPE_DIR : FS_TYPE_FILE;
-            entries[count].size = g_files[i].size;
-            count++;
-        }
-    }
-
-    return count;
+    strcpy(entries[1].name, "..");
+    entries[1].inode = 1u;
+    entries[1].type = FS_TYPE_DIR;
+    entries[1].size = 0;
+    n = fs_readdir_from(path, 0, entries + 2, max_entries - 2, 0);
+    return n < 0 ? -1 : n + 2;
 }
 
 /* ============================================================
-   fs_open - فتح ملف
-   (مستخرج من open.c - do_filp_open)
+   open / read
    ============================================================ */
+#define FD_SLOTS 16
+static struct { fatfs_file_t f; uint32_t pos; int used; } g_fd[FD_SLOTS];
+static int g_fd_next;
+
+/* Old callers never close, so the oldest slot is reused when all are taken. */
 int fs_open(const char *path)
 {
-    ram_file_t *file;
-
+    int slot = -1, i;
     if (!path)
         return -1;
-
-    file = lookup_path(path);
-    if (!file)
+    for (i = 0; i < FD_SLOTS; ++i)
+        if (!g_fd[i].used) {
+            slot = i;
+            break;
+        }
+    if (slot < 0) {
+        slot = g_fd_next;
+        g_fd_next = (g_fd_next + 1) % FD_SLOTS;
+    }
+    if (fatfs_open(path, &g_fd[slot].f) < 0) {
+        g_fd[slot].used = 0;
         return -1;
-
-    return (int)file->inode;  /* نستخدم inode كـ file descriptor */
+    }
+    g_fd[slot].pos = 0;
+    g_fd[slot].used = 1;
+    return slot + 1;
 }
 
-/* ============================================================
-   fs_read - قراءة ملف
-   (مستخرج من read_write.c - vfs_read)
-   ============================================================ */
+int fs_close(int fd)
+{
+    if (fd < 1 || fd > FD_SLOTS)
+        return -1;
+    g_fd[fd - 1].used = 0;
+    return 0;
+}
+
 int fs_read(int fd, char *buf, int count)
 {
-    ram_file_t *file;
-
-    if (fd <= 0 || !buf || count < 0)
+    int n;
+    if (fd < 1 || fd > FD_SLOTS || !g_fd[fd - 1].used || !buf || count < 0)
         return -1;
-
-    /* إيجاد الملف بالـ inode */
-    file = find_by_inode((uint32_t)fd);
-    if (!file || !(file->mode & S_IFREG))
+    n = fatfs_read(&g_fd[fd - 1].f, g_fd[fd - 1].pos, buf, count);
+    if (n < 0)
         return -1;
+    g_fd[fd - 1].pos += (uint32_t)n;
+    return n;
+}
 
-    /* قراءة المحتوى */
-    int to_read = count;
-    if (to_read > (int)file->size)
-        to_read = (int)file->size;
-
-    memcpy(buf, file->content, to_read);
-
-    return to_read;
+int fs_seek(int fd, uint32_t offset)
+{
+    if (fd < 1 || fd > FD_SLOTS || !g_fd[fd - 1].used)
+        return -1;
+    g_fd[fd - 1].pos = offset;
+    return 0;
 }
 
 /* ============================================================
-   fs_mkdir - إنشاء مجلد
-   (مستخرج من namei.c - vfs_mkdir)
+   create / write / delete / rename
    ============================================================ */
 int fs_mkdir(const char *path)
 {
-    uint32_t parent_ino;
-    char dirname[MAX_NAME];
-    int i;
-
-    if (!path)
+    if (!leaf_ok(path))
         return -1;
-
-    if (resolve_parent_and_name(path, &parent_ino, dirname) < 0)
-        return -1;
-
-    /* التحقق من عدم وجود الملف */
-    if (find_by_name(parent_ino, dirname) || directory_is_full(parent_ino))
-        return -1;
-
-    /* إيجاد مكان فارغ */
-    for (i = 0; i < MAX_FILES; i++) {
-        if (!g_files[i].in_use) {
-            g_files[i].in_use = true;
-            g_files[i].inode = g_next_inode++;
-            g_files[i].parent_inode = parent_ino;
-            g_files[i].mode = S_IFDIR | S_IRWXU | S_IRGRP | S_IXGRP | S_IROTH | S_IXOTH;
-            g_files[i].size = 0;
-            g_files[i].uid = 0;
-            g_files[i].gid = 0;
-            strcpy(g_files[i].name, dirname);
-            fs_save_to_disk();
-            return 0;
-        }
-    }
-
-    return -1;  /* لا يوجد مكان */
+    return done(fatfs_mkdir(path));
 }
 
-/* ============================================================
-   fs_create - إنشاء ملف
-   (مستخرج من open.c - do_filp_open مع O_CREAT)
-   ============================================================ */
+int fs_write_data(const char *path, const void *data, int length)
+{
+    if (!path || (!data && length) || length < 0 || !leaf_ok(path))
+        return -1;
+    return done(fatfs_put(path, data, length));
+}
+
+int fs_create_data(const char *path, const void *data, int length)
+{
+    fatfs_info_t info;
+    if (!path || (!data && length) || length < 0 || !leaf_ok(path))
+        return -1;
+    if (fatfs_stat(path, &info) == 0)
+        return -1;
+    return done(fatfs_put(path, data, length));
+}
+
 int fs_create(const char *path, const char *content)
 {
-    uint32_t parent_ino;
-    char filename[MAX_NAME];
-    int i;
-
-    if (!path || (content && strlen(content) >= MAX_CONTENT))
-        return -1;
-
-    if (resolve_parent_and_name(path, &parent_ino, filename) < 0)
-        return -1;
-
-    /* التحقق من عدم وجود الملف */
-    if (find_by_name(parent_ino, filename) || directory_is_full(parent_ino))
-        return -1;
-
-    /* إيجاد مكان فارغ */
-    for (i = 0; i < MAX_FILES; i++) {
-        if (!g_files[i].in_use) {
-            g_files[i].in_use = true;
-            g_files[i].inode = g_next_inode++;
-            g_files[i].parent_inode = parent_ino;
-            g_files[i].mode = S_IFREG | S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH;
-            g_files[i].size = content ? strlen(content) : 0;
-            g_files[i].uid = 0;
-            g_files[i].gid = 0;
-            strcpy(g_files[i].name, filename);
-            if (content)
-                strcpy(g_files[i].content, content);
-            else
-                g_files[i].content[0] = '\0';
-            fs_save_to_disk();
-            return 0;
-        }
-    }
-
-    return -1;
+    return fs_create_data(path, content ? content : "",
+                          content ? (int)strlen(content) : 0);
 }
 
 int fs_write(const char *path, const char *content)
 {
-    ram_file_t *file;
-    int content_len;
-
-    if (!path || !content)
+    if (!content)
         return -1;
+    return fs_write_data(path, content, (int)strlen(content));
+}
 
-    file = lookup_path(path);
-    if (!file)
-        return fs_create(path, content);
+/* copy in 4 KB pieces; a half-written copy is removed again */
+int fs_copy_file(const char *from, const char *to)
+{
+    static uint8_t piece[4096];
+    fatfs_file_t src, dst;
+    fatfs_info_t info;
+    uint32_t off = 0;
+    int rc;
 
-    if (!(file->mode & S_IFREG))
+    if (!from || !to || !leaf_ok(to) || fatfs_open(from, &src) < 0)
         return -1;
-
-    content_len = strlen(content);
-    if (content_len >= MAX_CONTENT)
-        content_len = MAX_CONTENT - 1;
-
-    memcpy(file->content, content, content_len);
-    file->content[content_len] = '\0';
-    file->size = (uint32_t)content_len;
-    fs_save_to_disk();
-    return 0;
+    if (fatfs_stat(to, &info) == 0)
+        return -1;
+    if ((rc = fatfs_create(to, &dst)) < 0)
+        return done(rc);
+    while (off < src.size) {
+        int n = fatfs_read(&src, off, piece, (int)sizeof(piece));
+        if (n <= 0 || fatfs_write(&dst, off, piece, n) != n) {
+            (void)fatfs_remove(to);
+            return done(FATFS_EIO);
+        }
+        off += (uint32_t)n;
+    }
+    return done(0);
 }
 
 int fs_delete(const char *path)
 {
-    ram_file_t *file;
-    int i;
-
-    file = lookup_path(path);
-    if (!file || file->inode == 1)
+    if (!path || strcmp(path, "/") == 0)
         return -1;
-
-    if (file->mode & S_IFDIR) {
-        for (i = 0; i < MAX_FILES; i++) {
-            if (g_files[i].in_use && g_files[i].parent_inode == file->inode && g_files[i].inode != file->inode)
-                return -1;
-        }
-    }
-
-    memset(file, 0, sizeof(*file));
-    fs_save_to_disk();
-    return 0;
+    return done(fatfs_remove(path));
 }
 
-/* Rename an entry or move it to another directory without replacing data. */
 int fs_rename(const char *old_path, const char *new_path)
 {
-    ram_file_t *source;
-    ram_file_t *target_parent;
-    ram_file_t *existing;
-    ram_file_t *ancestor;
-    uint32_t target_parent_inode;
-    char target_name[MAX_NAME];
-
-    if (!old_path || !new_path)
+    if (!old_path || !new_path || !leaf_ok(new_path))
         return -1;
-
-    source = lookup_path(old_path);
-    if (!source || source->inode == 1u)
-        return -1;
-
-    if (resolve_parent_and_name(new_path, &target_parent_inode, target_name) < 0)
-        return -1;
-    target_parent = find_by_inode(target_parent_inode);
-    if (!target_parent || !(target_parent->mode & S_IFDIR))
-        return -1;
-
-    if (source->parent_inode == target_parent_inode &&
-        strcmp(source->name, target_name) == 0)
-        return 0;
-
-    existing = find_by_name(target_parent_inode, target_name);
-    if (existing || (source->parent_inode != target_parent_inode &&
-                     directory_is_full(target_parent_inode)))
-        return -1;
-
-    if (source->mode & S_IFDIR) {
-        ancestor = target_parent;
-        while (ancestor) {
-            if (ancestor->inode == source->inode)
-                return -1; /* A directory cannot be moved into its own subtree. */
-            if (ancestor->inode == 1u)
-                break;
-            ancestor = find_by_inode(ancestor->parent_inode);
-        }
-        if (!ancestor)
-            return -1;
-    }
-
-    source->parent_inode = target_parent_inode;
-    strcpy(source->name, target_name);
-    fs_save_to_disk();
-    return 0;
+    return done(fatfs_rename(old_path, new_path));
 }
 
 int fs_chmod(const char *path, uint32_t mode)
 {
-    ram_file_t *file;
-
-    file = lookup_path(path);
-    if (!file) {
+    if (!path)
         return -1;
-    }
-
-    file->mode = (uint16_t)((file->mode & S_IFMT) | (mode & 0777));
-    fs_save_to_disk();
-    return 0;
+    /* FAT only knows "read-only" */
+    return done(fatfs_set_readonly(path, !(mode & (S_IWUSR | S_IWGRP | S_IWOTH))));
 }
 
 int fs_chown(const char *path, uint32_t uid, uint32_t gid)
 {
-    ram_file_t *file;
+    fatfs_info_t info;
+    (void)uid; (void)gid;
+    return (path && fatfs_stat(path, &info) == 0) ? 0 : -1;
+}
 
-    file = lookup_path(path);
-    if (!file) {
-        return -1;
+/* ============================================================
+   Import of the old single-file image
+   ============================================================ */
+#define IMP_MAX     256
+#define IMP_CONTENT 4096
+
+typedef struct {
+    char     name[FS_NAME_MAX];
+    uint16_t mode;
+    uint32_t size, inode, parent, off;
+} imp_t;
+
+static imp_t g_imp[IMP_MAX];
+static int g_imp_n;
+static uint8_t g_chunk[512];
+static uint8_t g_content[IMP_CONTENT];
+
+static uint32_t rd32(const uint8_t *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) |
+           ((uint32_t)p[3] << 24);
+}
+
+static int rd_at(fatfs_file_t *f, uint32_t off, void *buf, int n)
+{
+    return fatfs_read(f, off, buf, n) == n;
+}
+
+/* FNV-1a over [off, off+len), then mixed with next_inode */
+static int checksum_ok(fatfs_file_t *f, uint32_t off, uint32_t len,
+                       uint32_t next_inode, uint32_t expect)
+{
+    uint32_t h = 2166136261u, i;
+    while (len) {
+        uint32_t n = len > sizeof(g_chunk) ? (uint32_t)sizeof(g_chunk) : len;
+        if (!rd_at(f, off, g_chunk, (int)n))
+            return 0;
+        for (i = 0; i < n; ++i)
+            h = (h ^ g_chunk[i]) * 16777619u;
+        off += n; len -= n;
     }
+    h = (h ^ next_inode) * 16777619u;
+    return h == expect;
+}
 
-    if (uid != 0xFFFFFFFF) {
-        file->uid = uid;
+static void imp_fill(imp_t *r, const uint8_t *rec, uint32_t size_off,
+                     uint32_t content_off)
+{
+    size_t n = 0;
+    while (n < FS_NAME_MAX - 1 && rec[n])
+        ++n;
+    memcpy(r->name, rec, n);
+    r->name[n] = 0;
+    r->mode = (uint16_t)(rec[64] | (rec[65] << 8));
+    r->size = rd32(rec + size_off);
+    r->inode = rd32(rec + size_off + 4);
+    r->parent = rd32(rec + size_off + 8);
+    r->off = content_off;
+}
+
+/* 1 = loaded into g_imp, 0 = not an image we know */
+static int imp_parse(fatfs_file_t *f)
+{
+    uint8_t h[32];
+    static uint8_t rec[96];
+    uint32_t count, next, i, pos;
+
+    g_imp_n = 0;
+    if (f->size < 24 || !rd_at(f, 0, h, 24))
+        return 0;
+    next = rd32(h + 12);
+
+    if (memcmp(h, "NBLAFS03", 8) == 0 && f->size >= 28) {
+        uint32_t plen;
+        if (!rd_at(f, 0, h, 28))
+            return 0;
+        count = rd32(h + 16); plen = rd32(h + 20);
+        if (rd32(h + 8) != 3 || count < 1 || count > IMP_MAX ||
+            f->size != 28u + plen ||
+            !checksum_ok(f, 28, plen, next, rd32(h + 24)))
+            return 0;
+        pos = 28;
+        for (i = 0; i < count; ++i) {
+            imp_t *r = &g_imp[g_imp_n];
+            if (pos + 86u > f->size || !rd_at(f, pos, rec, 86))
+                return 0;
+            imp_fill(r, rec, 66, pos + 86u);
+            if (r->size > IMP_CONTENT || pos + 86u + r->size > f->size)
+                return 0;
+            pos += 86u + r->size;
+            ++g_imp_n;
+        }
+        return pos == f->size;
     }
-
-    if (gid != 0xFFFFFFFF) {
-        file->gid = gid;
+    if (memcmp(h, "NBLAFS02", 8) == 0) {
+        count = rd32(h + 16);
+        if (rd32(h + 8) != 2 || count < 1 || count > 128 ||
+            f->size != 24u + count * 1116u ||
+            !checksum_ok(f, 24, count * 1116u, next, rd32(h + 20)))
+            return 0;
+        for (i = 0; i < count; ++i) {
+            uint32_t base = 24u + i * 1116u;
+            uint8_t used;
+            if (!rd_at(f, base, rec, 88) || !rd_at(f, base + 1112u, &used, 1))
+                return 0;
+            if (!used)
+                continue;
+            imp_fill(&g_imp[g_imp_n], rec, 68, base + 88u);
+            if (g_imp[g_imp_n].size > 1024)
+                return 0;
+            ++g_imp_n;
+        }
+        return 1;
     }
+    if (memcmp(h, "NBLAFS01", 8) == 0) {
+        if (rd32(h + 8) != 1 || f->size != 20u + 64u * 1116u ||
+            !checksum_ok(f, 20, 64u * 1116u, next, rd32(h + 16)))
+            return 0;
+        for (i = 0; i < 64; ++i) {
+            uint32_t base = 20u + i * 1116u;
+            uint8_t used;
+            if (!rd_at(f, base, rec, 88) || !rd_at(f, base + 1112u, &used, 1))
+                return 0;
+            if (!used)
+                continue;
+            imp_fill(&g_imp[g_imp_n], rec, 68, base + 88u);
+            if (g_imp[g_imp_n].size > 1024)
+                return 0;
+            ++g_imp_n;
+        }
+        return 1;
+    }
+    return 0;
+}
 
-    fs_save_to_disk();
+static int imp_index(uint32_t inode)
+{
+    int i;
+    for (i = 0; i < g_imp_n; ++i)
+        if (g_imp[i].inode == inode)
+            return i;
+    return -1;
+}
+
+/* the old names allowed some characters FAT does not */
+static void imp_clean(char *n)
+{
+    size_t i, len = strlen(n);
+    for (i = 0; i < len; ++i) {
+        unsigned char c = (unsigned char)n[i];
+        if (c < 0x20 || c == '\\' || c == '/' || c == ':' || c == '*' ||
+            c == '?' || c == '"' || c == '<' || c == '>' || c == '|')
+            n[i] = '_';
+    }
+    while (len && (n[len - 1] == ' ' || n[len - 1] == '.'))
+        n[--len] = '_';
+    if (!len)
+        strcpy(n, "unnamed");
+}
+
+/* depth of entry i below the root, 0 when the parent chain is broken */
+static int imp_depth(int i)
+{
+    int depth = 0;
+    while (g_imp[i].inode != 1) {
+        i = imp_index(g_imp[i].parent);
+        if (i < 0 || ++depth > 32)
+            return 0;
+    }
+    return depth;
+}
+
+/* "/a/b/c" for entry i; 0 when the parent chain is broken */
+static int imp_path(int i, char *out, size_t cap)
+{
+    int chain[34], depth = 0, k;
+    size_t used = 0;
+    while (g_imp[i].inode != 1) {
+        int p;
+        if (depth >= 32)
+            return 0;
+        chain[depth++] = i;
+        p = imp_index(g_imp[i].parent);
+        if (p < 0)
+            return 0;
+        i = p;
+    }
+    out[0] = 0;
+    for (k = depth - 1; k >= 0; --k) {
+        char name[FS_NAME_MAX];
+        size_t n;
+        strcpy(name, g_imp[chain[k]].name);
+        imp_clean(name);
+        n = strlen(name);
+        if (used + n + 2 > cap)
+            return 0;
+        out[used++] = '/';
+        memcpy(out + used, name, n + 1);
+        used += n;
+    }
+    return depth > 0;
+}
+
+static void import_legacy(void)
+{
+    fatfs_file_t f;
+    char path[256];
+    int i, d, ok = 1;
+
+    if (fatfs_open("/NEBULA.DAT", &f) < 0 || !imp_parse(&f) || g_imp_n < 1)
+        return;
+    /* folders first, shallowest first */
+    for (d = 1; d <= 32; ++d)
+        for (i = 0; i < g_imp_n; ++i) {
+            if (!(g_imp[i].mode & S_IFDIR) || g_imp[i].inode == 1 ||
+                imp_depth(i) != d || !imp_path(i, path, sizeof(path)))
+                continue;
+            if (fatfs_mkdir(path) < 0) {
+                fatfs_info_t info;
+                if (fatfs_stat(path, &info) < 0 || !info.is_dir)
+                    ok = 0;
+            }
+        }
+    for (i = 0; i < g_imp_n && ok; ++i) {
+        fatfs_info_t info;
+        if ((g_imp[i].mode & S_IFDIR) || g_imp[i].inode == 1 ||
+            !imp_path(i, path, sizeof(path)))
+            continue;
+        if (fatfs_stat(path, &info) == 0)
+            continue;                   /* already there: keep what is on disk */
+        if (g_imp[i].size &&
+            !rd_at(&f, g_imp[i].off, g_content, (int)g_imp[i].size)) {
+            ok = 0;
+            break;
+        }
+        if (fatfs_put(path, g_content, (int)g_imp[i].size) < 0)
+            ok = 0;
+    }
+    if (!ok)
+        return;                         /* leave NEBULA.DAT, try again next boot */
+    {
+        static const char *names[] = {"/NEBULA.OLD", "/NEBULA.OL1", "/NEBULA.OL2",
+                                      "/NEBULA.OL3", "/NEBULA.OL4"};
+        for (i = 0; i < 5; ++i)
+            if (fatfs_rename("/NEBULA.DAT", names[i]) == 0)
+                break;
+    }
+}
+
+/* ============================================================
+   init
+   ============================================================ */
+static void ensure_dir(const char *path)
+{
+    fs_stat_t st;
+    if (fs_stat(path, &st) < 0)
+        (void)fs_mkdir(path);
+}
+
+static void ensure_system_directories(void)
+{
+    fs_stat_t st;
+    ensure_dir("/system");
+    if (fs_stat("/system", &st) < 0 || (st.st_mode & S_IFMT) != S_IFDIR)
+        return;
+    ensure_dir("/system/icons");
+    ensure_dir("/system/wallpapers");
+    ensure_dir("/system/fonts");
+    ensure_dir("/system/themes");
+}
+
+int fs_init(void)
+{
+    fs_stat_t st;
+    int i;
+
+    for (i = 0; i < FD_SLOTS; ++i)
+        g_fd[i].used = 0;
+    g_on_disk = 0;
+    if (disk_fs_is_ready() && fatfs_init() == 0) {
+        g_on_disk = 1;
+        import_legacy();
+    } else {
+        fatfs_init_ram();
+    }
+    ensure_dir("/bin");
+    ensure_dir("/etc");
+    ensure_dir("/home");
+    if (fs_stat("/etc/hostname", &st) < 0)
+        (void)fs_create("/etc/hostname", "nebula-os.local\n");
+    ensure_system_directories();
+    g_last_ok = 1;
     return 0;
 }

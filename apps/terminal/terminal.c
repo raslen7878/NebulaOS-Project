@@ -26,6 +26,7 @@
 static int g_open;
 static uint32_t g_frame;      /* يزيد كل 100ms */
 static uint32_t g_last_ms;
+static uint32_t g_cur_x, g_cur_y, g_win_x, g_win_y, g_win_w, g_win_h;
 static uint32_t g_scroll;     /* قداش من سطر طالعين للفوق (0 = اللخر) */
 static char g_input[TERM_INPUT_MAX];
 static uint32_t g_input_length;
@@ -148,7 +149,6 @@ static void term_draw_space(uint32_t x, uint32_t y, uint32_t w, uint32_t h)
         size = i % 17u == 0u ? 2u : 1u;
         framebuffer_fill_rect(x + sx, y + sy, size, size,
             size == 2u ? term_mix(sx, w)
-            : (g_frame + i) % 23u < 3u ? framebuffer_rgb(215u, 225u, 255u)
             : framebuffer_rgb(80u, 92u, 130u));
     }
 }
@@ -516,6 +516,22 @@ void terminal_app_handle_click(uint32_t px, uint32_t py)
         terminal_app_close();
 }
 
+/* الأنيميشن: cursor والخطوط المتدرجة برك (بلا إعادة رسم الكل) */
+static void term_draw_cursor_blink(void)
+{
+    framebuffer_fill_rect(g_cur_x, g_cur_y, 8u, 15u,
+                          g_frame % 10u < 6u ? TERM_GREEN : TERM_BG);
+}
+
+void terminal_app_draw_anim(void)
+{
+    if (!g_open || !g_win_w)
+        return;
+    term_gradient_line(g_win_x, g_win_y, g_win_w, 3u);
+    term_gradient_line(g_win_x, g_win_y + g_win_h - 2u, g_win_w, 2u);
+    term_draw_cursor_blink();
+}
+
 void terminal_app_draw(void)
 {
     uint32_t x, y, w, h, content_y, content_bottom, output_rows;
@@ -597,10 +613,10 @@ void terminal_app_draw(void)
                    visible_input + input_start,
                    max_width > prompt_width ? max_width - prompt_width : 0u,
                    TERM_TEXT);
-    if (g_frame % 10u < 6u)
-        framebuffer_fill_rect(x + 20u + prompt_width +
-        term_text_width(visible_input + input_start), y + h - 55u,
-        8u, 15u, TERM_GREEN);
+    g_win_x = x; g_win_y = y; g_win_w = w; g_win_h = h;
+    g_cur_x = x + 20u + prompt_width + term_text_width(visible_input + input_start);
+    g_cur_y = y + h - 55u;
+    term_draw_cursor_blink();
     framebuffer_fill_rect(x + 1u, y + h - 28u, w - 2u, 27u, TERM_TITLE);
     term_draw_text(x + 18u, y + h - 22u,
                    "Enter Run   Ctrl+P/N History   Ctrl+U/D Scroll   Ctrl+L Clear   Esc Close",

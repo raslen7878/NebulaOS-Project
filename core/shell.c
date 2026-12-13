@@ -638,6 +638,7 @@ static int shell_dispatch(shell_cmd_t *cmd)
     if (strcmp(cmd->cmd, "diskinfo") == 0) return cmd_diskinfo(cmd->argc, cmd->args);
     if (strcmp(cmd->cmd, "diskls") == 0) return cmd_diskls(cmd->argc, cmd->args);
     if (strcmp(cmd->cmd, "uptime") == 0) return cmd_uptime(cmd->argc, cmd->args);
+    if (strcmp(cmd->cmd, "usb") == 0) { extern const char *xhci_get_log(void); vgacon_print(xhci_get_log()); return 0; }
     if (strcmp(cmd->cmd, "schedtest") == 0) return cmd_schedtest(cmd->argc, cmd->args);
     vgacon_print("Command not found: ");
     vgacon_print(cmd->cmd);
@@ -709,6 +710,11 @@ void shell_run(void)
             if (!shell_read_char(&ch)) {
                 __asm__ volatile("hlt");
                 continue;
+            }
+            if ((ch == 't' || ch == 'T') && input_length == 0) {
+                extern int desktop_gui_open_terminal(void);
+                if (desktop_gui_open_terminal())   /* T وحدها تفتح الترمنال */
+                    continue;
             }
             if (ch == '\r' || ch == '\n') {
                 vgacon_putchar('\n');

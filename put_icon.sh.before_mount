@@ -1,0 +1,192 @@
+#!/usr/bin/env bash
+# NebulaOS - PNG Icon Installer
+# Destination: disk.img:/system/icons
+#
+# Usage:
+# bash ./put_icon.sh [disk.img] [PNG file or directory]
+
+set -euo pipefail
+
+# Ensure Bash 4+ (needed for ${var,,} and arrays)
+if [ -z "${BASH_VERSION:-}" ]; then
+    exec bash "$0" "$@"
+fi
+
+IMG="${1:-disk.img}"
+DEST="/system/icons"
+SRC="${2:-}"
+
+if [ ! -f "$IMG" ]; then
+    echo "Error: disk image not found: $IMG"
+    exit 1
+fi
+
+if [ -z "$SRC" ]; then
+    read -r -p "PNG file or directory path: " SRC
+fi
+
+# Clean input and quotes
+SRC="${SRC%$'\r'}"
+SRC="${SRC#\"}"
+SRC="${SRC%\"}"
+SRC="${SRC#\'}"
+SRC="${SRC%\'}"
+
+# Expand home directory
+case "$SRC" in
+    "~") SRC="$HOME" ;;
+    "~/"*) SRC="$HOME/${SRC#~/}" ;;
+esac
+
+SRC="$(realpath -e -- "$SRC" 2>/dev/null)" || {
+    echo "Error: source not found"
+    exit 1
+}
+
+FILES=()
+
+if [ -f "$SRC" ]; then
+    case "${SRC,,}" in
+        *.png) ;;
+        *) echo "Error: file must be PNG"; exit 1 ;;
+    esac
+    FILES+=("$SRC")
+elif [ -d "$SRC" ]; then
+    while IFS= read -r -d '' file; do
+        base="$(basename "$file")"
+        # Skip duplicate browser/download copies like "INI (1).png"
+        if [[ "$base" == *"("*").png" ]]; then
+            echo "Skipping duplicate: $base"
+            continue
+        fi
+        FILES+=("$file")
+    done < <(find "$SRC" -maxdepth 1 -type f -iname '*.png' -print0 | sort -z)
+else
+    echo "Error: invalid source"
+    exit 1
+fi
+
+if [ ${#FILES[@]} -eq 0 ]; then
+    echo "No PNG files found"
+    exit 1
+fi
+
+echo ""
+echo "=== NebulaOS Icon Installer ==="
+echo "Found ${#FILES[@]} PNG files:"
+echo ""
+
+for file in "${FILES[@]}"; do
+    NAME="$(basename "$file")"
+    if [ ${#NAME} -ge 64 ]; then
+        echo "Invalid filename: $NAME"
+        exit 1
+    fi
+    echo "  $NAME"
+done
+
+# Detect partition offset (FAT32 superblock or MBR partition 1)
+sig=$(od -An -tx1 -j510 -N2 "$IMG" | tr -d ' \n')
+fat=$(dd if="$IMG" bs=1 skip=82 count=5 2>/dev/null || true)
+
+if [ "$fat" = "FAT32" ]; then
+    OFF=0
+elif [ "$sig" = "55aa" ]; then
+    lba=$(od -An -tu4 -j454 -N4 "$IMG" | tr -d ' \n')
+    if [ -z "$lba" ] || [ "$lba" -eq 0 ]; then
+        echo "Error: invalid partition offset"
+        exit 1
+    fi
+    OFF=$((lba * 512))
+else
+    echo "Error: unknown disk.img format"
+    exit 1
+fi
+
+echo ""
+echo "Partition offset: $OFF"
+echo "Destination: $DEST"
+
+read -r -p "Install ${#FILES[@]} icons? [Y/n] " answer
+case "${answer:-Y}" in
+    [Nn]*) exit 0 ;;
+esac
+
+# Backup once
+if [ ! -f "$IMG.bak" ]; then
+    cp -- "$IMG" "$IMG.bak"
+    echo "Backup created: $IMG.bak"
+else
+    echo "Existing backup found: $IMG.bak"
+fi
+
+# Stage normalized lowercase names to avoid FAT32 case collisions
+STAGE_DIR=$(mktemp -d)
+cleanup_stage() {
+    rm -rf "$STAGE_DIR" 2>/dev/null || true
+}
+trap cleanup_stage EXIT
+
+STAGED=()
+for file in "${FILES[@]}"; do
+    base="$(basename "$file")"
+    stem="${base%.*}"
+    lower_name="$(printf '%s.png' "${stem,,}")"
+    cp -f -- "$file" "$STAGE_DIR/$lower_name"
+    STAGED+=("$STAGE_DIR/$lower_name")
+done
+
+if command -v mcopy >/dev/null 2>&1 && command -v mmd >/dev/null 2>&1; then
+    export MTOOLS_SKIP_CHECK=1 # REDSTONE_PUT_ICON_FIX: do not refuse images with odd geometry
+    M="$IMG@@$OFF"
+    mmd -i "$M" ::/system 2>/dev/null || true
+    mmd -i "$M" "::$DEST" 2>/dev/null || true
+    if ! mdir -i "$M" "::$DEST" >/dev/null 2>&1; then
+        echo "Error: cannot open or create $DEST inside the image (partition offset $OFF)."
+        echo "Check with: mdir -i \"$M\" ::/"
+        exit 1
+    fi
+
+    for file in "${STAGED[@]}"; do
+        NAME="$(basename "$file")"
+        mdel -i "$M" "::$DEST/$NAME" 2>/dev/null || true   # replace an old copy ('mcopy -o' does not exist)
+        if ! mcopy -i "$M" "$file" "::$DEST/$NAME"; then
+            echo "Error: could not copy $NAME"
+            exit 1
+        fi
+        echo "[OK] $NAME"
+    done
+else
+    echo "mtools unavailable, using mount (needs sudo: install 'mtools' to avoid it)"
+    sudo -v   # ask for the password now so it does not look stuck later
+    MNT=$(mktemp -d)
+    cleanup_all() {
+        sudo umount "$MNT" 2>/dev/null || true
+        rmdir "$MNT" 2>/dev/null || true
+        rm -rf "$STAGE_DIR" 2>/dev/null || true
+    }
+    trap cleanup_all EXIT
+
+    sudo mount -o loop,offset="$OFF" "$IMG" "$MNT"
+    sudo mkdir -p "$MNT$DEST"
+
+    for file in "${STAGED[@]}"; do
+        NAME="$(basename "$file")"
+        sudo cp -f -- "$file" "$MNT$DEST/$NAME"
+        echo "[OK] $NAME"
+    done
+    sync
+fi
+
+if command -v mdir >/dev/null 2>&1 && [ -n "${M:-}" ]; then
+    echo ""
+    echo "Contents of $DEST now:"
+    mdir -b -i "$M" "::$DEST" || true
+fi
+
+echo ""
+echo "================================"
+echo " Installation completed!"
+echo " Installed: ${#STAGED[@]} icons"
+echo " Destination: $DEST"
+echo "================================"

@@ -341,6 +341,11 @@ int mouse_take_right_click(int *x, int *y)
     return 1;
 }
 
+int mouse_left_down(void)
+{
+    return g_mouse.left ? 1 : 0;
+}
+
 void mouse_set_visible(bool visible)
 {
     if (!visible)

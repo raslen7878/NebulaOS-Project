@@ -1,4 +1,8 @@
 .
+├── 1.png
+├── 2.png
+├── 3.png
+├── 4.png
 ├── ai
 │   ├── include
 │   │   ├── anti_brick.h
@@ -14,11 +18,25 @@
 │   │   ├── runtime_integrity.h
 │   │   └── self_healing.h
 │   └── neural_net.c
+├── apply_put_icon_fix.py
+├── apply_put_icon_mount.py
+├── apps
+│   ├── image_viewer
+│   │   ├── image_viewer.c
+│   │   └── image_viewer.h
+│   ├── notes
+│   │   ├── notes.c
+│   │   └── notes.h
+│   └── terminal
+│       ├── terminal.c
+│       ├── terminal.c.bak
+│       └── terminal.h
 ├── arch
 │   ├── gdt.c
 │   ├── gdt_idt.asm
 │   ├── idt.c
 │   ├── irq.c
+│   ├── panic.c
 │   └── pic.c
 ├── archive
 │   ├── ai
@@ -90,7 +108,6 @@
 │   │   ├── simple_compositor.c
 │   │   ├── simulator.log
 │   │   ├── stb_image.h
-│   │   ├── wallpaper.png
 │   │   ├── window.c
 │   │   └── window.h
 │   ├── security
@@ -235,11 +252,13 @@
 │   ├── ai_math_coprocessor.c
 │   ├── ai_model_bridge.c
 │   ├── ai_model_bridge.h
+│   ├── app_files.c
 │   ├── app_manager.c
 │   ├── app_manager.c.bak
 │   ├── cpu_ram_bridge.c
 │   ├── data_bridge.c
 │   ├── desktop.c
+│   ├── desktop.c.orig
 │   ├── device_manager.c
 │   ├── disk_fs.c
 │   ├── dynamic_memory_manager.c
@@ -248,6 +267,7 @@
 │   ├── hibernation_manager.c
 │   ├── hw_detect.c
 │   ├── icon_loader.c
+│   ├── image.c
 │   ├── ipc.c
 │   ├── logging.c
 │   ├── logging.c.bak
@@ -262,7 +282,6 @@
 │   ├── ram_monitor.h
 │   ├── security_attestation.c
 │   ├── shell.c
-│   ├── shell.c.bak
 │   ├── smart_memory_optimizations.c
 │   ├── smart_memory_optimizations.h
 │   ├── smart_memory_system.c
@@ -273,12 +292,47 @@
 │   ├── system_info.c
 │   ├── system_integration.c
 │   ├── thermal_monitor.c
+│   ├── thumbnail.c
 │   ├── timer.c
 │   ├── ultra_fast_data_bridge.c
 │   ├── user.c
 │   ├── user_space.c
-│   └── vmm.c
+│   ├── vmm.c
+│   ├── wallpaper.c
+│   └── window_manager.c
+├── Decompiled
+│   ├── Animations
+│   │   └── net
+│   │       └── minecraft
+│   │           ├── client
+│   │           │   └── renderer
+│   │           │       └── entity
+│   │           │           └── state
+│   │           │               ├── HumanoidRenderState.java
+│   │           │               └── LivingEntityRenderState.java
+│   │           └── network
+│   │               └── protocol
+│   │                   └── game
+│   │                       └── ClientboundHurtAnimationPacket.java
+│   └── CandleLight
+├── disk.backup.img
 ├── disk.img
+├── disk.img.bak
+├── disk.img.bak.20261214-100302
+├── disk.img.bak.20261215-080449
+├── disk.img.bak.20261215-080928
+├── disk.img.bak.20261218-184509
+├── disk.img.bak.20261219-130519
+├── disk.img.bak.20261220-135825
+├── disk.img.bak.20261220-164340
+├── disk.img.bak.20261220-164351
+├── disk.img.bak.20261220-164400
+├── disk.img.bak.20261220-164408
+├── disk.img.bak.20261220-164633
+├── disk.img.bak.20261220-164640
+├── disk.img.bak.20261220-164645
+├── disk.img.bak.20261220-164651
+├── disk.vdi
 ├── docs
 │   ├── ai_firmware.md
 │   ├── archive
@@ -299,7 +353,8 @@
 │   ├── cpu.c
 │   ├── disk
 │   │   ├── ata.c
-│   │   └── fat32.c
+│   │   ├── fat32.c
+│   │   └── fatfs.c
 │   ├── driver_manager.c
 │   ├── driver_stub.c
 │   ├── framebuffer.c
@@ -312,13 +367,22 @@
 │   ├── pit.c
 │   ├── README.md
 │   ├── serial.c
+│   ├── usb
+│   │   └── xhci.c
 │   ├── usb_mouse.c
 │   ├── vgacon.c
-│   └── vgacon.c.bak
+│   ├── vgacon.c.bak
+│   └── xhci.c
+├── dye_refs.txt
 ├── fix_logging.py
 ├── fs
 │   └── ext2.c
+├── generate_bmp.py
 ├── grub.independent.cfg
+├── img1.jpg
+├── img2.jpg
+├── img3.jpg
+├── img4.jpg
 ├── imgui
 │   ├── backends
 │   │   ├── imgui_impl_opengl3.cpp
@@ -558,8 +622,7 @@
 │   │   ├── imgui_examples.sln
 │   │   ├── libs
 │   │   │   ├── emscripten
-│   │   │   │   ├── emscripten_mainloop_stub.h
-│   │   │   │   └── shell_minimal.html
+│   │   │   │   └── emscripten_mainloop_stub.h
 │   │   │   ├── glfw
 │   │   │   │   ├── COPYING.txt
 │   │   │   │   ├── include
@@ -624,6 +687,7 @@
 │   ├── ai_math_coprocessor.h
 │   ├── anti_brick.h
 │   ├── anti_tamper.h
+│   ├── app_files.h
 │   ├── app_manager.h
 │   ├── ar9485.h
 │   ├── behavior_detect.h
@@ -643,13 +707,16 @@
 │   ├── error_recovery.h
 │   ├── ethernet.h
 │   ├── ext2.h
+│   ├── fatfs.h
 │   ├── framebuffer.h
 │   ├── fs_fat32.h
 │   ├── fs.h
+│   ├── gdt.h
 │   ├── hibernation_manager.h
 │   ├── hwtbl_ai.h
 │   ├── hyperboot.h
 │   ├── icon_loader.h
+│   ├── image.h
 │   ├── io.h
 │   ├── ipc.h
 │   ├── ip.h
@@ -674,6 +741,7 @@
 │   │       ├── system.hpp
 │   │       ├── terminal.hpp
 │   │       └── time.hpp
+│   ├── nebula_paths.h
 │   ├── net_firewall.h
 │   ├── net.h
 │   ├── network.h
@@ -683,6 +751,7 @@
 │   ├── null_loader.h
 │   ├── null_net_thread.h
 │   ├── nvidia_fb.h
+│   ├── panic.h
 │   ├── pit.h
 │   ├── power_monitor.h
 │   ├── power_predictor_lstm.h
@@ -710,15 +779,29 @@
 │   ├── tcp.h
 │   ├── test.h
 │   ├── thermal_monitor.h
+│   ├── third_party
+│   │   ├── shim
+│   │   │   ├── limits.h
+│   │   │   ├── stdlib.h
+│   │   │   └── string.h
+│   │   └── stb_image.h
+│   ├── thumbnail.h
 │   ├── timer.h
+│   ├── trapframe.h
 │   ├── types.h
+│   ├── ui_font.h
 │   ├── ultra_fast_data_bridge.h
 │   ├── usb_mouse.h
 │   ├── user.h
 │   ├── user_space.h
 │   ├── vgacon.h
 │   ├── vmm.h
-│   └── vt.h
+│   ├── vt.h
+│   ├── wallpaper.h
+│   ├── window_manager.h
+│   └── xhci.h
+├── input.gif
+├── input.png
 ├── iso
 │   └── boot
 │       ├── grub
@@ -748,7 +831,9 @@
 │   ├── null_error.c
 │   ├── null_loader.c
 │   └── null_net_thread.c
+├── log.txt
 ├── Makefile
+├── MAKEFILE_ADD.txt
 ├── Makefile.ai
 ├── Makefile.bak
 ├── Makefile.independent
@@ -757,15 +842,30 @@
 │   └── memory.c
 ├── mouse.pipe
 ├── nebula.iso
+├── NebulaOS-step12.zip
+├── NebulaOS_window_manager_v2.zip
+├── NebulaOS_window_manager.zip
+├── nebula_test.bmp
 ├── network
 │   ├── ethernet.c
 │   ├── ip.c
 │   ├── net_stack.c
 │   └── tcp.c
 ├── orphans.txt
+├── output.gif
+├── output.jpg
 ├── patch_shell_redirect.py
+├── photo.bmp
+├── photo_small.bmp
 ├── projects.zip
+├── put_icon.sh
+├── put_icon.sh.before_fix
+├── put_icon.sh.before_mount
+├── put_image.sh
+├── __pycache__
+│   └── test.cpython-312.pyc
 ├── README.md
+├── README_WM.txt
 ├── run.log
 ├── safety_monitor.ali
 ├── safety_monitor.o
@@ -780,6 +880,7 @@
 ├── serial_gdb.log
 ├── serial_iso.log
 ├── serial.log
+├── shell.patch
 ├── sys
 │   ├── syscall.c
 │   └── tty
@@ -787,10 +888,14 @@
 │       ├── tty_driver.h
 │       ├── tty.h
 │       └── tty_ldisc.h
+├── terminal.patch
 ├── test_power_management.sh
+├── test.py
 ├── tests
 │   ├── fixtures
 │   │   └── test_output.hwtbl
+│   ├── ref_bg.c
+│   ├── test.c
 │   └── unit_tests.c
 ├── tools
 │   ├── add_early_dbg.py
@@ -809,4 +914,4 @@
 │       └── formal_system.v
 └── xfwm4-source.tar.gz
 
-161 directories, 649 files
+181 directories, 734 files

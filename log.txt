@@ -1,0 +1,2218 @@
++ set -euo pipefail
++ '[' -z '5.2.21(1)-release' ']'
++ IMG=disk.img
++ DEST=/system/icons
++ SRC=/home/null/Documents/icon
++ '[' '!' -f disk.img ']'
++ '[' -z /home/null/Documents/icon ']'
++ SRC=/home/null/Documents/icon
++ SRC=/home/null/Documents/icon
++ SRC=/home/null/Documents/icon
++ SRC=/home/null/Documents/icon
++ SRC=/home/null/Documents/icon
++ case "$SRC" in
+++ realpath -e -- /home/null/Documents/icon
++ SRC=/home/null/Documents/icon
++ FILES=()
++ '[' -f /home/null/Documents/icon ']'
++ '[' -d /home/null/Documents/icon ']'
++ IFS=
++ read -r -d '' file
+++ find /home/null/Documents/icon -maxdepth 1 -type f -iname '*.png' -print0
+++ sort -z
+++ basename /home/null/Documents/icon/7Z.png
++ base=7Z.png
++ [[ 7Z.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/angular.png
++ base=angular.png
++ [[ angular.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/ANGULAR.png
++ base=ANGULAR.png
++ [[ ANGULAR.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/APK.png
++ base=APK.png
++ [[ APK.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/APP.png
++ base=APP.png
++ [[ APP.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/AVIF.png
++ base=AVIF.png
++ [[ AVIF.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/AVI.png
++ base=AVI.png
++ [[ AVI.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/BAK.png
++ base=BAK.png
++ [[ BAK.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/BAT.png
++ base=BAT.png
++ [[ BAT.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/cfg.png
++ base=cfg.png
++ [[ cfg.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/CFG.png
++ base=CFG.png
++ [[ CFG.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/COMPOSE.png
++ base=COMPOSE.png
++ [[ COMPOSE.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/cpp.png
++ base=cpp.png
++ [[ cpp.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/CPP.png
++ base=CPP.png
++ [[ CPP.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/CSHARP.png
++ base=CSHARP.png
++ [[ CSHARP.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/css.png
++ base=css.png
++ [[ css.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/CSS.png
++ base=CSS.png
++ [[ CSS.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/CSV.png
++ base=CSV.png
++ [[ CSV.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/dart.png
++ base=dart.png
++ [[ dart.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/DART.png
++ base=DART.png
++ [[ DART.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/DEB.png
++ base=DEB.png
++ [[ DEB.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename '/home/null/Documents/icon/DLL (1).png'
++ base='DLL (1).png'
++ [[ DLL (1).png == *\(*\)\.\p\n\g ]]
++ echo 'Skipping duplicate: DLL (1).png'
+Skipping duplicate: DLL (1).png
++ continue
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/DLL.png
++ base=DLL.png
++ [[ DLL.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/DMG.png
++ base=DMG.png
++ [[ DMG.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/DOCKERFILE.png
++ base=DOCKERFILE.png
++ [[ DOCKERFILE.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/DOCX.png
++ base=DOCX.png
++ [[ DOCX.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/DRV.png
++ base=DRV.png
++ [[ DRV.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/ENV.png
++ base=ENV.png
++ [[ ENV.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/ESLINT.png
++ base=ESLINT.png
++ [[ ESLINT.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/EXE.png
++ base=EXE.png
++ [[ EXE.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/FLAC.png
++ base=FLAC.png
++ [[ FLAC.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/FONT.png
++ base=FONT.png
++ [[ FONT.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/GIT.png
++ base=GIT.png
++ [[ GIT.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/GO.png
++ base=GO.png
++ [[ GO.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/GRADLE.png
++ base=GRADLE.png
++ [[ GRADLE.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/GZ.png
++ base=GZ.png
++ [[ GZ.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/hpp.png
++ base=hpp.png
++ [[ hpp.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/HPP.png
++ base=HPP.png
++ [[ HPP.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/html.png
++ base=html.png
++ [[ html.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/HTML.png
++ base=HTML.png
++ [[ HTML.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/ICO.png
++ base=ICO.png
++ [[ ICO.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename '/home/null/Documents/icon/INI (1).png'
++ base='INI (1).png'
++ [[ INI (1).png == *\(*\)\.\p\n\g ]]
++ echo 'Skipping duplicate: INI (1).png'
+Skipping duplicate: INI (1).png
++ continue
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/INI.png
++ base=INI.png
++ [[ INI.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/IPA.png
++ base=IPA.png
++ [[ IPA.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename '/home/null/Documents/icon/ISO (1).png'
++ base='ISO (1).png'
++ [[ ISO (1).png == *\(*\)\.\p\n\g ]]
++ echo 'Skipping duplicate: ISO (1).png'
+Skipping duplicate: ISO (1).png
++ continue
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/ISO.png
++ base=ISO.png
++ [[ ISO.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/java.png
++ base=java.png
++ [[ java.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/JAVA.png
++ base=JAVA.png
++ [[ JAVA.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/JPG.png
++ base=JPG.png
++ [[ JPG.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/json.png
++ base=json.png
++ [[ json.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/JSON.png
++ base=JSON.png
++ [[ JSON.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/js.png
++ base=js.png
++ [[ js.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/JS.png
++ base=JS.png
++ [[ JS.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/jsx.png
++ base=jsx.png
++ [[ jsx.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/JSX.png
++ base=JSX.png
++ [[ JSX.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/kotlin.png
++ base=kotlin.png
++ [[ kotlin.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/KOTLIN.png
++ base=KOTLIN.png
++ [[ KOTLIN.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename '/home/null/Documents/icon/LOG (1).png'
++ base='LOG (1).png'
++ [[ LOG (1).png == *\(*\)\.\p\n\g ]]
++ echo 'Skipping duplicate: LOG (1).png'
+Skipping duplicate: LOG (1).png
++ continue
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/LOG.png
++ base=LOG.png
++ [[ LOG.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/LUA.png
++ base=LUA.png
++ [[ LUA.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/MAKE.png
++ base=MAKE.png
++ [[ MAKE.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/MD.png
++ base=MD.png
++ [[ MD.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/MKV.png
++ base=MKV.png
++ [[ MKV.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/MOV.png
++ base=MOV.png
++ [[ MOV.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/MP3.png
++ base=MP3.png
++ [[ MP3.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/mp4.png
++ base=mp4.png
++ [[ mp4.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/MP4.png
++ base=MP4.png
++ [[ MP4.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/ODS.png
++ base=ODS.png
++ [[ ODS.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/ODT.png
++ base=ODT.png
++ [[ ODT.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/OGG.png
++ base=OGG.png
++ [[ OGG.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/PACKAGE.png
++ base=PACKAGE.png
++ [[ PACKAGE.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/pdf.png
++ base=pdf.png
++ [[ pdf.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/PDF.png
++ base=PDF.png
++ [[ PDF.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/PHP.png
++ base=PHP.png
++ [[ PHP.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/PNG.png
++ base=PNG.png
++ [[ PNG.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/POM.png
++ base=POM.png
++ [[ POM.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/PPTX.png
++ base=PPTX.png
++ [[ PPTX.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/python.png
++ base=python.png
++ [[ python.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/PYTHON.png
++ base=PYTHON.png
++ [[ PYTHON.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/RAR.png
++ base=RAR.png
++ [[ RAR.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/REG.png
++ base=REG.png
++ [[ REG.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/RPM.png
++ base=RPM.png
++ [[ RPM.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/R.png
++ base=R.png
++ [[ R.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/RUBY.png
++ base=RUBY.png
++ [[ RUBY.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/RUST.png
++ base=RUST.png
++ [[ RUST.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/SCALA.png
++ base=SCALA.png
++ [[ SCALA.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/SH.png
++ base=SH.png
++ [[ SH.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/SQL.png
++ base=SQL.png
++ [[ SQL.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/SVG.png
++ base=SVG.png
++ [[ SVG.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/swift.png
++ base=swift.png
++ [[ swift.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/SWIFT.png
++ base=SWIFT.png
++ [[ SWIFT.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/SYS.png
++ base=SYS.png
++ [[ SYS.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/TAR.png
++ base=TAR.png
++ [[ TAR.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/TMP.png
++ base=TMP.png
++ [[ TMP.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/TOML.png
++ base=TOML.png
++ [[ TOML.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/TSCONFIG.png
++ base=TSCONFIG.png
++ [[ TSCONFIG.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/ts.png
++ base=ts.png
++ [[ ts.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/TS.png
++ base=TS.png
++ [[ TS.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/txt.png
++ base=txt.png
++ [[ txt.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/TXT.png
++ base=TXT.png
++ [[ TXT.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/vue.png
++ base=vue.png
++ [[ vue.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/VUE.png
++ base=VUE.png
++ [[ VUE.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/WASM.png
++ base=WASM.png
++ [[ WASM.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/WAV.png
++ base=WAV.png
++ [[ WAV.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/WEBM.png
++ base=WEBM.png
++ [[ WEBM.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/WEBPACK.png
++ base=WEBPACK.png
++ [[ WEBPACK.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/WEBP.png
++ base=WEBP.png
++ [[ WEBP.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/XLSX.png
++ base=XLSX.png
++ [[ XLSX.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/YAML.png
++ base=YAML.png
++ [[ YAML.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
+++ basename /home/null/Documents/icon/ZIP.png
++ base=ZIP.png
++ [[ ZIP.png == *\(*\)\.\p\n\g ]]
++ FILES+=("$file")
++ IFS=
++ read -r -d '' file
++ '[' 106 -eq 0 ']'
++ echo ''
+
++ echo '=== NebulaOS Icon Installer ==='
+=== NebulaOS Icon Installer ===
++ echo 'Found 106 PNG files:'
+Found 106 PNG files:
++ echo ''
+
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/7Z.png
++ NAME=7Z.png
++ '[' 6 -ge 64 ']'
++ echo '  7Z.png'
+  7Z.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/angular.png
++ NAME=angular.png
++ '[' 11 -ge 64 ']'
++ echo '  angular.png'
+  angular.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/ANGULAR.png
++ NAME=ANGULAR.png
++ '[' 11 -ge 64 ']'
++ echo '  ANGULAR.png'
+  ANGULAR.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/APK.png
++ NAME=APK.png
++ '[' 7 -ge 64 ']'
++ echo '  APK.png'
+  APK.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/APP.png
++ NAME=APP.png
++ '[' 7 -ge 64 ']'
++ echo '  APP.png'
+  APP.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/AVIF.png
++ NAME=AVIF.png
++ '[' 8 -ge 64 ']'
++ echo '  AVIF.png'
+  AVIF.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/AVI.png
++ NAME=AVI.png
++ '[' 7 -ge 64 ']'
++ echo '  AVI.png'
+  AVI.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/BAK.png
++ NAME=BAK.png
++ '[' 7 -ge 64 ']'
++ echo '  BAK.png'
+  BAK.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/BAT.png
++ NAME=BAT.png
++ '[' 7 -ge 64 ']'
++ echo '  BAT.png'
+  BAT.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/cfg.png
++ NAME=cfg.png
++ '[' 7 -ge 64 ']'
++ echo '  cfg.png'
+  cfg.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/CFG.png
++ NAME=CFG.png
++ '[' 7 -ge 64 ']'
++ echo '  CFG.png'
+  CFG.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/COMPOSE.png
++ NAME=COMPOSE.png
++ '[' 11 -ge 64 ']'
++ echo '  COMPOSE.png'
+  COMPOSE.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/cpp.png
++ NAME=cpp.png
++ '[' 7 -ge 64 ']'
++ echo '  cpp.png'
+  cpp.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/CPP.png
++ NAME=CPP.png
++ '[' 7 -ge 64 ']'
++ echo '  CPP.png'
+  CPP.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/CSHARP.png
++ NAME=CSHARP.png
++ '[' 10 -ge 64 ']'
++ echo '  CSHARP.png'
+  CSHARP.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/css.png
++ NAME=css.png
++ '[' 7 -ge 64 ']'
++ echo '  css.png'
+  css.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/CSS.png
++ NAME=CSS.png
++ '[' 7 -ge 64 ']'
++ echo '  CSS.png'
+  CSS.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/CSV.png
++ NAME=CSV.png
++ '[' 7 -ge 64 ']'
++ echo '  CSV.png'
+  CSV.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/dart.png
++ NAME=dart.png
++ '[' 8 -ge 64 ']'
++ echo '  dart.png'
+  dart.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/DART.png
++ NAME=DART.png
++ '[' 8 -ge 64 ']'
++ echo '  DART.png'
+  DART.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/DEB.png
++ NAME=DEB.png
++ '[' 7 -ge 64 ']'
++ echo '  DEB.png'
+  DEB.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/DLL.png
++ NAME=DLL.png
++ '[' 7 -ge 64 ']'
++ echo '  DLL.png'
+  DLL.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/DMG.png
++ NAME=DMG.png
++ '[' 7 -ge 64 ']'
++ echo '  DMG.png'
+  DMG.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/DOCKERFILE.png
++ NAME=DOCKERFILE.png
++ '[' 14 -ge 64 ']'
++ echo '  DOCKERFILE.png'
+  DOCKERFILE.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/DOCX.png
++ NAME=DOCX.png
++ '[' 8 -ge 64 ']'
++ echo '  DOCX.png'
+  DOCX.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/DRV.png
++ NAME=DRV.png
++ '[' 7 -ge 64 ']'
++ echo '  DRV.png'
+  DRV.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/ENV.png
++ NAME=ENV.png
++ '[' 7 -ge 64 ']'
++ echo '  ENV.png'
+  ENV.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/ESLINT.png
++ NAME=ESLINT.png
++ '[' 10 -ge 64 ']'
++ echo '  ESLINT.png'
+  ESLINT.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/EXE.png
++ NAME=EXE.png
++ '[' 7 -ge 64 ']'
++ echo '  EXE.png'
+  EXE.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/FLAC.png
++ NAME=FLAC.png
++ '[' 8 -ge 64 ']'
++ echo '  FLAC.png'
+  FLAC.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/FONT.png
++ NAME=FONT.png
++ '[' 8 -ge 64 ']'
++ echo '  FONT.png'
+  FONT.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/GIT.png
++ NAME=GIT.png
++ '[' 7 -ge 64 ']'
++ echo '  GIT.png'
+  GIT.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/GO.png
++ NAME=GO.png
++ '[' 6 -ge 64 ']'
++ echo '  GO.png'
+  GO.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/GRADLE.png
++ NAME=GRADLE.png
++ '[' 10 -ge 64 ']'
++ echo '  GRADLE.png'
+  GRADLE.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/GZ.png
++ NAME=GZ.png
++ '[' 6 -ge 64 ']'
++ echo '  GZ.png'
+  GZ.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/hpp.png
++ NAME=hpp.png
++ '[' 7 -ge 64 ']'
++ echo '  hpp.png'
+  hpp.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/HPP.png
++ NAME=HPP.png
++ '[' 7 -ge 64 ']'
++ echo '  HPP.png'
+  HPP.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/html.png
++ NAME=html.png
++ '[' 8 -ge 64 ']'
++ echo '  html.png'
+  html.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/HTML.png
++ NAME=HTML.png
++ '[' 8 -ge 64 ']'
++ echo '  HTML.png'
+  HTML.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/ICO.png
++ NAME=ICO.png
++ '[' 7 -ge 64 ']'
++ echo '  ICO.png'
+  ICO.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/INI.png
++ NAME=INI.png
++ '[' 7 -ge 64 ']'
++ echo '  INI.png'
+  INI.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/IPA.png
++ NAME=IPA.png
++ '[' 7 -ge 64 ']'
++ echo '  IPA.png'
+  IPA.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/ISO.png
++ NAME=ISO.png
++ '[' 7 -ge 64 ']'
++ echo '  ISO.png'
+  ISO.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/java.png
++ NAME=java.png
++ '[' 8 -ge 64 ']'
++ echo '  java.png'
+  java.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/JAVA.png
++ NAME=JAVA.png
++ '[' 8 -ge 64 ']'
++ echo '  JAVA.png'
+  JAVA.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/JPG.png
++ NAME=JPG.png
++ '[' 7 -ge 64 ']'
++ echo '  JPG.png'
+  JPG.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/json.png
++ NAME=json.png
++ '[' 8 -ge 64 ']'
++ echo '  json.png'
+  json.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/JSON.png
++ NAME=JSON.png
++ '[' 8 -ge 64 ']'
++ echo '  JSON.png'
+  JSON.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/js.png
++ NAME=js.png
++ '[' 6 -ge 64 ']'
++ echo '  js.png'
+  js.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/JS.png
++ NAME=JS.png
++ '[' 6 -ge 64 ']'
++ echo '  JS.png'
+  JS.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/jsx.png
++ NAME=jsx.png
++ '[' 7 -ge 64 ']'
++ echo '  jsx.png'
+  jsx.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/JSX.png
++ NAME=JSX.png
++ '[' 7 -ge 64 ']'
++ echo '  JSX.png'
+  JSX.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/kotlin.png
++ NAME=kotlin.png
++ '[' 10 -ge 64 ']'
++ echo '  kotlin.png'
+  kotlin.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/KOTLIN.png
++ NAME=KOTLIN.png
++ '[' 10 -ge 64 ']'
++ echo '  KOTLIN.png'
+  KOTLIN.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/LOG.png
++ NAME=LOG.png
++ '[' 7 -ge 64 ']'
++ echo '  LOG.png'
+  LOG.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/LUA.png
++ NAME=LUA.png
++ '[' 7 -ge 64 ']'
++ echo '  LUA.png'
+  LUA.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/MAKE.png
++ NAME=MAKE.png
++ '[' 8 -ge 64 ']'
++ echo '  MAKE.png'
+  MAKE.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/MD.png
++ NAME=MD.png
++ '[' 6 -ge 64 ']'
++ echo '  MD.png'
+  MD.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/MKV.png
++ NAME=MKV.png
++ '[' 7 -ge 64 ']'
++ echo '  MKV.png'
+  MKV.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/MOV.png
++ NAME=MOV.png
++ '[' 7 -ge 64 ']'
++ echo '  MOV.png'
+  MOV.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/MP3.png
++ NAME=MP3.png
++ '[' 7 -ge 64 ']'
++ echo '  MP3.png'
+  MP3.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/mp4.png
++ NAME=mp4.png
++ '[' 7 -ge 64 ']'
++ echo '  mp4.png'
+  mp4.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/MP4.png
++ NAME=MP4.png
++ '[' 7 -ge 64 ']'
++ echo '  MP4.png'
+  MP4.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/ODS.png
++ NAME=ODS.png
++ '[' 7 -ge 64 ']'
++ echo '  ODS.png'
+  ODS.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/ODT.png
++ NAME=ODT.png
++ '[' 7 -ge 64 ']'
++ echo '  ODT.png'
+  ODT.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/OGG.png
++ NAME=OGG.png
++ '[' 7 -ge 64 ']'
++ echo '  OGG.png'
+  OGG.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/PACKAGE.png
++ NAME=PACKAGE.png
++ '[' 11 -ge 64 ']'
++ echo '  PACKAGE.png'
+  PACKAGE.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/pdf.png
++ NAME=pdf.png
++ '[' 7 -ge 64 ']'
++ echo '  pdf.png'
+  pdf.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/PDF.png
++ NAME=PDF.png
++ '[' 7 -ge 64 ']'
++ echo '  PDF.png'
+  PDF.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/PHP.png
++ NAME=PHP.png
++ '[' 7 -ge 64 ']'
++ echo '  PHP.png'
+  PHP.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/PNG.png
++ NAME=PNG.png
++ '[' 7 -ge 64 ']'
++ echo '  PNG.png'
+  PNG.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/POM.png
++ NAME=POM.png
++ '[' 7 -ge 64 ']'
++ echo '  POM.png'
+  POM.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/PPTX.png
++ NAME=PPTX.png
++ '[' 8 -ge 64 ']'
++ echo '  PPTX.png'
+  PPTX.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/python.png
++ NAME=python.png
++ '[' 10 -ge 64 ']'
++ echo '  python.png'
+  python.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/PYTHON.png
++ NAME=PYTHON.png
++ '[' 10 -ge 64 ']'
++ echo '  PYTHON.png'
+  PYTHON.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/RAR.png
++ NAME=RAR.png
++ '[' 7 -ge 64 ']'
++ echo '  RAR.png'
+  RAR.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/REG.png
++ NAME=REG.png
++ '[' 7 -ge 64 ']'
++ echo '  REG.png'
+  REG.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/RPM.png
++ NAME=RPM.png
++ '[' 7 -ge 64 ']'
++ echo '  RPM.png'
+  RPM.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/R.png
++ NAME=R.png
++ '[' 5 -ge 64 ']'
++ echo '  R.png'
+  R.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/RUBY.png
++ NAME=RUBY.png
++ '[' 8 -ge 64 ']'
++ echo '  RUBY.png'
+  RUBY.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/RUST.png
++ NAME=RUST.png
++ '[' 8 -ge 64 ']'
++ echo '  RUST.png'
+  RUST.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/SCALA.png
++ NAME=SCALA.png
++ '[' 9 -ge 64 ']'
++ echo '  SCALA.png'
+  SCALA.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/SH.png
++ NAME=SH.png
++ '[' 6 -ge 64 ']'
++ echo '  SH.png'
+  SH.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/SQL.png
++ NAME=SQL.png
++ '[' 7 -ge 64 ']'
++ echo '  SQL.png'
+  SQL.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/SVG.png
++ NAME=SVG.png
++ '[' 7 -ge 64 ']'
++ echo '  SVG.png'
+  SVG.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/swift.png
++ NAME=swift.png
++ '[' 9 -ge 64 ']'
++ echo '  swift.png'
+  swift.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/SWIFT.png
++ NAME=SWIFT.png
++ '[' 9 -ge 64 ']'
++ echo '  SWIFT.png'
+  SWIFT.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/SYS.png
++ NAME=SYS.png
++ '[' 7 -ge 64 ']'
++ echo '  SYS.png'
+  SYS.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/TAR.png
++ NAME=TAR.png
++ '[' 7 -ge 64 ']'
++ echo '  TAR.png'
+  TAR.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/TMP.png
++ NAME=TMP.png
++ '[' 7 -ge 64 ']'
++ echo '  TMP.png'
+  TMP.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/TOML.png
++ NAME=TOML.png
++ '[' 8 -ge 64 ']'
++ echo '  TOML.png'
+  TOML.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/TSCONFIG.png
++ NAME=TSCONFIG.png
++ '[' 12 -ge 64 ']'
++ echo '  TSCONFIG.png'
+  TSCONFIG.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/ts.png
++ NAME=ts.png
++ '[' 6 -ge 64 ']'
++ echo '  ts.png'
+  ts.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/TS.png
++ NAME=TS.png
++ '[' 6 -ge 64 ']'
++ echo '  TS.png'
+  TS.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/txt.png
++ NAME=txt.png
++ '[' 7 -ge 64 ']'
++ echo '  txt.png'
+  txt.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/TXT.png
++ NAME=TXT.png
++ '[' 7 -ge 64 ']'
++ echo '  TXT.png'
+  TXT.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/vue.png
++ NAME=vue.png
++ '[' 7 -ge 64 ']'
++ echo '  vue.png'
+  vue.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/VUE.png
++ NAME=VUE.png
++ '[' 7 -ge 64 ']'
++ echo '  VUE.png'
+  VUE.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/WASM.png
++ NAME=WASM.png
++ '[' 8 -ge 64 ']'
++ echo '  WASM.png'
+  WASM.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/WAV.png
++ NAME=WAV.png
++ '[' 7 -ge 64 ']'
++ echo '  WAV.png'
+  WAV.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/WEBM.png
++ NAME=WEBM.png
++ '[' 8 -ge 64 ']'
++ echo '  WEBM.png'
+  WEBM.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/WEBPACK.png
++ NAME=WEBPACK.png
++ '[' 11 -ge 64 ']'
++ echo '  WEBPACK.png'
+  WEBPACK.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/WEBP.png
++ NAME=WEBP.png
++ '[' 8 -ge 64 ']'
++ echo '  WEBP.png'
+  WEBP.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/XLSX.png
++ NAME=XLSX.png
++ '[' 8 -ge 64 ']'
++ echo '  XLSX.png'
+  XLSX.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/YAML.png
++ NAME=YAML.png
++ '[' 8 -ge 64 ']'
++ echo '  YAML.png'
+  YAML.png
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/ZIP.png
++ NAME=ZIP.png
++ '[' 7 -ge 64 ']'
++ echo '  ZIP.png'
+  ZIP.png
+++ od -An -tx1 -j510 -N2 disk.img
+++ tr -d ' \n'
++ sig=55aa
+++ dd if=disk.img bs=1 skip=82 count=5
+put_icon.sh: line 90: warning: command substitution: ignored null byte in input
++ fat=
++ '[' '' = FAT32 ']'
++ '[' 55aa = 55aa ']'
+++ od -An -tu4 -j454 -N4 disk.img
+++ tr -d ' \n'
++ lba=2048
++ '[' -z 2048 ']'
++ '[' 2048 -eq 0 ']'
++ OFF=1048576
++ echo ''
+
++ echo 'Partition offset: 1048576'
+Partition offset: 1048576
++ echo 'Destination: /system/icons'
+Destination: /system/icons
++ read -r -p 'Install 106 icons? [Y/n] ' answer
++ case "${answer:-Y}" in
++ '[' '!' -f disk.img.bak ']'
++ echo 'Existing backup found: disk.img.bak'
+Existing backup found: disk.img.bak
+++ mktemp -d
++ STAGE_DIR=/tmp/tmp.HN0kuxmN82
++ trap cleanup_stage EXIT
++ STAGED=()
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/7Z.png
++ base=7Z.png
++ stem=7Z
+++ printf %s.png 7z
++ lower_name=7z.png
++ cp -f -- /home/null/Documents/icon/7Z.png /tmp/tmp.HN0kuxmN82/7z.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/angular.png
++ base=angular.png
++ stem=angular
+++ printf %s.png angular
++ lower_name=angular.png
++ cp -f -- /home/null/Documents/icon/angular.png /tmp/tmp.HN0kuxmN82/angular.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/ANGULAR.png
++ base=ANGULAR.png
++ stem=ANGULAR
+++ printf %s.png angular
++ lower_name=angular.png
++ cp -f -- /home/null/Documents/icon/ANGULAR.png /tmp/tmp.HN0kuxmN82/angular.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/APK.png
++ base=APK.png
++ stem=APK
+++ printf %s.png apk
++ lower_name=apk.png
++ cp -f -- /home/null/Documents/icon/APK.png /tmp/tmp.HN0kuxmN82/apk.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/APP.png
++ base=APP.png
++ stem=APP
+++ printf %s.png app
++ lower_name=app.png
++ cp -f -- /home/null/Documents/icon/APP.png /tmp/tmp.HN0kuxmN82/app.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/AVIF.png
++ base=AVIF.png
++ stem=AVIF
+++ printf %s.png avif
++ lower_name=avif.png
++ cp -f -- /home/null/Documents/icon/AVIF.png /tmp/tmp.HN0kuxmN82/avif.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/AVI.png
++ base=AVI.png
++ stem=AVI
+++ printf %s.png avi
++ lower_name=avi.png
++ cp -f -- /home/null/Documents/icon/AVI.png /tmp/tmp.HN0kuxmN82/avi.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/BAK.png
++ base=BAK.png
++ stem=BAK
+++ printf %s.png bak
++ lower_name=bak.png
++ cp -f -- /home/null/Documents/icon/BAK.png /tmp/tmp.HN0kuxmN82/bak.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/BAT.png
++ base=BAT.png
++ stem=BAT
+++ printf %s.png bat
++ lower_name=bat.png
++ cp -f -- /home/null/Documents/icon/BAT.png /tmp/tmp.HN0kuxmN82/bat.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/cfg.png
++ base=cfg.png
++ stem=cfg
+++ printf %s.png cfg
++ lower_name=cfg.png
++ cp -f -- /home/null/Documents/icon/cfg.png /tmp/tmp.HN0kuxmN82/cfg.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/CFG.png
++ base=CFG.png
++ stem=CFG
+++ printf %s.png cfg
++ lower_name=cfg.png
++ cp -f -- /home/null/Documents/icon/CFG.png /tmp/tmp.HN0kuxmN82/cfg.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/COMPOSE.png
++ base=COMPOSE.png
++ stem=COMPOSE
+++ printf %s.png compose
++ lower_name=compose.png
++ cp -f -- /home/null/Documents/icon/COMPOSE.png /tmp/tmp.HN0kuxmN82/compose.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/cpp.png
++ base=cpp.png
++ stem=cpp
+++ printf %s.png cpp
++ lower_name=cpp.png
++ cp -f -- /home/null/Documents/icon/cpp.png /tmp/tmp.HN0kuxmN82/cpp.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/CPP.png
++ base=CPP.png
++ stem=CPP
+++ printf %s.png cpp
++ lower_name=cpp.png
++ cp -f -- /home/null/Documents/icon/CPP.png /tmp/tmp.HN0kuxmN82/cpp.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/CSHARP.png
++ base=CSHARP.png
++ stem=CSHARP
+++ printf %s.png csharp
++ lower_name=csharp.png
++ cp -f -- /home/null/Documents/icon/CSHARP.png /tmp/tmp.HN0kuxmN82/csharp.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/css.png
++ base=css.png
++ stem=css
+++ printf %s.png css
++ lower_name=css.png
++ cp -f -- /home/null/Documents/icon/css.png /tmp/tmp.HN0kuxmN82/css.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/CSS.png
++ base=CSS.png
++ stem=CSS
+++ printf %s.png css
++ lower_name=css.png
++ cp -f -- /home/null/Documents/icon/CSS.png /tmp/tmp.HN0kuxmN82/css.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/CSV.png
++ base=CSV.png
++ stem=CSV
+++ printf %s.png csv
++ lower_name=csv.png
++ cp -f -- /home/null/Documents/icon/CSV.png /tmp/tmp.HN0kuxmN82/csv.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/dart.png
++ base=dart.png
++ stem=dart
+++ printf %s.png dart
++ lower_name=dart.png
++ cp -f -- /home/null/Documents/icon/dart.png /tmp/tmp.HN0kuxmN82/dart.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/DART.png
++ base=DART.png
++ stem=DART
+++ printf %s.png dart
++ lower_name=dart.png
++ cp -f -- /home/null/Documents/icon/DART.png /tmp/tmp.HN0kuxmN82/dart.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/DEB.png
++ base=DEB.png
++ stem=DEB
+++ printf %s.png deb
++ lower_name=deb.png
++ cp -f -- /home/null/Documents/icon/DEB.png /tmp/tmp.HN0kuxmN82/deb.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/DLL.png
++ base=DLL.png
++ stem=DLL
+++ printf %s.png dll
++ lower_name=dll.png
++ cp -f -- /home/null/Documents/icon/DLL.png /tmp/tmp.HN0kuxmN82/dll.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/DMG.png
++ base=DMG.png
++ stem=DMG
+++ printf %s.png dmg
++ lower_name=dmg.png
++ cp -f -- /home/null/Documents/icon/DMG.png /tmp/tmp.HN0kuxmN82/dmg.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/DOCKERFILE.png
++ base=DOCKERFILE.png
++ stem=DOCKERFILE
+++ printf %s.png dockerfile
++ lower_name=dockerfile.png
++ cp -f -- /home/null/Documents/icon/DOCKERFILE.png /tmp/tmp.HN0kuxmN82/dockerfile.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/DOCX.png
++ base=DOCX.png
++ stem=DOCX
+++ printf %s.png docx
++ lower_name=docx.png
++ cp -f -- /home/null/Documents/icon/DOCX.png /tmp/tmp.HN0kuxmN82/docx.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/DRV.png
++ base=DRV.png
++ stem=DRV
+++ printf %s.png drv
++ lower_name=drv.png
++ cp -f -- /home/null/Documents/icon/DRV.png /tmp/tmp.HN0kuxmN82/drv.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/ENV.png
++ base=ENV.png
++ stem=ENV
+++ printf %s.png env
++ lower_name=env.png
++ cp -f -- /home/null/Documents/icon/ENV.png /tmp/tmp.HN0kuxmN82/env.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/ESLINT.png
++ base=ESLINT.png
++ stem=ESLINT
+++ printf %s.png eslint
++ lower_name=eslint.png
++ cp -f -- /home/null/Documents/icon/ESLINT.png /tmp/tmp.HN0kuxmN82/eslint.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/EXE.png
++ base=EXE.png
++ stem=EXE
+++ printf %s.png exe
++ lower_name=exe.png
++ cp -f -- /home/null/Documents/icon/EXE.png /tmp/tmp.HN0kuxmN82/exe.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/FLAC.png
++ base=FLAC.png
++ stem=FLAC
+++ printf %s.png flac
++ lower_name=flac.png
++ cp -f -- /home/null/Documents/icon/FLAC.png /tmp/tmp.HN0kuxmN82/flac.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/FONT.png
++ base=FONT.png
++ stem=FONT
+++ printf %s.png font
++ lower_name=font.png
++ cp -f -- /home/null/Documents/icon/FONT.png /tmp/tmp.HN0kuxmN82/font.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/GIT.png
++ base=GIT.png
++ stem=GIT
+++ printf %s.png git
++ lower_name=git.png
++ cp -f -- /home/null/Documents/icon/GIT.png /tmp/tmp.HN0kuxmN82/git.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/GO.png
++ base=GO.png
++ stem=GO
+++ printf %s.png go
++ lower_name=go.png
++ cp -f -- /home/null/Documents/icon/GO.png /tmp/tmp.HN0kuxmN82/go.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/GRADLE.png
++ base=GRADLE.png
++ stem=GRADLE
+++ printf %s.png gradle
++ lower_name=gradle.png
++ cp -f -- /home/null/Documents/icon/GRADLE.png /tmp/tmp.HN0kuxmN82/gradle.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/GZ.png
++ base=GZ.png
++ stem=GZ
+++ printf %s.png gz
++ lower_name=gz.png
++ cp -f -- /home/null/Documents/icon/GZ.png /tmp/tmp.HN0kuxmN82/gz.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/hpp.png
++ base=hpp.png
++ stem=hpp
+++ printf %s.png hpp
++ lower_name=hpp.png
++ cp -f -- /home/null/Documents/icon/hpp.png /tmp/tmp.HN0kuxmN82/hpp.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/HPP.png
++ base=HPP.png
++ stem=HPP
+++ printf %s.png hpp
++ lower_name=hpp.png
++ cp -f -- /home/null/Documents/icon/HPP.png /tmp/tmp.HN0kuxmN82/hpp.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/html.png
++ base=html.png
++ stem=html
+++ printf %s.png html
++ lower_name=html.png
++ cp -f -- /home/null/Documents/icon/html.png /tmp/tmp.HN0kuxmN82/html.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/HTML.png
++ base=HTML.png
++ stem=HTML
+++ printf %s.png html
++ lower_name=html.png
++ cp -f -- /home/null/Documents/icon/HTML.png /tmp/tmp.HN0kuxmN82/html.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/ICO.png
++ base=ICO.png
++ stem=ICO
+++ printf %s.png ico
++ lower_name=ico.png
++ cp -f -- /home/null/Documents/icon/ICO.png /tmp/tmp.HN0kuxmN82/ico.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/INI.png
++ base=INI.png
++ stem=INI
+++ printf %s.png ini
++ lower_name=ini.png
++ cp -f -- /home/null/Documents/icon/INI.png /tmp/tmp.HN0kuxmN82/ini.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/IPA.png
++ base=IPA.png
++ stem=IPA
+++ printf %s.png ipa
++ lower_name=ipa.png
++ cp -f -- /home/null/Documents/icon/IPA.png /tmp/tmp.HN0kuxmN82/ipa.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/ISO.png
++ base=ISO.png
++ stem=ISO
+++ printf %s.png iso
++ lower_name=iso.png
++ cp -f -- /home/null/Documents/icon/ISO.png /tmp/tmp.HN0kuxmN82/iso.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/java.png
++ base=java.png
++ stem=java
+++ printf %s.png java
++ lower_name=java.png
++ cp -f -- /home/null/Documents/icon/java.png /tmp/tmp.HN0kuxmN82/java.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/JAVA.png
++ base=JAVA.png
++ stem=JAVA
+++ printf %s.png java
++ lower_name=java.png
++ cp -f -- /home/null/Documents/icon/JAVA.png /tmp/tmp.HN0kuxmN82/java.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/JPG.png
++ base=JPG.png
++ stem=JPG
+++ printf %s.png jpg
++ lower_name=jpg.png
++ cp -f -- /home/null/Documents/icon/JPG.png /tmp/tmp.HN0kuxmN82/jpg.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/json.png
++ base=json.png
++ stem=json
+++ printf %s.png json
++ lower_name=json.png
++ cp -f -- /home/null/Documents/icon/json.png /tmp/tmp.HN0kuxmN82/json.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/JSON.png
++ base=JSON.png
++ stem=JSON
+++ printf %s.png json
++ lower_name=json.png
++ cp -f -- /home/null/Documents/icon/JSON.png /tmp/tmp.HN0kuxmN82/json.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/js.png
++ base=js.png
++ stem=js
+++ printf %s.png js
++ lower_name=js.png
++ cp -f -- /home/null/Documents/icon/js.png /tmp/tmp.HN0kuxmN82/js.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/JS.png
++ base=JS.png
++ stem=JS
+++ printf %s.png js
++ lower_name=js.png
++ cp -f -- /home/null/Documents/icon/JS.png /tmp/tmp.HN0kuxmN82/js.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/jsx.png
++ base=jsx.png
++ stem=jsx
+++ printf %s.png jsx
++ lower_name=jsx.png
++ cp -f -- /home/null/Documents/icon/jsx.png /tmp/tmp.HN0kuxmN82/jsx.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/JSX.png
++ base=JSX.png
++ stem=JSX
+++ printf %s.png jsx
++ lower_name=jsx.png
++ cp -f -- /home/null/Documents/icon/JSX.png /tmp/tmp.HN0kuxmN82/jsx.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/kotlin.png
++ base=kotlin.png
++ stem=kotlin
+++ printf %s.png kotlin
++ lower_name=kotlin.png
++ cp -f -- /home/null/Documents/icon/kotlin.png /tmp/tmp.HN0kuxmN82/kotlin.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/KOTLIN.png
++ base=KOTLIN.png
++ stem=KOTLIN
+++ printf %s.png kotlin
++ lower_name=kotlin.png
++ cp -f -- /home/null/Documents/icon/KOTLIN.png /tmp/tmp.HN0kuxmN82/kotlin.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/LOG.png
++ base=LOG.png
++ stem=LOG
+++ printf %s.png log
++ lower_name=log.png
++ cp -f -- /home/null/Documents/icon/LOG.png /tmp/tmp.HN0kuxmN82/log.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/LUA.png
++ base=LUA.png
++ stem=LUA
+++ printf %s.png lua
++ lower_name=lua.png
++ cp -f -- /home/null/Documents/icon/LUA.png /tmp/tmp.HN0kuxmN82/lua.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/MAKE.png
++ base=MAKE.png
++ stem=MAKE
+++ printf %s.png make
++ lower_name=make.png
++ cp -f -- /home/null/Documents/icon/MAKE.png /tmp/tmp.HN0kuxmN82/make.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/MD.png
++ base=MD.png
++ stem=MD
+++ printf %s.png md
++ lower_name=md.png
++ cp -f -- /home/null/Documents/icon/MD.png /tmp/tmp.HN0kuxmN82/md.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/MKV.png
++ base=MKV.png
++ stem=MKV
+++ printf %s.png mkv
++ lower_name=mkv.png
++ cp -f -- /home/null/Documents/icon/MKV.png /tmp/tmp.HN0kuxmN82/mkv.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/MOV.png
++ base=MOV.png
++ stem=MOV
+++ printf %s.png mov
++ lower_name=mov.png
++ cp -f -- /home/null/Documents/icon/MOV.png /tmp/tmp.HN0kuxmN82/mov.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/MP3.png
++ base=MP3.png
++ stem=MP3
+++ printf %s.png mp3
++ lower_name=mp3.png
++ cp -f -- /home/null/Documents/icon/MP3.png /tmp/tmp.HN0kuxmN82/mp3.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/mp4.png
++ base=mp4.png
++ stem=mp4
+++ printf %s.png mp4
++ lower_name=mp4.png
++ cp -f -- /home/null/Documents/icon/mp4.png /tmp/tmp.HN0kuxmN82/mp4.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/MP4.png
++ base=MP4.png
++ stem=MP4
+++ printf %s.png mp4
++ lower_name=mp4.png
++ cp -f -- /home/null/Documents/icon/MP4.png /tmp/tmp.HN0kuxmN82/mp4.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/ODS.png
++ base=ODS.png
++ stem=ODS
+++ printf %s.png ods
++ lower_name=ods.png
++ cp -f -- /home/null/Documents/icon/ODS.png /tmp/tmp.HN0kuxmN82/ods.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/ODT.png
++ base=ODT.png
++ stem=ODT
+++ printf %s.png odt
++ lower_name=odt.png
++ cp -f -- /home/null/Documents/icon/ODT.png /tmp/tmp.HN0kuxmN82/odt.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/OGG.png
++ base=OGG.png
++ stem=OGG
+++ printf %s.png ogg
++ lower_name=ogg.png
++ cp -f -- /home/null/Documents/icon/OGG.png /tmp/tmp.HN0kuxmN82/ogg.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/PACKAGE.png
++ base=PACKAGE.png
++ stem=PACKAGE
+++ printf %s.png package
++ lower_name=package.png
++ cp -f -- /home/null/Documents/icon/PACKAGE.png /tmp/tmp.HN0kuxmN82/package.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/pdf.png
++ base=pdf.png
++ stem=pdf
+++ printf %s.png pdf
++ lower_name=pdf.png
++ cp -f -- /home/null/Documents/icon/pdf.png /tmp/tmp.HN0kuxmN82/pdf.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/PDF.png
++ base=PDF.png
++ stem=PDF
+++ printf %s.png pdf
++ lower_name=pdf.png
++ cp -f -- /home/null/Documents/icon/PDF.png /tmp/tmp.HN0kuxmN82/pdf.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/PHP.png
++ base=PHP.png
++ stem=PHP
+++ printf %s.png php
++ lower_name=php.png
++ cp -f -- /home/null/Documents/icon/PHP.png /tmp/tmp.HN0kuxmN82/php.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/PNG.png
++ base=PNG.png
++ stem=PNG
+++ printf %s.png png
++ lower_name=png.png
++ cp -f -- /home/null/Documents/icon/PNG.png /tmp/tmp.HN0kuxmN82/png.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/POM.png
++ base=POM.png
++ stem=POM
+++ printf %s.png pom
++ lower_name=pom.png
++ cp -f -- /home/null/Documents/icon/POM.png /tmp/tmp.HN0kuxmN82/pom.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/PPTX.png
++ base=PPTX.png
++ stem=PPTX
+++ printf %s.png pptx
++ lower_name=pptx.png
++ cp -f -- /home/null/Documents/icon/PPTX.png /tmp/tmp.HN0kuxmN82/pptx.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/python.png
++ base=python.png
++ stem=python
+++ printf %s.png python
++ lower_name=python.png
++ cp -f -- /home/null/Documents/icon/python.png /tmp/tmp.HN0kuxmN82/python.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/PYTHON.png
++ base=PYTHON.png
++ stem=PYTHON
+++ printf %s.png python
++ lower_name=python.png
++ cp -f -- /home/null/Documents/icon/PYTHON.png /tmp/tmp.HN0kuxmN82/python.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/RAR.png
++ base=RAR.png
++ stem=RAR
+++ printf %s.png rar
++ lower_name=rar.png
++ cp -f -- /home/null/Documents/icon/RAR.png /tmp/tmp.HN0kuxmN82/rar.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/REG.png
++ base=REG.png
++ stem=REG
+++ printf %s.png reg
++ lower_name=reg.png
++ cp -f -- /home/null/Documents/icon/REG.png /tmp/tmp.HN0kuxmN82/reg.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/RPM.png
++ base=RPM.png
++ stem=RPM
+++ printf %s.png rpm
++ lower_name=rpm.png
++ cp -f -- /home/null/Documents/icon/RPM.png /tmp/tmp.HN0kuxmN82/rpm.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/R.png
++ base=R.png
++ stem=R
+++ printf %s.png r
++ lower_name=r.png
++ cp -f -- /home/null/Documents/icon/R.png /tmp/tmp.HN0kuxmN82/r.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/RUBY.png
++ base=RUBY.png
++ stem=RUBY
+++ printf %s.png ruby
++ lower_name=ruby.png
++ cp -f -- /home/null/Documents/icon/RUBY.png /tmp/tmp.HN0kuxmN82/ruby.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/RUST.png
++ base=RUST.png
++ stem=RUST
+++ printf %s.png rust
++ lower_name=rust.png
++ cp -f -- /home/null/Documents/icon/RUST.png /tmp/tmp.HN0kuxmN82/rust.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/SCALA.png
++ base=SCALA.png
++ stem=SCALA
+++ printf %s.png scala
++ lower_name=scala.png
++ cp -f -- /home/null/Documents/icon/SCALA.png /tmp/tmp.HN0kuxmN82/scala.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/SH.png
++ base=SH.png
++ stem=SH
+++ printf %s.png sh
++ lower_name=sh.png
++ cp -f -- /home/null/Documents/icon/SH.png /tmp/tmp.HN0kuxmN82/sh.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/SQL.png
++ base=SQL.png
++ stem=SQL
+++ printf %s.png sql
++ lower_name=sql.png
++ cp -f -- /home/null/Documents/icon/SQL.png /tmp/tmp.HN0kuxmN82/sql.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/SVG.png
++ base=SVG.png
++ stem=SVG
+++ printf %s.png svg
++ lower_name=svg.png
++ cp -f -- /home/null/Documents/icon/SVG.png /tmp/tmp.HN0kuxmN82/svg.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/swift.png
++ base=swift.png
++ stem=swift
+++ printf %s.png swift
++ lower_name=swift.png
++ cp -f -- /home/null/Documents/icon/swift.png /tmp/tmp.HN0kuxmN82/swift.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/SWIFT.png
++ base=SWIFT.png
++ stem=SWIFT
+++ printf %s.png swift
++ lower_name=swift.png
++ cp -f -- /home/null/Documents/icon/SWIFT.png /tmp/tmp.HN0kuxmN82/swift.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/SYS.png
++ base=SYS.png
++ stem=SYS
+++ printf %s.png sys
++ lower_name=sys.png
++ cp -f -- /home/null/Documents/icon/SYS.png /tmp/tmp.HN0kuxmN82/sys.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/TAR.png
++ base=TAR.png
++ stem=TAR
+++ printf %s.png tar
++ lower_name=tar.png
++ cp -f -- /home/null/Documents/icon/TAR.png /tmp/tmp.HN0kuxmN82/tar.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/TMP.png
++ base=TMP.png
++ stem=TMP
+++ printf %s.png tmp
++ lower_name=tmp.png
++ cp -f -- /home/null/Documents/icon/TMP.png /tmp/tmp.HN0kuxmN82/tmp.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/TOML.png
++ base=TOML.png
++ stem=TOML
+++ printf %s.png toml
++ lower_name=toml.png
++ cp -f -- /home/null/Documents/icon/TOML.png /tmp/tmp.HN0kuxmN82/toml.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/TSCONFIG.png
++ base=TSCONFIG.png
++ stem=TSCONFIG
+++ printf %s.png tsconfig
++ lower_name=tsconfig.png
++ cp -f -- /home/null/Documents/icon/TSCONFIG.png /tmp/tmp.HN0kuxmN82/tsconfig.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/ts.png
++ base=ts.png
++ stem=ts
+++ printf %s.png ts
++ lower_name=ts.png
++ cp -f -- /home/null/Documents/icon/ts.png /tmp/tmp.HN0kuxmN82/ts.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/TS.png
++ base=TS.png
++ stem=TS
+++ printf %s.png ts
++ lower_name=ts.png
++ cp -f -- /home/null/Documents/icon/TS.png /tmp/tmp.HN0kuxmN82/ts.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/txt.png
++ base=txt.png
++ stem=txt
+++ printf %s.png txt
++ lower_name=txt.png
++ cp -f -- /home/null/Documents/icon/txt.png /tmp/tmp.HN0kuxmN82/txt.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/TXT.png
++ base=TXT.png
++ stem=TXT
+++ printf %s.png txt
++ lower_name=txt.png
++ cp -f -- /home/null/Documents/icon/TXT.png /tmp/tmp.HN0kuxmN82/txt.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/vue.png
++ base=vue.png
++ stem=vue
+++ printf %s.png vue
++ lower_name=vue.png
++ cp -f -- /home/null/Documents/icon/vue.png /tmp/tmp.HN0kuxmN82/vue.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/VUE.png
++ base=VUE.png
++ stem=VUE
+++ printf %s.png vue
++ lower_name=vue.png
++ cp -f -- /home/null/Documents/icon/VUE.png /tmp/tmp.HN0kuxmN82/vue.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/WASM.png
++ base=WASM.png
++ stem=WASM
+++ printf %s.png wasm
++ lower_name=wasm.png
++ cp -f -- /home/null/Documents/icon/WASM.png /tmp/tmp.HN0kuxmN82/wasm.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/WAV.png
++ base=WAV.png
++ stem=WAV
+++ printf %s.png wav
++ lower_name=wav.png
++ cp -f -- /home/null/Documents/icon/WAV.png /tmp/tmp.HN0kuxmN82/wav.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/WEBM.png
++ base=WEBM.png
++ stem=WEBM
+++ printf %s.png webm
++ lower_name=webm.png
++ cp -f -- /home/null/Documents/icon/WEBM.png /tmp/tmp.HN0kuxmN82/webm.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/WEBPACK.png
++ base=WEBPACK.png
++ stem=WEBPACK
+++ printf %s.png webpack
++ lower_name=webpack.png
++ cp -f -- /home/null/Documents/icon/WEBPACK.png /tmp/tmp.HN0kuxmN82/webpack.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/WEBP.png
++ base=WEBP.png
++ stem=WEBP
+++ printf %s.png webp
++ lower_name=webp.png
++ cp -f -- /home/null/Documents/icon/WEBP.png /tmp/tmp.HN0kuxmN82/webp.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/XLSX.png
++ base=XLSX.png
++ stem=XLSX
+++ printf %s.png xlsx
++ lower_name=xlsx.png
++ cp -f -- /home/null/Documents/icon/XLSX.png /tmp/tmp.HN0kuxmN82/xlsx.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/YAML.png
++ base=YAML.png
++ stem=YAML
+++ printf %s.png yaml
++ lower_name=yaml.png
++ cp -f -- /home/null/Documents/icon/YAML.png /tmp/tmp.HN0kuxmN82/yaml.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ for file in "${FILES[@]}"
+++ basename /home/null/Documents/icon/ZIP.png
++ base=ZIP.png
++ stem=ZIP
+++ printf %s.png zip
++ lower_name=zip.png
++ cp -f -- /home/null/Documents/icon/ZIP.png /tmp/tmp.HN0kuxmN82/zip.png
++ STAGED+=("$STAGE_DIR/$lower_name")
++ command -v mcopy
++ command -v mmd
++ export MTOOLS_SKIP_CHECK=1
++ MTOOLS_SKIP_CHECK=1
++ M=disk.img@@1048576
++ mmd -i disk.img@@1048576 ::/system

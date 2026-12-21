@@ -54,6 +54,16 @@
 static ata_drive_info_t g_drives[2];   /* master + slave */
 static int g_drive_count = 0;
 
+/* block transfers: one command moves many sectors */
+static inline void ata_insw(uint16_t port, void *addr, uint32_t cnt)
+{
+    __asm__ volatile("cld; rep insw" : "+D"(addr), "+c"(cnt) : "d"(port) : "memory");
+}
+static inline void ata_outsw(uint16_t port, const void *addr, uint32_t cnt)
+{
+    __asm__ volatile("cld; rep outsw" : "+S"(addr), "+c"(cnt) : "d"(port) : "memory");
+}
+
 /* ============================================================
    ata_wait_ready - الانتظار حتى يصبح القرص جاهزاً
    (مستخرج من libata-core.c - ata_wait_ready)
@@ -151,14 +161,80 @@ int ata_read_sector(uint8_t drive, uint32_t lba, uint8_t *buffer)
         return -3;
 
     /* قراءة 512 bytes = 256 words */
-    int i;
-    for (i = 0; i < 256; i++) {
-        uint16_t data = inw(ATA_PRIMARY_DATA);
-        buffer[i * 2] = data & 0xFF;
-        buffer[i * 2 + 1] = (data >> 8) & 0xFF;
-    }
+    ata_insw(ATA_PRIMARY_DATA, buffer, 256);
 
     return 0;
+}
+
+/* wait for BSY to clear; with need_drq also for the data request.
+ * 0 ok, -1 timeout, -2 drive error */
+static int ata_wait_data(int need_drq)
+{
+    int timeout = 100000;
+    while (timeout-- > 0) {
+        uint8_t st = inb(ATA_PRIMARY_STATUS);
+        if (!(st & ATA_SR_BSY)) {
+            if (st & (ATA_SR_ERR | ATA_SR_DF))
+                return -2;
+            if (!need_drq || (st & ATA_SR_DRQ))
+                return 0;
+        }
+        { int i; for (i = 0; i < 100; i++); }
+    }
+    return -1;
+}
+
+static void ata_delay_400ns(void)
+{
+    inb(ATA_PRIMARY_CONTROL); inb(ATA_PRIMARY_CONTROL);
+    inb(ATA_PRIMARY_CONTROL); inb(ATA_PRIMARY_CONTROL);
+}
+
+/* read `count` (1..128) sectors with a single READ SECTORS command */
+int ata_read_sectors(uint8_t drive, uint32_t lba, uint32_t count, uint8_t *buffer)
+{
+    uint32_t s;
+    if (drive >= 2 || count == 0 || count > 128 || lba >= 0x10000000u ||
+        count > 0x10000000u - lba)
+        return -1;
+    if (ata_wait_ready() < 0)
+        return -2;
+    outb((uint8_t)count, ATA_PRIMARY_SECCOUNT);
+    ata_select_drive(drive, lba);
+    outb(ATA_CMD_READ_SECTORS, ATA_PRIMARY_COMMAND);
+    ata_delay_400ns();
+    for (s = 0; s < count; ++s) {
+        if (ata_wait_data(1) < 0)
+            return -3;
+        ata_insw(ATA_PRIMARY_DATA, buffer + s * 512u, 256);
+    }
+    return 0;
+}
+
+/* write `count` (1..128) sectors with a single WRITE SECTORS command and one
+ * cache flush at the end */
+int ata_write_sectors(uint8_t drive, uint32_t lba, uint32_t count,
+                      const uint8_t *buffer)
+{
+    uint32_t s;
+    if (drive >= 2 || count == 0 || count > 128 || lba >= 0x10000000u ||
+        count > 0x10000000u - lba)
+        return -1;
+    if (ata_wait_ready() < 0)
+        return -2;
+    outb((uint8_t)count, ATA_PRIMARY_SECCOUNT);
+    ata_select_drive(drive, lba);
+    outb(ATA_CMD_WRITE_SECTORS, ATA_PRIMARY_COMMAND);
+    ata_delay_400ns();
+    for (s = 0; s < count; ++s) {
+        if (ata_wait_data(1) < 0)
+            return -3;
+        ata_outsw(ATA_PRIMARY_DATA, buffer + s * 512u, 256);
+    }
+    if (ata_wait_data(0) < 0)
+        return -4;
+    outb(ATA_CMD_CACHE_FLUSH, ATA_PRIMARY_COMMAND);
+    return ata_wait_ready();
 }
 
 /* ============================================================

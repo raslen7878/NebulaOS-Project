@@ -53,6 +53,16 @@ _start:
     cld
     rep stosb
 
+    /* Paint the whole stack with a known pattern. The stack watchers in
+     * image_viewer.c / desktop.c scan for the first changed word to report
+     * how deep the stack really got (0xDEADBEEF = never touched). */
+    mov $boot_stack_bottom, %edi
+    mov $boot_stack_top, %ecx
+    sub $boot_stack_bottom, %ecx
+    shr $2, %ecx
+    mov $0xDEADBEEF, %eax
+    rep stosl
+
     /* Call kernel main */
     call kernel_main
 
@@ -63,8 +73,19 @@ _start:
     hlt
     jmp .halt_loop
 
+/*
+ * The boot stack is the first object in .bss, right above .data, so an
+ * overflow silently corrupts kernel globals. It is now 64 KB (was 16 KB) and
+ * a 4 KB guard sits below it, so a runaway stack lands in unused memory first.
+ */
 .section .bss, "aw", @nobits
-.align 16
+.align 4096
+boot_guard:
+    .skip 4096
+.global boot_stack_bottom
+boot_stack_bottom:
 stack:
-    .skip 16384
+    .skip 65536
+.global boot_stack_top
+boot_stack_top:
 stack_top:

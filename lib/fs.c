@@ -253,7 +253,7 @@ int fs_write(const char *path, const char *content)
 /* copy in 4 KB pieces; a half-written copy is removed again */
 int fs_copy_file(const char *from, const char *to)
 {
-    static uint8_t piece[4096];
+    static uint8_t piece[32768];
     fatfs_file_t src, dst;
     fatfs_info_t info;
     uint32_t off = 0;

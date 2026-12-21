@@ -11,67 +11,241 @@
 #include "types.h"
 #include "process.h"
 #include "string.h"
+#include "multiboot.h"
+#include "serial.h"
 #include <stdint.h>
 #include <stddef.h>
 
-/* Configuration: manage first 64MB of physical memory */
-#define VMM_MANAGED_BYTES (64 * 1024 * 1024)
-#define VMM_TOTAL_FRAMES (VMM_MANAGED_BYTES / PAGE_SIZE)
+/* x86 non-PAE can address physical frames below 4 GiB. */
+#define VMM_MAX_FRAMES       0x100000u
+#define VMM_BITMAP_BYTES     (VMM_MAX_FRAMES / 8u)
+#define VMM_MAX_PHYS_BYTES   0x100000000ull
 
-static uint8_t g_frame_bitmap[VMM_TOTAL_FRAMES / 8];
-static uint32_t g_frame_base = 0x100000; /* start at 1MB */
+static uint8_t g_frame_bitmap[VMM_BITMAP_BYTES]; /* 1 = reserved/allocated */
+static uint8_t g_frame_usable[VMM_BITMAP_BYTES];  /* 1 = usable RAM */
+static uint32_t g_max_frame;
+static uint32_t g_free_pages;
+static uint32_t g_allocated_pages;
+static uint32_t g_search_hint;
+static int g_vmm_initialized;
+
+typedef struct __attribute__((packed)) {
+    uint32_t size;
+    uint64_t base;
+    uint64_t length;
+    uint32_t type;
+} multiboot_mmap_entry_t;
 
 static inline void frame_set(uint32_t frame)
 {
-    g_frame_bitmap[frame >> 3] |= (1 << (frame & 7));
+    g_frame_bitmap[frame >> 3] |= (uint8_t)(1u << (frame & 7u));
 }
 
 static inline void frame_clear(uint32_t frame)
 {
-    g_frame_bitmap[frame >> 3] &= ~(1 << (frame & 7));
+    g_frame_bitmap[frame >> 3] &= (uint8_t)~(1u << (frame & 7u));
 }
 
-static inline int frame_test(uint32_t frame)
+static inline int frame_test(const uint8_t *map, uint32_t frame)
 {
-    return (g_frame_bitmap[frame >> 3] >> (frame & 7)) & 1;
+    return (map[frame >> 3] >> (frame & 7u)) & 1u;
 }
 
-static int find_free_frames(uint32_t num_pages)
+static void mark_usable_range(uint64_t base, uint64_t length)
 {
-    uint32_t consec = 0;
-    for (uint32_t i = 0; i < VMM_TOTAL_FRAMES; ++i) {
-        if (!frame_test(i)) {
-            consec++;
-            if (consec == num_pages) return (int)(i + 1 - num_pages);
-        } else {
-            consec = 0;
+    uint64_t end;
+    uint32_t first, last, frame;
+    if (!length || base >= VMM_MAX_PHYS_BYTES)
+        return;
+    end = base + length;
+    if (end < base || end > VMM_MAX_PHYS_BYTES)
+        end = VMM_MAX_PHYS_BYTES;
+    first = (uint32_t)((base + PAGE_SIZE - 1u) / PAGE_SIZE);
+    last = (uint32_t)(end / PAGE_SIZE); /* exclusive: count only whole pages */
+    if (last > VMM_MAX_FRAMES) last = VMM_MAX_FRAMES;
+    if (first >= last) return;
+    for (frame = first; frame < last; ++frame) {
+        if (!frame_test(g_frame_usable, frame)) {
+            g_frame_usable[frame >> 3] |= (uint8_t)(1u << (frame & 7u));
+            frame_clear(frame);
+            ++g_free_pages;
         }
     }
-    return -1;
+    if (last > g_max_frame) g_max_frame = last;
+}
+
+static void reserve_range(uint64_t base, uint64_t length)
+{
+    uint64_t end;
+    uint32_t first, last, frame;
+    if (!length || base >= VMM_MAX_PHYS_BYTES)
+        return;
+    end = base + length;
+    if (end < base || end > VMM_MAX_PHYS_BYTES)
+        end = VMM_MAX_PHYS_BYTES;
+    first = (uint32_t)(base / PAGE_SIZE);
+    last = (uint32_t)((end + PAGE_SIZE - 1u) / PAGE_SIZE);
+    if (last > VMM_MAX_FRAMES) last = VMM_MAX_FRAMES;
+    for (frame = first; frame < last; ++frame) {
+        if (frame_test(g_frame_usable, frame)) {
+            g_frame_usable[frame >> 3] &= (uint8_t)~(1u << (frame & 7u));
+            if (!frame_test(g_frame_bitmap, frame) && g_free_pages)
+                --g_free_pages;
+        }
+        frame_set(frame);
+    }
+}
+
+static void reserve_c_string(uint32_t address)
+{
+    if (address)
+        reserve_range(address,
+            (uint64_t)strlen((const char *)(uintptr_t)address) + 1u);
+}
+
+static int import_multiboot_map(const multiboot_info_t *info)
+{
+    uint32_t offset = 0;
+    int entries = 0;
+    const uint8_t *map;
+    if (!(info->flags & MULTIBOOT_INFO_FLAG_MMAP) || !info->mmap_addr ||
+        !info->mmap_length)
+        return 0;
+    map = (const uint8_t *)(uintptr_t)info->mmap_addr;
+    while (offset + sizeof(uint32_t) <= info->mmap_length) {
+        const multiboot_mmap_entry_t *entry;
+        uint32_t entry_size;
+        memcpy(&entry_size, map + offset, sizeof(entry_size));
+        if (entry_size < 20u || entry_size >
+            info->mmap_length - offset - sizeof(uint32_t))
+            break;
+        entry = (const multiboot_mmap_entry_t *)(map + offset);
+        if (entry->type == 1u && entry->length) {
+            mark_usable_range(entry->base, entry->length);
+            ++entries;
+        }
+        offset += sizeof(uint32_t) + entry_size;
+    }
+    return entries;
+}
+
+static void reserve_boot_data(const multiboot_info_t *info)
+{
+    uint32_t i;
+    if (!info) return;
+    reserve_range(multiboot_info_addr(), sizeof(*info));
+    if ((info->flags & MULTIBOOT_INFO_FLAG_MMAP) && info->mmap_length)
+        reserve_range(info->mmap_addr, info->mmap_length);
+    if (info->flags & MULTIBOOT_INFO_FLAG_CMDLINE)
+        reserve_c_string(info->cmdline);
+    if (info->boot_loader_name)
+        reserve_c_string(info->boot_loader_name);
+    if ((info->flags & MULTIBOOT_INFO_FLAG_MODULES) && info->mods_addr &&
+        info->mods_count && info->mods_count <= 1024u) {
+        const multiboot_module_t *modules =
+            (const multiboot_module_t *)(uintptr_t)info->mods_addr;
+        reserve_range(info->mods_addr,
+                      (uint64_t)info->mods_count * sizeof(*modules));
+        for (i = 0; i < info->mods_count; ++i) {
+            if (modules[i].mod_end > modules[i].mod_start)
+                reserve_range(modules[i].mod_start,
+                              modules[i].mod_end - modules[i].mod_start);
+            reserve_c_string(modules[i].string);
+        }
+    }
+    if ((info->flags & MULTIBOOT_INFO_FLAG_FRAMEBUFFER) &&
+        info->framebuffer_addr < VMM_MAX_PHYS_BYTES &&
+        info->framebuffer_pitch && info->framebuffer_height)
+        reserve_range(info->framebuffer_addr,
+                      (uint64_t)info->framebuffer_pitch * info->framebuffer_height);
+}
+
+static int find_run(uint32_t start, uint32_t end, uint32_t count,
+                    uint32_t *result)
+{
+    uint32_t frame, run_start = 0, run = 0;
+    for (frame = start; frame < end; ++frame) {
+        if (frame_test(g_frame_usable, frame) && !frame_test(g_frame_bitmap, frame)) {
+            if (!run) run_start = frame;
+            if (++run == count) {
+                *result = run_start;
+                return 1;
+            }
+        } else {
+            run = 0;
+        }
+    }
+    return 0;
 }
 
 int vmm_init(void)
 {
-    memset(g_frame_bitmap, 0, sizeof(g_frame_bitmap));
-    /* reserve low frames used by kernel/boot */
-    for (uint32_t i = 0; i < (g_frame_base / PAGE_SIZE); ++i) frame_set(i);
+    const multiboot_info_t *info;
+    extern uint8_t _end;
+    int map_entries = 0;
+    if (g_vmm_initialized) return 0;
+    memset(g_frame_bitmap, 0xFF, sizeof(g_frame_bitmap));
+    memset(g_frame_usable, 0, sizeof(g_frame_usable));
+    g_max_frame = g_free_pages = g_allocated_pages = g_search_hint = 0;
+    info = multiboot_info();
+    if (info)
+        map_entries = import_multiboot_map(info);
+    if (!map_entries && info && (info->flags & MULTIBOOT_INFO_FLAG_MEM) &&
+        info->mem_upper)
+        mark_usable_range(0x100000u, (uint64_t)info->mem_upper * 1024u);
+    if (!g_free_pages) {
+        serial_write_line("[vmm] no usable memory map; allocator disabled");
+        return -1;
+    }
+
+    reserve_range(0, 0x100000u);
+    reserve_range(0x100000u, (uint64_t)(uintptr_t)&_end - 0x100000u);
+    reserve_boot_data(info);
+    g_search_hint = 0x100000u / PAGE_SIZE;
+    if (g_search_hint >= g_max_frame) g_search_hint = 0;
+    g_vmm_initialized = 1;
+    serial_write("[vmm] free physical pages: ");
+    serial_write_dec(g_free_pages);
+    serial_write_line("");
     return 0;
 }
 
 uint32_t vmm_alloc_pages(uint32_t num_pages)
 {
-    if (num_pages == 0) return 0;
-    int idx = find_free_frames(num_pages);
-    if (idx < 0) return 0;
-    for (uint32_t i = 0; i < num_pages; ++i) frame_set(idx + i);
-    return g_frame_base + (idx * PAGE_SIZE);
+    uint32_t first, i, hint;
+    if (!g_vmm_initialized || !num_pages || num_pages > g_free_pages)
+        return 0;
+    hint = g_search_hint < g_max_frame ? g_search_hint : 0;
+    if (!find_run(hint, g_max_frame, num_pages, &first) &&
+        !find_run(0, hint, num_pages, &first))
+        return 0;
+    for (i = 0; i < num_pages; ++i)
+        frame_set(first + i);
+    g_free_pages -= num_pages;
+    g_allocated_pages += num_pages;
+    g_search_hint = first + num_pages;
+    if (g_search_hint >= g_max_frame) g_search_hint = 0;
+    return first * PAGE_SIZE;
 }
 
 void vmm_free_pages(uint32_t addr, uint32_t num_pages)
 {
-    if (!addr) return;
-    uint32_t frame = (addr - g_frame_base) / PAGE_SIZE;
-    for (uint32_t i = 0; i < num_pages; ++i) frame_clear(frame + i);
+    uint32_t first, i;
+    if (!g_vmm_initialized || !addr || !num_pages ||
+        (addr & (PAGE_SIZE - 1u)))
+        return;
+    first = addr / PAGE_SIZE;
+    if (first >= g_max_frame || num_pages > g_max_frame - first)
+        return;
+    for (i = 0; i < num_pages; ++i) {
+        uint32_t frame = first + i;
+        if (frame_test(g_frame_usable, frame) && frame_test(g_frame_bitmap, frame)) {
+            frame_clear(frame);
+            ++g_free_pages;
+            if (g_allocated_pages) --g_allocated_pages;
+            if (frame < g_search_hint) g_search_hint = frame;
+        }
+    }
 }
 
 /* Helpers */
@@ -226,9 +400,16 @@ void vmm_print_page_directory(page_directory_t *dir)
     (void)dir;
 }
 
-void vmm_print_memory_map(void) { }
-uint32_t vmm_get_used_pages(void) { return 0; }
-uint32_t vmm_get_free_pages(void) { return 0; }
+void vmm_print_memory_map(void)
+{
+    serial_write("[vmm] allocated pages: ");
+    serial_write_dec(g_allocated_pages);
+    serial_write(" free pages: ");
+    serial_write_dec(g_free_pages);
+    serial_write_line("");
+}
+uint32_t vmm_get_used_pages(void) { return g_allocated_pages; }
+uint32_t vmm_get_free_pages(void) { return g_free_pages; }
 
 int vmm_create_process_address_space(int pid)
 {

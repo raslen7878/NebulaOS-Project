@@ -1,0 +1,383 @@
+--- a/terminal.c
++++ b/terminal.c
+@@ -7,11 +7,12 @@
+ #include "../../include/ui_font.h"
+ #include "../../include/vgacon.h"
+ #include "../../include/desktop.h"
++#include "../../include/fs.h"
+ 
+ #define TERM_INPUT_MAX  SHELL_MAX_CMD_LEN
+ #define TERM_OUTPUT_MAX 16384u
+ #define TERM_CAPTURE_MAX 8192
+-#define TERM_HISTORY_MAX 8u
++#define TERM_HISTORY_MAX 16u
+ 
+ #define TERM_BG       framebuffer_rgb(5u, 7u, 13u)
+ #define TERM_PANEL    framebuffer_rgb(10u, 13u, 22u)
+@@ -42,6 +43,10 @@
+ static char g_history[TERM_HISTORY_MAX][TERM_INPUT_MAX];
+ static uint32_t g_history_count;
+ static uint32_t g_history_position;
++static uint32_t g_cursor;       /* insert position inside g_input */
++static char g_cur_char[2];      /* letter under the cursor, "" at the end */
++static uint32_t g_rows_cache, g_rows_width;     /* wrapped rows of g_output */
++static int g_rows_valid;
+ 
+ static uint32_t term_glyph_index(char ch)
+ {
+@@ -61,6 +66,15 @@
+     return width;
+ }
+ 
++/* width of the first `count` characters of `text` */
++static uint32_t term_range_width(const char *text, uint32_t count)
++{
++    uint32_t width = 0u;
++    while (count-- && *text)
++        width += term_char_width(*text++);
++    return width;
++}
++
+ static void term_draw_pixel(uint32_t x, uint32_t y, uint32_t color, uint32_t alpha)
+ {
+     uint32_t under, result = 0u, shift;
+@@ -468,6 +482,14 @@
+     memcpy(g_output + g_output_length, text, length);
+     g_output_length += length;
+     g_output[g_output_length] = '\0';
++    g_rows_valid = 0;
++}
++
++static void term_clear_output(void)
++{
++    g_output[0] = '\0';
++    g_output_length = 0u;
++    g_rows_valid = 0;
+ }
+ 
+ static int term_input_is_sensitive(void)
+@@ -505,6 +527,11 @@
+ {
+     if (!g_input_length || term_input_is_sensitive())
+         return;
++    if (g_history_count &&
++        strcmp(g_history[g_history_count - 1u], g_input) == 0) {
++        g_history_position = g_history_count;       /* same as the last one */
++        return;
++    }
+     if (g_history_count == TERM_HISTORY_MAX) {
+         memmove(g_history, g_history + 1,
+                 (TERM_HISTORY_MAX - 1u) * sizeof(g_history[0]));
+@@ -526,8 +553,7 @@
+     if (shell_parse(g_input, &g_command) == 0) {
+         if (strcmp(g_command.cmd, "clear") == 0 ||
+             strcmp(g_command.cmd, "cls") == 0) {
+-            g_output[0] = '\0';
+-            g_output_length = 0u;
++            term_clear_output();
+         } else if (strcmp(g_command.cmd, "exit") == 0) {
+             g_input[0] = '\0';
+             g_input_length = 0u;
+@@ -590,6 +616,7 @@
+         g_has_origin = 0;
+         g_has_size = 0;
+         g_input_length = 0u;
++        g_cursor = 0u;
+         g_input[0] = '\0';
+         g_history_position = g_history_count;
+         if (!g_output_length) {
+@@ -617,15 +644,154 @@
+     return 1; /* لازم تعاود ترسم */
+ }
+ 
++/* insert one character at the cursor; 0 when the line is full */
++static int term_insert(char c)
++{
++    if (g_input_length >= TERM_INPUT_MAX - 1u)
++        return 0;
++    memmove(g_input + g_cursor + 1u, g_input + g_cursor,
++            g_input_length - g_cursor + 1u);
++    g_input[g_cursor++] = c;
++    ++g_input_length;
++    return 1;
++}
++
++/* ---- Tab completion: command names, then folder entries through fs_* ---- */
++static const char *const term_cmds[] = {
++    "cat", "cd", "clear", "cls", "cp", "diskinfo", "diskls", "echo", "exit",
++    "files", "groupadd", "groups", "help", "id", "login", "logout", "ls",
++    "mkdir", "mv", "ping", "pwd", "rm", "schedtest", "su", "touch", "uptime",
++    "usb", "useradd", "whoami", "write"
++};
++
++static struct {
++    char common[FS_NAME_MAX];   /* longest start shared by every match */
++    char list[384];             /* the matches, for display */
++    uint32_t clen, count, list_len;
++    int dir, cut;
++} g_comp;
++
++static char term_lower(char c)
++{
++    return (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c;
++}
++
++/* case-insensitive (FAT): does `name` begin with the n characters of `pre`? */
++static int term_starts_with(const char *name, const char *pre, uint32_t n)
++{
++    uint32_t i;
++    for (i = 0u; i < n; ++i)
++        if (!name[i] || term_lower(name[i]) != term_lower(pre[i]))
++            return 0;
++    return 1;
++}
++
++static void term_comp_add(const char *name, int is_dir)
++{
++    uint32_t i, n = (uint32_t)strlen(name);
++    if (n >= sizeof(g_comp.common))
++        return;
++    if (!g_comp.count) {
++        memcpy(g_comp.common, name, n + 1u);
++        g_comp.clen = n;
++        g_comp.dir = is_dir;
++    } else {
++        for (i = 0u; i < g_comp.clen && i < n &&
++                     term_lower(g_comp.common[i]) == term_lower(name[i]); ++i)
++            ;
++        g_comp.clen = i;
++    }
++    ++g_comp.count;
++    if (g_comp.list_len + n + 4u < sizeof(g_comp.list)) {
++        memcpy(g_comp.list + g_comp.list_len, name, n);
++        g_comp.list_len += n;
++        if (is_dir)
++            g_comp.list[g_comp.list_len++] = '/';
++        g_comp.list[g_comp.list_len++] = ' ';
++        g_comp.list[g_comp.list_len++] = ' ';
++        g_comp.list[g_comp.list_len] = '\0';
++    } else {
++        g_comp.cut = 1;
++    }
++}
++
++static void term_complete(void)
++{
++    char dir[256];
++    fs_dirent_t entries[16];
++    const char *tok, *base;
++    uint32_t start = g_cursor, plen, slash, blen, i, n;
++    int first_word = 1;
++
++    if (term_input_is_sensitive())
++        return;
++    while (start && g_input[start - 1u] != ' ' && g_input[start - 1u] != '\t')
++        --start;
++    for (i = 0u; i < start; ++i)
++        if (g_input[i] != ' ' && g_input[i] != '\t')
++            first_word = 0;
++    tok = g_input + start;
++    plen = g_cursor - start;
++    slash = plen;
++    while (slash && tok[slash - 1u] != '/')
++        --slash;
++    base = tok + slash;
++    blen = plen - slash;
++    memset(&g_comp, 0, sizeof(g_comp));
++    if (first_word && !slash) {
++        for (i = 0u; i < sizeof(term_cmds) / sizeof(term_cmds[0]); ++i)
++            if (term_starts_with(term_cmds[i], tok, plen))
++                term_comp_add(term_cmds[i], 0);
++    } else {
++        const char *cwd = shell_get_current_dir();
++        uint32_t skip = 0u;
++        int more = 1, count;
++        n = 0u;
++        if (!slash || tok[0] != '/') {          /* relative: from the current folder */
++            for (; cwd && cwd[n] && n + 1u < sizeof(dir); ++n)
++                dir[n] = cwd[n];
++            if (n > 1u && n + 1u < sizeof(dir))
++                dir[n++] = '/';
++        }
++        for (i = 0u; i < slash && n + 1u < sizeof(dir); ++i)
++            dir[n++] = tok[i];
++        dir[n] = '\0';
++        while (n > 1u && dir[n - 1u] == '/')
++            dir[--n] = '\0';
++        while (more) {
++            count = fs_readdir_from(dir, skip, entries, 16, &more);
++            if (count <= 0)
++                break;
++            for (i = 0u; i < (uint32_t)count; ++i)
++                if (term_starts_with(entries[i].name, base, blen))
++                    term_comp_add(entries[i].name,
++                                  entries[i].type == FS_TYPE_DIR);
++            skip += (uint32_t)count;
++        }
++    }
++    if (!g_comp.count)
++        return;
++    for (i = blen; i < g_comp.clen; ++i)        /* tok/base end here: insert only */
++        if (!term_insert(g_comp.common[i]))
++            return;
++    if (g_comp.count == 1) {
++        (void)term_insert(g_comp.dir ? '/' : ' ');
++    } else if (g_comp.clen == blen) {           /* nothing to add: show the choices */
++        term_append(g_comp.list);
++        term_append(g_comp.cut ? "...\n" : "\n");
++    }
++    g_history_position = g_history_count;
++}
++
+ void terminal_app_handle_key(char key)
+ {
+     if (!g_open)
+         return;
+-    if (key == 0x15) {            /* Ctrl+U: للفوق */
++    if (key == 0x15) {            /* Ctrl+U / PgUp: للفوق */
+         g_scroll += 8u;
+         return;
+     }
+-    if (key == 0x04) {            /* Ctrl+D: للوطا */
++    if (key == 0x04) {            /* Ctrl+D / PgDn: للوطا */
+         g_scroll = g_scroll > 8u ? g_scroll - 8u : 0u;
+         return;
+     }
+@@ -633,13 +799,13 @@
+     if (key == 0x1B) {
+         terminal_app_close();
+     } else if (key == 0x0C) {
+-        g_output[0] = '\0';
+-        g_output_length = 0u;
++        term_clear_output();
+     } else if (key == 0x10) {
+         if (g_history_position > 0u) {
+             --g_history_position;
+             strcpy(g_input, g_history[g_history_position]);
+             g_input_length = (uint32_t)strlen(g_input);
++            g_cursor = g_input_length;
+         }
+     } else if (key == 0x0E) {
+         if (g_history_position < g_history_count)
+@@ -651,15 +817,38 @@
+             strcpy(g_input, g_history[g_history_position]);
+             g_input_length = (uint32_t)strlen(g_input);
+         }
++        g_cursor = g_input_length;
+     } else if (key == '\n' || key == '\r') {
+         term_run_command();
+-    } else if ((key == '\b' || key == 0x7F) && g_input_length) {
+-        g_input[--g_input_length] = '\0';
+-    } else if (key >= 0x20 && key <= 0x7E &&
+-               g_input_length < TERM_INPUT_MAX - 1u) {
+-        g_input[g_input_length++] = key;
+-        g_input[g_input_length] = '\0';
+-        g_history_position = g_history_count;
++        g_cursor = g_input_length;
++    } else if (key == 0x02) {                   /* Left / Ctrl+B */
++        if (g_cursor)
++            --g_cursor;
++    } else if (key == 0x06) {                   /* Right / Ctrl+F */
++        if (g_cursor < g_input_length)
++            ++g_cursor;
++    } else if (key == 0x01) {                   /* Home / Ctrl+A */
++        g_cursor = 0u;
++    } else if (key == 0x05) {                   /* End / Ctrl+E */
++        g_cursor = g_input_length;
++    } else if (key == '\b') {                   /* Backspace */
++        if (g_cursor) {
++            memmove(g_input + g_cursor - 1u, g_input + g_cursor,
++                    g_input_length - g_cursor + 1u);
++            --g_cursor;
++            --g_input_length;
++        }
++    } else if (key == 0x7F) {                   /* Delete */
++        if (g_cursor < g_input_length) {
++            memmove(g_input + g_cursor, g_input + g_cursor + 1u,
++                    g_input_length - g_cursor);
++            --g_input_length;
++        }
++    } else if (key == '\t') {
++        term_complete();
++    } else if (key >= 0x20 && key <= 0x7E) {
++        if (term_insert(key))
++            g_history_position = g_history_count;
+     }
+ }
+ 
+@@ -696,7 +885,7 @@
+     }
+ }
+ 
+-static uint32_t term_total_output_rows(uint32_t max_width)
++static uint32_t term_count_rows(uint32_t max_width)
+ {
+     uint32_t i, rows = 0u, used = 0u;
+     for (i = 0u; i < g_output_length; ++i) {
+@@ -723,6 +912,17 @@
+     return rows;
+ }
+ 
++/* the row count only changes when the output or the width does */
++static uint32_t term_total_output_rows(uint32_t max_width)
++{
++    if (!g_rows_valid || g_rows_width != max_width) {
++        g_rows_cache = term_count_rows(max_width);
++        g_rows_width = max_width;
++        g_rows_valid = 1;
++    }
++    return g_rows_cache;
++}
++
+ static void term_draw_output(uint32_t x, uint32_t y, uint32_t max_width,
+                              uint32_t visible_rows)
+ {
+@@ -835,8 +1035,13 @@
+ /* الأنيميشن: cursor والخطوط المتدرجة برك (بلا إعادة رسم الكل) */
+ static void term_draw_cursor_blink(void)
+ {
+-    framebuffer_fill_rect(g_cur_x, g_cur_y, 8u, 15u,
+-                          g_frame % 10u < 6u ? TERM_GREEN : TERM_INPUT_BG);
++    int on = g_frame % 10u < 6u;
++    uint32_t cw = g_cur_char[0] ? term_char_width(g_cur_char[0]) : 8u;
++    framebuffer_fill_rect(g_cur_x, g_cur_y, cw, 15u,
++                          on ? TERM_GREEN : TERM_INPUT_BG);
++    if (g_cur_char[0])          /* the letter under the cursor stays readable */
++        term_draw_text(g_cur_x, g_cur_y, g_cur_char, cw + 1u,
++                       on ? TERM_INPUT_BG : TERM_TEXT);
+ }
+ 
+ void terminal_app_draw_anim(void)
+@@ -973,10 +1178,11 @@
+         masked_input[g_input_length] = '\0';
+         visible_input = masked_input;
+     }
+-    if (term_text_width(visible_input) > max_width) {
+-        while (visible_input[input_start] &&
+-               term_text_width(visible_input + input_start) > max_width - 14u)
+-            ++input_start;
++    if (term_range_width(visible_input, g_cursor) > max_width) {
++        while (input_start < g_cursor &&
++               term_range_width(visible_input + input_start,
++                                g_cursor - input_start) > max_width - 14u)
++            ++input_start;      /* keep the cursor inside the bar */
+     }
+     term_draw_text(x + 20u + prompt_width, y + h - 55u,
+                    visible_input + input_start, max_width, TERM_TEXT);
+@@ -984,11 +1190,14 @@
+         term_draw_text(x + 20u + prompt_width + 14u, y + h - 55u,
+                        "Type a command...", max_width, TERM_DIM);
+     g_win_x = x; g_win_y = y; g_win_w = w; g_win_h = h;
+-    g_cur_x = x + 20u + prompt_width + term_text_width(visible_input + input_start);
++    g_cur_x = x + 20u + prompt_width +
++              term_range_width(visible_input + input_start, g_cursor - input_start);
++    g_cur_char[0] = g_cursor < g_input_length ? visible_input[g_cursor] : '\0';
++    g_cur_char[1] = '\0';
+     g_cur_y = y + h - 55u;
+     term_draw_cursor_blink();
+     framebuffer_fill_rect(x + 1u, y + h - 28u, w - 2u, 27u, TERM_TITLE);
+     term_draw_text(x + 18u, y + h - 22u,
+-                   "Enter Run   Ctrl+P/N History   Ctrl+U/D Scroll   Ctrl+L Clear   Esc Close",
++                   "Enter Run   Tab Complete   Ctrl+P/N History   Ctrl+U/D Scroll   Ctrl+L Clear   Esc Close",
+                    w - 36u, TERM_MUTED);
+ }

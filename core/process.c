@@ -14,9 +14,7 @@
 
 static void process_idle_entry(void)
 {
-    while (1) {
-        process_schedule();
-    }
+    for (;;) __asm__ volatile("sti; hlt");
 }
 
 static process_t *process_find_by_pid(int pid)
@@ -104,36 +102,39 @@ static int process_allocate_pid(void)
 /* ============================================================
    process_setup_stack - إعداد stack للعملية الجديدة
    ============================================================ */
-static uint32_t process_setup_stack(uint32_t stack_base, uint32_t stack_size, void (*entry)(void))
+static void process_bootstrap(void)
+{
+    process_t *proc;
+    void (*entry)(void);
+    __asm__ volatile("sti" ::: "memory");
+    if (g_current_process < 0 || g_current_process >= MAX_PROCESSES)
+        for (;;) __asm__ volatile("cli; hlt");
+    proc = &g_processes[g_current_process];
+    entry = (void (*)(void))proc->eip;
+    if (entry)
+        entry();
+    process_exit(0);
+    for (;;) __asm__ volatile("cli; hlt");
+}
+
+static uint32_t process_setup_stack(uint32_t stack_base, uint32_t stack_size,
+                                   void (*entry)(void))
 {
     uint32_t *sp = (uint32_t *)(stack_base + stack_size);
-    uint32_t esp_value;
+    (void)entry;
 
-    if (!entry) {
-        entry = process_idle_entry;
-    }
-
-    /* CPU context عند interrupt */
-    *--sp = 0x202;              /* EFLAGS (interrupts enabled) */
-    *--sp = 0x08;               /* CS (kernel code segment) */
-    *--sp = (uint32_t)entry;    /* EIP (entry point) */
-
-    /* General purpose registers */
-    *--sp = 0;  /* eax */
-    *--sp = 0;  /* ecx */
-    *--sp = 0;  /* edx */
-    *--sp = 0;  /* ebx */
-    esp_value = (uint32_t)sp + sizeof(uint32_t);
-    *--sp = esp_value;  /* esp */
-    *--sp = 0;  /* ebp */
-    *--sp = 0;  /* esi */
-    *--sp = 0;  /* edi */
-
-    /* Segment registers */
-    *--sp = 0x10;  /* ds */
-    *--sp = 0x10;  /* es */
-    *--sp = 0x10;  /* fs */
-    *--sp = 0x10;  /* gs */
+    /* Layout expected by context_switch(): ebp, edi..eax, eflags,
+       caller ebp, return address. The first run returns into bootstrap. */
+    *--sp = (uint32_t)process_bootstrap;
+    *--sp = 0;       /* caller ebp */
+    *--sp = 0x2;     /* start with interrupts disabled; bootstrap enables them */
+    *--sp = 0;       /* eax */
+    *--sp = 0;       /* ebx */
+    *--sp = 0;       /* ecx */
+    *--sp = 0;       /* edx */
+    *--sp = 0;       /* esi */
+    *--sp = 0;       /* edi */
+    *--sp = 0;       /* saved ebp */
 
     return (uint32_t)sp;
 }
@@ -235,15 +236,8 @@ void process_exit(int exit_code)
         }
     }
 
-    /* تحرير الذاكرة */
-    if (proc->stack_base) {
-        kfree((void *)proc->stack_base);
-    }
-    if (proc->heap_start) {
-        /* تحرير heap (تبسيط) */
-        kfree((void *)proc->heap_start);
-    }
-
+    /* The current stack cannot be freed until another process is running;
+       process_wait reclaims zombie stacks after switching away. */
     /* إشعار العملية الأب */
     if (proc->parent && proc->parent->state == PROCESS_SLEEPING) {
         proc->parent->state = PROCESS_READY;
@@ -251,6 +245,7 @@ void process_exit(int exit_code)
 
     /* تبديل إلى عملية أخرى */
     process_schedule();
+    for (;;) __asm__ volatile("sti; hlt");
 }
 
 /* ============================================================
@@ -258,10 +253,11 @@ void process_exit(int exit_code)
    ============================================================ */
 int process_wait(int pid)
 {
-    if (g_current_process < 0)
+    int parent_index = g_current_process;
+    if (parent_index < 0)
         return -1;
 
-    process_t *parent = &g_processes[g_current_process];
+    process_t *parent = &g_processes[parent_index];
 
     while (1) {
         /* البحث عن عمليات ابن في حالة zombie */
@@ -274,6 +270,10 @@ int process_wait(int pid)
 
                 /* تنظيف العملية */
                 int exit_code = child->exit_code;
+                if (child->stack_base)
+                    kfree((void *)child->stack_base);
+                if (child->heap_start)
+                    kfree((void *)child->heap_start);
                 memset(child, 0, sizeof(process_t));
                 child->state = PROCESS_UNUSED;
                 g_process_count--;
@@ -285,6 +285,9 @@ int process_wait(int pid)
         /* لا توجد عمليات ابن منتهية، انتظار */
         parent->state = PROCESS_SLEEPING;
         process_schedule();
+        if (g_current_process == parent_index &&
+            parent->state == PROCESS_SLEEPING)
+            __asm__ volatile("sti; hlt" ::: "memory");
 
         /* إعادة التحقق بعد الاستيقاظ */
     }
@@ -319,32 +322,7 @@ void process_switch_context(process_t *old_proc, process_t *new_proc)
 {
     if (!old_proc || !new_proc)
         return;
-
-    /* حفظ السياق الحالي */
-    asm volatile (
-        "pusha\n"
-        "push %%ds\n"
-        "push %%es\n"
-        "push %%fs\n"
-        "push %%gs\n"
-        : : : "memory"
-    );
-
-    /* حفظ ESP */
-    asm volatile ("mov %%esp, %0" : "=r"(old_proc->esp));
-
-    /* استعادة ESP الجديد */
-    asm volatile ("mov %0, %%esp" : : "r"(new_proc->esp));
-
-    /* استعادة السياق */
-    asm volatile (
-        "pop %%gs\n"
-        "pop %%fs\n"
-        "pop %%es\n"
-        "pop %%ds\n"
-        "popa\n"
-        : : : "memory"
-    );
+    context_switch(&old_proc->esp, &new_proc->esp);
 }
 
 /* ============================================================
@@ -352,33 +330,49 @@ void process_switch_context(process_t *old_proc, process_t *new_proc)
    ============================================================ */
 void process_schedule(void)
 {
-    if (g_process_count <= 1)
+    uint32_t flags;
+    int current_idx, next_idx, offset;
+    process_t *current, *next;
+
+    if (g_process_count <= 0 || g_current_process < 0 ||
+        g_current_process >= MAX_PROCESSES)
         return;
 
-    process_t *current = (g_current_process >= 0) ? &g_processes[g_current_process] : NULL;
+    __asm__ volatile("pushfl; popl %0; cli" : "=r"(flags) :: "memory");
+    current_idx = g_current_process;
+    current = &g_processes[current_idx];
+    if (current->state == PROCESS_RUNNING)
+        current->state = PROCESS_READY;
 
-    /* إيجاد العملية التالية الجاهزة */
-    int next_idx = (g_current_process + 1) % MAX_PROCESSES;
-    int start_idx = next_idx;
-
-    do {
-        if (g_processes[next_idx].state == PROCESS_READY) {
-            /* تبديل السياق */
-            if (current) {
-                current->state = PROCESS_READY;
-            }
-            g_processes[next_idx].state = PROCESS_RUNNING;
-            g_current_process = next_idx;
-
-            if (current) {
-                process_switch_context(current, &g_processes[next_idx]);
-            }
-            return;
+    next_idx = -1;
+    for (offset = 1; offset <= MAX_PROCESSES; ++offset) {
+        int candidate = (current_idx + offset) % MAX_PROCESSES;
+        if (g_processes[candidate].state == PROCESS_READY) {
+            next_idx = candidate;
+            break;
         }
-        next_idx = (next_idx + 1) % MAX_PROCESSES;
-    } while (next_idx != start_idx);
+    }
 
-    /* لا توجد عمليات جاهزة، العودة للعملية الحالية */
+    if (next_idx < 0) {
+        if (current->state == PROCESS_READY)
+            current->state = PROCESS_RUNNING;
+        if (flags & 0x200u)
+            __asm__ volatile("sti" ::: "memory");
+        return;
+    }
+    if (next_idx == current_idx) {
+        current->state = PROCESS_RUNNING;
+        if (flags & 0x200u)
+            __asm__ volatile("sti" ::: "memory");
+        return;
+    }
+
+    next = &g_processes[next_idx];
+    next->state = PROCESS_RUNNING;
+    g_current_process = next_idx;
+    process_switch_context(current, next);
+    if (flags & 0x200u)
+        __asm__ volatile("sti" ::: "memory");
 }
 
 /* ============================================================
@@ -557,6 +551,16 @@ void process_terminate(int pid)
 
     proc->state = PROCESS_ZOMBIE;
     proc->exit_code = -1;
+    if (proc->stack_base) {
+        kfree((void *)proc->stack_base);
+        proc->stack_base = 0;
+    }
+    if (proc->heap_start) {
+        kfree((void *)proc->heap_start);
+        proc->heap_start = 0;
+    }
+    if (proc->parent && proc->parent->state == PROCESS_SLEEPING)
+        proc->parent->state = PROCESS_READY;
 }
 
 int process_waitpid(int pid, int *status, int options)

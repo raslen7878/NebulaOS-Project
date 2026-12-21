@@ -7,6 +7,16 @@
 
 #include "types.h"
 
+/* Codes the keyboard sends for window switching (not used by any other key:
+ * Ctrl+letters are 0x01..0x1A, Esc is 0x1B). */
+#define KBD_KEY_ALT_TAB        0x1C
+#define KBD_KEY_ALT_SHIFT_TAB  0x1D
+
+/* 1 while an Alt key is held (PS/2 here, USB through kbd_set_usb_alt) */
+int kbd_alt_down(void);
+/* the USB keyboard driver reports its Alt state with every report */
+void kbd_set_usb_alt(int down);
+
 /* تهيئة لوحة المفاتيح */
 int kbd_init(void);
 

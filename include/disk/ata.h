@@ -31,6 +31,10 @@ int ata_read_sector(uint8_t drive, uint32_t lba, uint8_t *buffer);
 /* كتابة قطاع واحد */
 int ata_write_sector(uint8_t drive, uint32_t lba, const uint8_t *buffer);
 
+/* many sectors, one command (count 1..128) */
+int ata_read_sectors(uint8_t drive, uint32_t lba, uint32_t count, uint8_t *buffer);
+int ata_write_sectors(uint8_t drive, uint32_t lba, uint32_t count, const uint8_t *buffer);
+
 /* تعريف القرص */
 int ata_identify(uint8_t drive, ata_drive_info_t *info);
 

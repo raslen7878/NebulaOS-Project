@@ -28,6 +28,8 @@ void mouse_poll(void);
 void mouse_set_position(int x, int y);
 void mouse_get_position(int *x, int *y);
 int mouse_take_left_click(int *x, int *y);
+/* 1 while the left button is held down (used for dragging windows) */
+int mouse_left_down(void);
 int mouse_take_right_click(int *x, int *y);
 void mouse_set_visible(bool visible);
 void mouse_draw_cursor(void);

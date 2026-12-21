@@ -1,20 +1,29 @@
+# Build outputs & binaries
 build/
 *.o
-*.iso
-*.log
-imgui/
-*.tar.gz
-disk.img
-projects.zip
-*.img
-*.zip
-disk.img
-*.img
-projects.zip
-disk.img
-*.img
-projects.zip
-*.bak
 *.ali
+# Disk images, backups & archives
+
+*.img.*
+disk.img
+*.vdi
+*.zip
+projects.zip
+*.tar.gz
+*.bak
+*.png
+*.bmp
+*.gif
+*.jpg
+Makefile.*
+*.py
+*.sh
+# Logs, pipes & runtime state
+*.log
 mouse.pipe
-iso/boot/nebula.elf
+imgui.ini
+orphans.txt
+tree.txt
+
+# Cache
+__pycache__/

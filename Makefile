@@ -11,6 +11,7 @@ OBJCOPY = $(CROSS_COMPILE)objcopy
 CFLAGS  = -Wall -Wextra -m32 -ffreestanding -fno-stack-protector
 CFLAGS += -fno-builtin -nostdlib -Os
 CFLAGS += -fno-pie -no-pie
+CFLAGS += -fno-omit-frame-pointer
 CFLAGS += -Iinclude
 
 ASFLAGS = --32
@@ -40,7 +41,7 @@ DRIVER_SRCS += drivers/usb_mouse.c
 LIB_SRCS = lib/fs.c lib/file_explorer.c fs/ext2.c lib/stdio.c lib/compiler_helpers.c
 CORE_SRCS = core/system_integration.c core/ai_core.c core/hw_detect.c
 CORE_SRCS += core/device_manager.c
-CORE_SRCS += core/logging.c core/timer.c core/shell.c core/user.c core/desktop.c core/disk_fs.c
+CORE_SRCS += core/logging.c core/timer.c core/shell.c core/user.c core/desktop.c core/disk_fs.c core/app_files.c
 CORE_SRCS += core/smart_power_manager.c core/power_monitor.c core/ai_math_coprocessor.c core/ultra_fast_data_bridge.c core/app_manager.c core/system_info.c
 CORE_SRCS += core/dynamic_memory_manager.c core/multicore_ai_scheduler.c
 CORE_SRCS += core/data_bridge.c core/cpu_ram_bridge.c
@@ -48,7 +49,7 @@ CORE_SRCS += core/ram_monitor.c core/access_predictor.c core/ai_model_bridge.c c
 CORE_SRCS += core/process_energy_tracker.c core/hibernation_manager.c core/acpi_driver.c
 CORE_SRCS += core/power_predictor_lstm.c core/thermal_monitor.c core/security_attestation.c
 CORE_SRCS += core/user_space.c core/memory_protection.c
-ARCH_SRCS = arch/gdt.c arch/idt.c arch/pic.c arch/irq.c
+ARCH_SRCS = arch/gdt.c arch/idt.c arch/pic.c arch/irq.c arch/panic.c
 ARCH_ASM = arch/gdt_idt.asm
 BOOT_ASM = boot/boot.S
 MM_SRCS = mm/memory.c
@@ -71,15 +72,21 @@ CORE_OBJS += $(BUILD_DIR)/device_manager.o
 CORE_OBJS += $(BUILD_DIR)/logging.o $(BUILD_DIR)/timer.o $(BUILD_DIR)/shell.o $(BUILD_DIR)/user.o $(BUILD_DIR)/desktop.o $(BUILD_DIR)/disk_fs.o
 CORE_OBJS += $(BUILD_DIR)/icon_loader.o
 CORE_OBJS += $(BUILD_DIR)/terminal_app.o
+CORE_OBJS += $(BUILD_DIR)/notes.o
+CORE_OBJS += $(BUILD_DIR)/thumbnail.o
+CORE_OBJS += $(BUILD_DIR)/image_viewer.o
+CORE_OBJS += $(BUILD_DIR)/window_manager.o
 ICON_OBJS = $(BUILD_DIR)/icon_assets.o
 CORE_OBJS += $(BUILD_DIR)/smart_power_manager.o $(BUILD_DIR)/power_monitor.o $(BUILD_DIR)/ai_math_coprocessor.o $(BUILD_DIR)/ultra_fast_data_bridge.o $(BUILD_DIR)/app_manager.o $(BUILD_DIR)/system_info.o
+CORE_OBJS += $(BUILD_DIR)/wallpaper.o
+CORE_OBJS += $(BUILD_DIR)/app_files.o
 CORE_OBJS += $(BUILD_DIR)/dynamic_memory_manager.o $(BUILD_DIR)/multicore_ai_scheduler.o
 CORE_OBJS += $(BUILD_DIR)/data_bridge.o $(BUILD_DIR)/cpu_ram_bridge.o
 CORE_OBJS += $(BUILD_DIR)/ram_monitor.o $(BUILD_DIR)/access_predictor.o $(BUILD_DIR)/ai_model_bridge.o $(BUILD_DIR)/smart_memory_system.o $(BUILD_DIR)/formal_verification.o $(BUILD_DIR)/smart_memory_optimizations.o $(BUILD_DIR)/storage.o $(BUILD_DIR)/spinlock.o $(BUILD_DIR)/ramdisk.o $(BUILD_DIR)/vmm.o
 CORE_OBJS += $(BUILD_DIR)/process_energy_tracker.o $(BUILD_DIR)/hibernation_manager.o $(BUILD_DIR)/acpi_driver.o
 CORE_OBJS += $(BUILD_DIR)/power_predictor_lstm.o $(BUILD_DIR)/thermal_monitor.o $(BUILD_DIR)/security_attestation.o
 CORE_OBJS += $(BUILD_DIR)/user_space.o $(BUILD_DIR)/memory_protection.o
-ARCH_OBJS = $(BUILD_DIR)/gdt.o $(BUILD_DIR)/idt.o $(BUILD_DIR)/pic.o $(BUILD_DIR)/irq.o $(BUILD_DIR)/timer.o
+ARCH_OBJS = $(BUILD_DIR)/gdt.o $(BUILD_DIR)/idt.o $(BUILD_DIR)/pic.o $(BUILD_DIR)/irq.o $(BUILD_DIR)/panic.o $(BUILD_DIR)/timer.o
 ARCH_ASM_OBJS = $(BUILD_DIR)/gdt_idt.o $(BUILD_DIR)/context_switch.o
 BOOT_ASM_OBJS = $(BUILD_DIR)/boot.o
 BOOT_C_OBJS = $(BUILD_DIR)/multiboot.o
@@ -89,6 +96,8 @@ SECURITY_OBJS = $(BUILD_DIR)/security_stubs.o
 TEST_OBJS = $(BUILD_DIR)/unit_tests.o
 LOADER_OBJS = $(BUILD_DIR)/elf.o
 DRIVER_OBJS += $(BUILD_DIR)/ata.o $(BUILD_DIR)/fat32.o $(BUILD_DIR)/fatfs.o
+CORE_OBJS += $(BUILD_DIR)/image.o
+CORE_OBJS += $(BUILD_DIR)/doc_viewer.o
 ALL_OBJS = $(BOOT_ASM_OBJS) $(BOOT_C_OBJS) $(KERNEL_OBJS) $(DRIVER_OBJS) $(LIB_OBJS) $(CORE_OBJS) $(ICON_OBJS) $(SECURITY_OBJS) $(TEST_OBJS) $(ARCH_OBJS) $(ARCH_ASM_OBJS) $(MM_OBJS) $(SYS_OBJS) $(LOADER_OBJS)
 
 # Targets
@@ -257,6 +266,14 @@ $(BUILD_DIR)/terminal_app.o: apps/terminal/terminal.c apps/terminal/terminal.h |
 	$(CC) $(CFLAGS) -c $< -o $@
 	@echo "  [CC]    $< -> $@"
 
+$(BUILD_DIR)/image_viewer.o: apps/image_viewer/image_viewer.c apps/image_viewer/image_viewer.h | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+	@echo "  [CC]    $< -> $@"
+
+$(BUILD_DIR)/notes.o: apps/notes/notes.c apps/notes/notes.h | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+	@echo "  [CC]    $< -> $@"
+
 $(BUILD_DIR)/icon_loader.o: core/icon_loader.c include/icon_loader.h include/framebuffer.h | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 	@echo "  [CC]    $< -> $@"
@@ -289,6 +306,10 @@ $(BUILD_DIR)/ultra_fast_data_bridge.o: core/ultra_fast_data_bridge.c | $(BUILD_D
 	@echo "  [CC]    $< -> $@"
 
 $(BUILD_DIR)/app_manager.o: core/app_manager.c | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+	@echo "  [CC]    $< -> $@"
+
+$(BUILD_DIR)/app_files.o: core/app_files.c include/app_files.h | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 	@echo "  [CC]    $< -> $@"
 
@@ -365,6 +386,9 @@ $(BUILD_DIR)/memory_protection.o: core/memory_protection.c | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 	@echo "  [CC]    $< -> $@"
 
+$(BUILD_DIR)/thumbnail.o: core/thumbnail.c include/thumbnail.h include/image.h | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
 $(BUILD_DIR)/spinlock.o: core/spinlock.c | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 	@echo "  [CC]    $< -> $@"
@@ -419,6 +443,10 @@ $(BUILD_DIR)/pic.o: arch/pic.c | $(BUILD_DIR)
 	@echo "  [CC]    $< -> $@"
 
 $(BUILD_DIR)/irq.o: arch/irq.c | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+	@echo "  [CC]    $< -> $@"
+
+$(BUILD_DIR)/panic.o: arch/panic.c include/panic.h include/trapframe.h include/gdt.h | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 	@echo "  [CC]    $< -> $@"
 
@@ -485,6 +513,18 @@ $(BUILD_DIR)/null_error.o: loader/null_error.c | $(BUILD_DIR)
 $(BUILD_DIR)/fatfs.o: drivers/disk/fatfs.c include/fatfs.h | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 	@echo "  [CC]    $< -> $@"
+
+$(BUILD_DIR)/image.o: core/image.c include/image.h include/third_party/stb_image.h | $(BUILD_DIR)
+	$(CC) -Iinclude/third_party/shim $(CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/wallpaper.o: core/wallpaper.c include/wallpaper.h | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/window_manager.o: core/window_manager.c include/window_manager.h | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/doc_viewer.o: apps/doc_viewer/doc_viewer.c apps/doc_viewer/doc_viewer.h | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
 
 # Link
 $(ELF_TARGET): $(ALL_OBJS)

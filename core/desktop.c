@@ -11,29 +11,125 @@
 #include "../include/string.h"
 #include "../include/framebuffer.h"
 #include "../include/fs.h"
+#include "../include/fatfs.h"
 #include "../include/disk_fs.h"
 #include "../include/ui_font.h"
 #include "../include/nebula_paths.h"
 #include "../include/shell.h"
 #include "../include/pit.h"
+#include "../include/wallpaper.h"
+#include "../include/image.h"
+#include "../include/thumbnail.h"
+#include "../include/serial.h"
+#include "../include/window_manager.h"
+#include "../include/keyboard.h"
+#include "../include/icon_loader.h"
+#include "../include/app_files.h"
 #include "../apps/terminal/terminal.h"
+#include "../apps/image_viewer/image_viewer.h"
+#include "../apps/notes/notes.h"
+
+/* the kernel's string.c has no strcat */
+static char *fm_strcat(char *dst, const char *src)
+{
+    char *d = dst;
+    while (*d)
+        ++d;
+    while ((*d++ = *src++) != '\0')
+        ;
+    return dst;
+}
+#define strcat fm_strcat
 
 #define FILE_MANAGER_INPUT_MAX 128
 #define FILE_MANAGER_HISTORY_MAX 16
 
 static int g_file_manager_open;
+static int g_file_picker_active;
+static desktop_file_picker_callback_t g_file_picker_callback;
+static void *g_file_picker_context;
+static int g_window_manager_initialized;
+static uint32_t g_file_manager_window_id;
+static uint32_t g_terminal_window_id;
 static int g_file_manager_search_active;
 static char g_file_manager_search[FS_NAME_MAX];
 static uint32_t g_file_manager_search_length;
 static int g_file_manager_selected = -1;
+
+/* multi-selection (by entry index), clipboard and the rubber band */
+#define FM_OPS_MAX 1024
+#define FM_TRASH "/home/.Trash"
+/* entries shown in one folder; copy/delete/stats page through folders and have no limit */
+#define FM_LIST_MAX 8192
+static uint8_t g_sel[FM_LIST_MAX];
+static int g_sel_count;
+static int g_drag_multi;
+static int g_band_x0, g_band_y0, g_band_x1, g_band_y1, g_band_lx, g_band_ly;
+static char g_clip[FM_OPS_MAX][256];
+static int g_clip_n;
+static int g_clip_cut;
+static char g_ops_name[FM_OPS_MAX][FS_NAME_MAX];
+static int g_ops_n;
+static char g_undo_a[FM_OPS_MAX][256], g_undo_b[FM_OPS_MAX][256];
+static int g_undo_n, g_undo_kind;   /* 1: renames (b back to a), 2: copies made (a removed) */
+static int g_fm_list;               /* 1 = list view */
+static int g_sort_mode, g_sort_desc;   /* 0 name, 1 size, 2 type */
+static const char *fm_sort_label(void);
+
+static void fm_undo_begin(int kind)
+{
+    g_undo_n = 0;
+    g_undo_kind = kind;
+}
+
+static void fm_undo_add(const char *a, const char *b)
+{
+    if (g_undo_n >= FM_OPS_MAX)
+        return;
+    strcpy(g_undo_a[g_undo_n], a);
+    strcpy(g_undo_b[g_undo_n], b ? b : "");
+    ++g_undo_n;
+}
+
+/* last path component (search results carry "folder/name") */
+static const char *fm_base(const char *name)
+{
+    const char *base = name;
+    for (; *name; ++name)
+        if (*name == '/')
+            base = name + 1;
+    return base;
+}
+
+static int fm_in_trash(void);
+
+static void fm_clear_marks(void)
+{
+    memset(g_sel, 0, sizeof(g_sel));
+    g_sel_count = 0;
+}
+
+/* drag and drop: 0 idle, 1 pressed on an item, 2 dragging, 3 pressed on empty
+ * space, 4 rubber band */
+static int g_drag_state;
+static uint32_t g_drag_visible;
+static int g_drag_x0, g_drag_y0;
+static int g_drag_hover_kind;           /* 0 none, 1 grid item, 2 sidebar place, 3 tab */
+static int g_drag_hover_id = -1;
+static int g_drag_is_dir;
+static char g_drag_name[FS_NAME_MAX];
+static char g_drag_src[256];
+static char g_drag_dest[256];
+static int g_drag_px, g_drag_py;        /* pointer at the last ghost redraw */
+static int g_drag_copy_now;             /* Alt held, or dragging out of a ZIP */
 static char g_file_manager_path[256] = "/";
 static char g_file_manager_history[FILE_MANAGER_HISTORY_MAX][256];
 static int g_file_manager_history_count;
 static int g_file_manager_history_index;
 static char g_file_manager_status[48] = "RAM file system";
-static fs_dirent_t g_file_manager_entries[FS_DIRENT_MAX];
+static fs_dirent_t g_file_manager_entries[FM_LIST_MAX];
 static int g_file_manager_entry_count;
-static int g_file_manager_visible[FS_DIRENT_MAX];
+static int g_file_manager_visible[FM_LIST_MAX];
 static int g_file_manager_visible_count;
 static uint32_t g_file_manager_scroll_offset;
 static int g_file_manager_context_open;
@@ -47,13 +143,15 @@ static char g_file_manager_create_name[FILE_MANAGER_INPUT_MAX];
 static uint32_t g_file_manager_create_length;
 static char g_file_manager_create_error[32];
 
-#define FILE_MANAGER_PLACE_COUNT 8u
+#define FILE_MANAGER_PLACE_COUNT 9u
 #define FILE_MANAGER_COPY_DEPTH 8
-#define FILE_MANAGER_CONTENT_MAX 16384 /* what the viewer/editor holds in RAM */
+#define FILE_MANAGER_CONTENT_MAX (2u * 1024u * 1024u) /* what the editor holds in RAM */
 
 static char g_file_manager_clipboard[256]; /* full path, empty = nothing */
 static int g_viewer_open;
 static int g_viewer_editing;
+static uint32_t g_fm_columns = 1u;   /* grid size from the last draw, for the wheel */
+static uint32_t g_fm_capacity = 1u;
 static int g_viewer_truncated; /* file is bigger than the buffer: view only */
 static int g_viewer_dirty;
 static uint32_t g_viewer_scroll;
@@ -63,20 +161,124 @@ static char g_viewer_name[FS_NAME_MAX];
 static char g_viewer_path[256];
 static char g_viewer_text[FILE_MANAGER_CONTENT_MAX];
 
+static void file_picker_finish(const char *path);
+static void file_picker_choose_selected(void);
+
 static const char *g_file_manager_place_names[FILE_MANAGER_PLACE_COUNT] = {
     "Home", "Desktop", "Documents", "Downloads", "Pictures", "Music",
-    "Videos", "Computer"
+    "Videos", "Computer", "Trash"
 };
 static const char *g_file_manager_place_paths[FILE_MANAGER_PLACE_COUNT] = {
     "/home", "/home/Desktop", "/home/Documents", "/home/Downloads",
-    "/home/Pictures", "/home/Music", "/home/Videos", "/"
+    "/home/Pictures", "/home/Music", "/home/Videos", "/", "/home/.Trash"
 };
 
 /* How many sidebar rows fit in a window of this height */
+#define FM_FAV_MAX 8
+#define FM_FAV_FILE "/etc/nebula/favorites.cfg"
+static char g_fav[FM_FAV_MAX][256];
+static int g_fav_n, g_fav_loaded;
+
+static void fm_fav_load(void)
+{
+    char buf[FM_FAV_MAX * 257];
+    int fd, n, i;
+    uint32_t len = 0;
+
+    g_fav_loaded = 1;
+    g_fav_n = 0;
+    fd = fs_open(FM_FAV_FILE);
+    if (fd < 1)
+        return;
+    n = fs_read(fd, buf, (int)sizeof(buf) - 1);
+    (void)fs_close(fd);
+    if (n <= 0)
+        return;
+    buf[n] = '\0';
+    for (i = 0; i <= n && g_fav_n < FM_FAV_MAX; ++i) {
+        if (buf[i] == '\n' || buf[i] == '\0') {
+            if (len > 1u && g_fav[g_fav_n][0] == '/') {
+                g_fav[g_fav_n][len] = '\0';
+                ++g_fav_n;
+            }
+            len = 0;
+        } else if (len < 255u && buf[i] != '\r') {
+            g_fav[g_fav_n][len++] = buf[i];
+        }
+    }
+}
+
+static void fm_fav_save(void)
+{
+    char buf[FM_FAV_MAX * 257];
+    uint32_t n = 0, l;
+    int i;
+
+    for (i = 0; i < g_fav_n; ++i) {
+        l = (uint32_t)strlen(g_fav[i]);
+        memcpy(buf + n, g_fav[i], l);
+        n += l;
+        buf[n++] = '\n';
+    }
+    (void)fs_mkdir("/etc");
+    (void)fs_mkdir("/etc/nebula");
+    (void)fs_write_data(FM_FAV_FILE, buf, (int)n);
+}
+
+static int fm_fav_index(const char *path)
+{
+    int i;
+    for (i = 0; i < g_fav_n; ++i)
+        if (strcmp(g_fav[i], path) == 0)
+            return i;
+    return -1;
+}
+
+/* 1 = added, 0 = removed, -1 = full */
+static int fm_fav_toggle(const char *path)
+{
+    int i = fm_fav_index(path);
+    if (i >= 0) {
+        for (; i + 1 < g_fav_n; ++i)
+            strcpy(g_fav[i], g_fav[i + 1]);
+        --g_fav_n;
+        fm_fav_save();
+        return 0;
+    }
+    if (g_fav_n >= FM_FAV_MAX)
+        return -1;
+    strcpy(g_fav[g_fav_n++], path);
+    fm_fav_save();
+    return 1;
+}
+
+static uint32_t fm_place_count(void)
+{
+    return FILE_MANAGER_PLACE_COUNT + (uint32_t)g_fav_n;
+}
+
+static const char *fm_place_path(uint32_t i)
+{
+    return i < FILE_MANAGER_PLACE_COUNT ? g_file_manager_place_paths[i]
+                                        : g_fav[i - FILE_MANAGER_PLACE_COUNT];
+}
+
+static const char *fm_place_name(uint32_t i)
+{
+    const char *p, *base;
+    if (i < FILE_MANAGER_PLACE_COUNT)
+        return g_file_manager_place_names[i];
+    base = p = g_fav[i - FILE_MANAGER_PLACE_COUNT];
+    for (; *p; ++p)
+        if (*p == '/' && p[1])
+            base = p + 1;
+    return base;
+}
+
 static uint32_t file_manager_place_fit(uint32_t window_h)
 {
     uint32_t fit = window_h > 188u ? (window_h - 188u) / 36u : 0u;
-    return fit < FILE_MANAGER_PLACE_COUNT ? fit : FILE_MANAGER_PLACE_COUNT;
+    return fit < fm_place_count() ? fit : fm_place_count();
 }
 
 /* First boot only: create the standard user folders. The marker file keeps
@@ -114,6 +316,8 @@ static void nebula_ensure_system_dirs(void)
         if (fs_stat(dirs[i], &stat) < 0)
             (void)fs_mkdir(dirs[i]);
     }
+    if (fs_stat(FM_TRASH, &stat) < 0)
+        (void)fs_mkdir(FM_TRASH);
 }
 
 static void file_manager_set_storage_status(void)
@@ -172,72 +376,33 @@ static uint32_t gui_color(uint8_t r, uint8_t g, uint8_t b)
 #define C_DANGER    gui_color(184u, 50u, 74u)
 #define C_SHADOW    gui_color(1u, 1u, 2u)
 
-/*
- * Flicker-free drawing: the window is composed in RAM one horizontal strip at
- * a time, and only the finished strip is copied to the screen.
- */
-#define GUI_BAND_W 1216u
-#define GUI_BAND_H 32u
-
-static uint32_t g_band[GUI_BAND_W * GUI_BAND_H];
-static int g_band_active;
-static uint32_t g_band_x, g_band_y, g_band_w, g_band_h;
-
-static volatile uint32_t *gui_screen_pixel(uint32_t x, uint32_t y)
-{
-    return (volatile uint32_t *)(uintptr_t)(framebuffer_get_address() +
-               y * framebuffer_get_pitch() + x * 4u);
-}
-
+/* Everything draws through the framebuffer, which may be redirected into a
+ * RAM strip by the compositor (see desktop_compose). */
 static void gui_fill(uint32_t x, uint32_t y, uint32_t w, uint32_t h,
                      uint32_t color)
 {
-    uint32_t left, top, right, bottom, px, py;
-    if (!g_band_active) {
-        framebuffer_fill_rect(x, y, w, h, color);
-        return;
-    }
-    left = x > g_band_x ? x : g_band_x;
-    top = y > g_band_y ? y : g_band_y;
-    right = x + w < g_band_x + g_band_w ? x + w : g_band_x + g_band_w;
-    bottom = y + h < g_band_y + g_band_h ? y + h : g_band_y + g_band_h;
-    for (py = top; py < bottom; ++py)
-        for (px = left; px < right; ++px)
-            g_band[(py - g_band_y) * g_band_w + (px - g_band_x)] = color;
+    framebuffer_fill_rect(x, y, w, h, color);
 }
 
 /* Alpha-blend one pixel. Works byte by byte, so any 8:8:8 channel order is fine. */
 static void gui_blend_pixel(uint32_t x, uint32_t y, uint32_t color, uint32_t alpha)
 {
     uint32_t under, result = 0u, shift;
-    uint32_t *band = NULL;
     if (alpha == 0u)
         return;
-    if (g_band_active) {
-        if (x < g_band_x || x >= g_band_x + g_band_w ||
-            y < g_band_y || y >= g_band_y + g_band_h)
-            return;
-        band = &g_band[(y - g_band_y) * g_band_w + (x - g_band_x)];
-    } else if (x >= framebuffer_get_width() || y >= framebuffer_get_height()) {
+    if (x >= framebuffer_get_width() || y >= framebuffer_get_height())
         return;
-    }
     if (alpha >= 255u) {
-        if (band)
-            *band = color;
-        else
-            framebuffer_put_pixel(x, y, color);
+        framebuffer_put_pixel(x, y, color);
         return;
     }
-    under = band ? *band : *gui_screen_pixel(x, y);
+    under = framebuffer_get_pixel(x, y);
     for (shift = 0u; shift < 24u; shift += 8u) {
         uint32_t a = (color >> shift) & 0xFFu;
         uint32_t b = (under >> shift) & 0xFFu;
         result |= ((a * alpha + b * (255u - alpha)) / 255u) << shift;
     }
-    if (band)
-        *band = result;
-    else
-        framebuffer_put_pixel(x, y, result);
+    framebuffer_put_pixel(x, y, result);
 }
 
 /* Filled rectangle with anti-aliased rounded corners. */
@@ -304,9 +469,15 @@ static void gui_text(uint32_t x, uint32_t y, const char *text, uint32_t max_w,
     uint32_t used = 0u, dots, limit;
     int cut, tail = 0;
 
-    if (!text || (g_band_active && (y >= g_band_y + g_band_h ||
-                                    y + UI_FONT_HEIGHT <= g_band_y)))
+    if (!text)
         return;
+    {
+        /* drawing into a strip: skip text that is wholly above or below it */
+        uint32_t tx, ty, tw, th;
+        if (framebuffer_target_rect(&tx, &ty, &tw, &th) &&
+            (y >= ty + th || y + UI_FONT_HEIGHT <= ty))
+            return;
+    }
     cut = gui_text_width(text, bold) > max_w;
     dots = 2u * widths['.' - 32];
     limit = cut ? (max_w > dots ? max_w - dots : 0u) : max_w;
@@ -406,13 +577,103 @@ static void gui_folder_icon(uint32_t x, uint32_t y, const char *name)
     gui_folder_emblem(x, y, name);
 }
 
-/* 36x46 document with a folded corner and its extension */
+/* file kinds that get a drawn emblem above the extension */
+enum { FK_NONE, FK_ARCHIVE, FK_CODE, FK_AUDIO, FK_VIDEO, FK_PDF, FK_EXEC };
+
+static int gui_ext_in(const char *ext, const char *list)
+{
+    /* list is "a,b,c,"; ext is lower case */
+    uint32_t n = (uint32_t)strlen(ext);
+    const char *p = list;
+    while (*p) {
+        const char *q = p;
+        while (*q && *q != ',')
+            ++q;
+        if ((uint32_t)(q - p) == n && strncmp(p, ext, n) == 0)
+            return 1;
+        p = *q ? q + 1 : q;
+    }
+    return 0;
+}
+
+static int gui_file_kind(const char *ext)
+{
+    if (gui_ext_in(ext, "zip,tar,gz,tgz,bz2,xz,7z,rar,iso,"))
+        return FK_ARCHIVE;
+    if (gui_ext_in(ext, "c,h,cpp,hpp,cc,py,js,ts,rs,go,java,asm,s,sh,html,css,json,xml,"))
+        return FK_CODE;
+    if (gui_ext_in(ext, "mp3,wav,ogg,flac,aac,m4a,mid,"))
+        return FK_AUDIO;
+    if (gui_ext_in(ext, "mp4,mkv,avi,mov,webm,mpg,mpeg,"))
+        return FK_VIDEO;
+    if (gui_ext_in(ext, "pdf,"))
+        return FK_PDF;
+    if (gui_ext_in(ext, "elf,exe,bin,app,out,"))
+        return FK_EXEC;
+    return FK_NONE;
+}
+
+/* 16x14 emblem, x/y is its top-left corner */
+static void gui_file_emblem(uint32_t x, uint32_t y, int kind, uint32_t c)
+{
+    uint32_t i;
+    switch (kind) {
+    case FK_ARCHIVE:
+        gui_fill(x + 7u, y, 2u, 14u, c);
+        for (i = 0u; i < 14u; i += 4u) {
+            gui_fill(x + 9u, y + i, 3u, 2u, c);
+            gui_fill(x + 4u, y + i + 2u, 3u, 2u, c);
+        }
+        break;
+    case FK_CODE:
+        for (i = 0u; i < 6u; ++i) {
+            gui_fill(x + 5u - i, y + 1u + i, 2u, 1u, c);
+            gui_fill(x + 5u - i, y + 12u - i, 2u, 1u, c);
+            gui_fill(x + 10u + i, y + 1u + i, 2u, 1u, c);
+            gui_fill(x + 10u + i, y + 12u - i, 2u, 1u, c);
+        }
+        gui_fill(x + 7u, y + 3u, 2u, 8u, c);
+        break;
+    case FK_AUDIO:
+        gui_fill(x + 9u, y, 2u, 11u, c);
+        gui_fill(x + 11u, y, 4u, 3u, c);
+        gui_round_rect(x + 3u, y + 8u, 8u, 6u, 3u, c);
+        break;
+    case FK_VIDEO:
+        for (i = 0u; i < 14u; ++i)
+            gui_fill(x + 3u, y + i,
+                     2u + (i < 7u ? i : 13u - i) * 3u / 2u + 1u, 1u, c);
+        break;
+    case FK_PDF:
+        gui_fill(x + 2u, y, 12u, 2u, c);
+        gui_fill(x + 2u, y, 2u, 14u, c);
+        gui_fill(x + 2u, y + 6u, 11u, 2u, c);
+        gui_fill(x + 12u, y + 2u, 2u, 5u, c);
+        break;
+    case FK_EXEC:
+        gui_fill(x + 1u, y, 14u, 1u, c);
+        gui_fill(x + 1u, y + 13u, 14u, 1u, c);
+        gui_fill(x + 1u, y, 1u, 14u, c);
+        gui_fill(x + 14u, y, 1u, 14u, c);
+        for (i = 0u; i < 3u; ++i) {
+            gui_fill(x + 4u + i, y + 3u + i, 2u, 1u, c);
+            gui_fill(x + 4u + i, y + 9u - i, 2u, 1u, c);
+        }
+        gui_fill(x + 9u, y + 9u, 4u, 2u, c);
+        break;
+    default:
+        break;
+    }
+}
+
+/* 36x46 document with a folded corner, an emblem and its extension */
 static void gui_file_icon(uint32_t x, uint32_t y, uint32_t behind,
                           const char *name)
 {
-    char extension[4];
+    char extension[4], lower[9];
     const char *dot = NULL;
-    uint32_t i, n = 0u;
+    uint32_t i, n = 0u, l = 0u;
+    int kind = FK_NONE;
 
     gui_box(x, y, 36u, 46u, 4u, gui_color(66u, 62u, 82u),
             gui_color(15u, 15u, 21u));
@@ -429,7 +690,17 @@ static void gui_file_icon(uint32_t x, uint32_t y, uint32_t behind,
         extension[n++] = ch >= 'a' && ch <= 'z' ? (char)(ch - 'a' + 'A') : ch;
     }
     extension[n] = '\0';
-    if (n) {
+    while (dot && dot[l] && l < 8u) {
+        char ch = dot[l];
+        lower[l++] = ch >= 'A' && ch <= 'Z' ? (char)(ch - 'A' + 'a') : ch;
+    }
+    lower[l] = '\0';
+    if (dot && l < 8u)
+        kind = gui_file_kind(lower);
+    if (kind != FK_NONE) {
+        gui_file_emblem(x + 10u, y + 11u, kind, C_ACCENT);
+        gui_text_centered(x + 1u, y + 27u, 34u, extension, 0, C_MUTED);
+    } else if (n) {
         gui_text_centered(x + 1u, y + 22u, 34u, extension, 0, C_ACCENT);
     } else {
         gui_fill(x + 8u, y + 24u, 20u, 1u, C_MUTED);
@@ -479,8 +750,8 @@ static void gui_format_uint(uint32_t value, const char *suffix, char *out)
     strcpy(out + p, suffix);
 }
 
-static void file_manager_layout(uint32_t *x, uint32_t *y,
-                                uint32_t *w, uint32_t *h)
+static void file_manager_default_layout(uint32_t *x, uint32_t *y,
+                                        uint32_t *w, uint32_t *h)
 {
     uint32_t screen_w = framebuffer_get_width();
     uint32_t screen_h = framebuffer_get_height();
@@ -496,51 +767,962 @@ static void file_manager_layout(uint32_t *x, uint32_t *y,
         *y -= 12u;
 }
 
-static int file_manager_entry_before(const fs_dirent_t *a, const fs_dirent_t *b)
+/* Where the window is now: the window manager moves it when it is dragged. */
+static void file_manager_layout(uint32_t *x, uint32_t *y,
+                                uint32_t *w, uint32_t *h)
 {
-    uint32_t i;
-    if ((a->type == FS_TYPE_DIR) != (b->type == FS_TYPE_DIR))
-        return a->type == FS_TYPE_DIR;
-    for (i = 0; a->name[i] && b->name[i]; ++i) {
-        char left = file_manager_lower_ascii(a->name[i]);
-        char right = file_manager_lower_ascii(b->name[i]);
-        if (left != right)
-            return left < right;
+    wm_rect_t rect;
+    if (g_file_manager_window_id &&
+        window_manager_get_rect(g_file_manager_window_id, &rect) == 0 &&
+        rect.w) {
+        *x = rect.x; *y = rect.y; *w = rect.w; *h = rect.h;
+        return;
     }
-    return !a->name[i] && b->name[i];
+    file_manager_default_layout(x, y, w, h);
 }
 
+static int fm_name_cmp(const char *a, const char *b)
+{
+    for (; *a && *b; ++a, ++b) {
+        char l = file_manager_lower_ascii(*a), r = file_manager_lower_ascii(*b);
+        if (l != r)
+            return l < r ? -1 : 1;
+    }
+    return *a ? 1 : (*b ? -1 : 0);
+}
+
+static const char *fm_ext_of(const char *name)
+{
+    const char *dot = NULL;
+    uint32_t i;
+    for (i = 1u; name[i]; ++i)
+        if (name[i] == '.')
+            dot = name + i + 1u;
+    return dot ? dot : "";
+}
+
+static int file_manager_entry_before(const fs_dirent_t *a, const fs_dirent_t *b)
+{
+    int primary;
+    if ((a->type == FS_TYPE_DIR) != (b->type == FS_TYPE_DIR))
+        return a->type == FS_TYPE_DIR;
+    if (g_sort_mode == 1 && a->type != FS_TYPE_DIR)
+        primary = a->size < b->size ? -1 : (a->size > b->size ? 1 : 0);
+    else if (g_sort_mode == 2 && a->type != FS_TYPE_DIR)
+        primary = fm_name_cmp(fm_ext_of(a->name), fm_ext_of(b->name));
+    else if (g_sort_mode == 0)
+        primary = fm_name_cmp(a->name, b->name);
+    else
+        primary = 0;
+    if (primary)
+        return g_sort_desc ? primary > 0 : primary < 0;
+    return fm_name_cmp(a->name, b->name) < 0;
+}
+
+static int g_sort_tmp[FM_LIST_MAX];
+
+/* bottom-up merge sort: stays fast with thousands of entries, keeps order stable */
 static void file_manager_sort_visible(void)
 {
-    int i, j;
-    for (i = 1; i < g_file_manager_visible_count; ++i) {
-        int current = g_file_manager_visible[i];
-        for (j = i; j > 0 && file_manager_entry_before(
-                 &g_file_manager_entries[current],
-                 &g_file_manager_entries[g_file_manager_visible[j - 1]]); --j)
-            g_file_manager_visible[j] = g_file_manager_visible[j - 1];
-        g_file_manager_visible[j] = current;
+    int n = g_file_manager_visible_count, w, i;
+    int *from = g_file_manager_visible, *to = g_sort_tmp;
+    for (w = 1; w < n; w *= 2) {
+        for (i = 0; i < n; i += 2 * w) {
+            int p = i, m = i + w < n ? i + w : n, q = m;
+            int r = i + 2 * w < n ? i + 2 * w : n, k = i;
+            while (p < m && q < r)
+                to[k++] = file_manager_entry_before(&g_file_manager_entries[from[q]],
+                                                    &g_file_manager_entries[from[p]])
+                              ? from[q++] : from[p++];
+            while (p < m)
+                to[k++] = from[p++];
+            while (q < r)
+                to[k++] = from[q++];
+        }
+        { int *t = from; from = to; to = t; }
     }
+    if (from != g_file_manager_visible)
+        memcpy(g_file_manager_visible, from, (size_t)n * sizeof(int));
+}
+
+/* search also looks into the sub-folders (3 levels, a few dozen folders):
+ * those results are named "folder/file" so every path join still works */
+static int file_manager_make_child_path(const char *parent, const char *name,
+                                        char *output, uint32_t output_size);
+static char g_deep_dir[40][256];
+static uint8_t g_deep_depth[40];
+static fs_dirent_t g_deep_ent[FS_DIRENT_MAX];
+
+static int fm_search_deep(void)
+{
+    uint32_t root_len = (uint32_t)strlen(g_file_manager_path);
+    uint32_t prefix = root_len > 1u ? root_len + 1u : 1u;
+    int head = 0, tail = 0, added = 0, i;
+
+    if (g_file_manager_search_length < 2u)
+        return 0;
+    for (i = 0; i < g_file_manager_entry_count && tail < 40; ++i)
+        if (g_file_manager_entries[i].type == FS_TYPE_DIR &&
+            g_file_manager_entries[i].name[0] != '.' &&
+            file_manager_make_child_path(g_file_manager_path, g_file_manager_entries[i].name,
+                          g_deep_dir[tail], sizeof(g_deep_dir[0])) == 0)
+            g_deep_depth[tail++] = 0;
+    while (head < tail) {
+        const char *dir = g_deep_dir[head];
+        uint32_t depth = g_deep_depth[head];
+        int count = fs_readdir(dir, g_deep_ent, FS_DIRENT_MAX), j;
+        ++head;
+        for (j = 0; j < count; ++j) {
+            fs_dirent_t *e = &g_deep_ent[j];
+            char rel[FS_NAME_MAX + 64];
+            uint32_t dl = (uint32_t)strlen(dir);
+            if (e->name[0] == '.')
+                continue;
+            if (dl < prefix || dl - prefix + 1u + strlen(e->name) >= FS_NAME_MAX)
+                continue;
+            memcpy(rel, dir + prefix, dl - prefix);
+            rel[dl - prefix] = '/';
+            strcpy(rel + dl - prefix + 1u, e->name);
+            if (added < 200 && g_file_manager_entry_count < FM_LIST_MAX &&
+                file_manager_name_matches_search(e->name)) {
+                g_file_manager_entries[g_file_manager_entry_count] = *e;
+                strcpy(g_file_manager_entries[g_file_manager_entry_count].name, rel);
+                g_file_manager_visible[g_file_manager_visible_count++] =
+                    g_file_manager_entry_count++;
+                ++added;
+            }
+            if (e->type == FS_TYPE_DIR && depth < 2u && tail < 40 &&
+                file_manager_make_child_path(dir, e->name, g_deep_dir[tail],
+                              sizeof(g_deep_dir[0])) == 0)
+                g_deep_depth[tail++] = (uint8_t)(depth + 1u);
+        }
+    }
+    return added;
+}
+
+#define FM_TABS_MAX 6
+static char g_tab_path[FM_TABS_MAX][256];
+static int g_tab_n, g_tab_cur;
+
+static void fm_tab_init(void)
+{
+    if (!g_tab_n) {
+        g_tab_n = 1;
+        g_tab_cur = 0;
+        strcpy(g_tab_path[0], g_file_manager_path);
+    }
+}
+
+/* ================= ZIP archives (read only, virtual path) =================
+ * A path like /home/a.zip/dir/sub is "inside" the archive: the file manager
+ * lists it from the central directory and extracts files on demand. */
+static int g_zip_mode;
+static char g_zip_file[256];
+static char g_zip_inner[256];
+static char g_zip_err[40];
+static uint32_t g_zip_cd_off, g_zip_total, g_zip_size;
+static char g_zip_open_name[256];
+static fatfs_file_t g_zf;
+static uint8_t g_zip_tail[65557];
+static uint8_t g_zb[4096];
+static uint32_t g_zb_off, g_zb_len;
+
+typedef struct {
+    uint32_t crc, csize, usize, lho;
+    uint16_t flags, method, nlen;
+    char name[256];
+} fm_zent_t;
+static fm_zent_t g_ze;
+
+static uint32_t fm_le16(const uint8_t *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8);
+}
+
+static uint32_t fm_le32(const uint8_t *p)
+{
+    return fm_le16(p) | (fm_le16(p + 2) << 16);
+}
+
+static uint32_t fm_zip_strip_h(void)
+{
+    return g_zip_mode ? 28u : 0u;
+}
+
+static void fm_zip_fail(const char *m)
+{
+    strncpy(g_zip_err, m, sizeof(g_zip_err) - 1u);
+    g_zip_err[sizeof(g_zip_err) - 1u] = '\0';
+}
+
+static int fm_is_zip_name(const char *s)
+{
+    uint32_t n = (uint32_t)strlen(s);
+    if (n < 5u || s[n - 4u] != '.')
+        return 0;
+    return (s[n - 3u] | 32) == 'z' && (s[n - 2u] | 32) == 'i' &&
+           (s[n - 1u] | 32) == 'p';
+}
+
+/* 1 when `path` goes into a zip file: fills the file and the inner path */
+static int fm_zip_resolve(const char *path, char *zf, char *inner)
+{
+    uint32_t i, n = (uint32_t)strlen(path);
+    char pre[256];
+    fs_stat_t st;
+
+    for (i = 5u; i <= n && i < sizeof(pre); ++i) {
+        const char *r;
+        uint32_t len;
+        if (i < n && path[i] != '/')
+            continue;
+        if (path[i - 4u] != '.')
+            continue;
+        memcpy(pre, path, i);
+        pre[i] = '\0';
+        if (!fm_is_zip_name(pre))
+            continue;
+        if (fs_stat(pre, &st) < 0 || (st.st_mode & S_IFMT) == S_IFDIR)
+            continue;
+        strcpy(zf, pre);
+        r = path + i;
+        while (*r == '/')
+            ++r;
+        strcpy(inner, r);
+        len = (uint32_t)strlen(inner);
+        while (len && inner[len - 1u] == '/')
+            inner[--len] = '\0';
+        return 1;
+    }
+    return 0;
+}
+
+static int fm_zip_rd(uint32_t off, void *dst, uint32_t n)
+{
+    if (n > sizeof(g_zb))
+        return fatfs_read(&g_zf, off, dst, (int)n) == (int)n ? 0 : -1;
+    if (!(off >= g_zb_off && g_zb_len && off + n <= g_zb_off + g_zb_len)) {
+        uint32_t want = sizeof(g_zb);
+        if (off >= g_zip_size || n > g_zip_size - off)
+            return -1;
+        if (want > g_zip_size - off)
+            want = g_zip_size - off;
+        if (fatfs_read(&g_zf, off, g_zb, (int)want) != (int)want) {
+            g_zb_len = 0;
+            return -1;
+        }
+        g_zb_off = off;
+        g_zb_len = want;
+    }
+    memcpy(dst, g_zb + (off - g_zb_off), n);
+    return 0;
+}
+
+static int fm_zip_open(const char *zf, int force)
+{
+    uint8_t t[22];
+    const uint8_t *e = NULL;
+    uint32_t total, cdoff, tl, i;
+
+    g_zip_err[0] = '\0';
+    if (!force && g_zip_open_name[0] && strcmp(g_zip_open_name, zf) == 0)
+        return 0;
+    g_zip_open_name[0] = '\0';
+    g_zb_len = 0;
+    if (fatfs_open(zf, &g_zf) < 0) {
+        fm_zip_fail("Cannot open archive");
+        return -1;
+    }
+    g_zip_size = g_zf.size;
+    if (g_zip_size < 22u) {
+        fm_zip_fail("Not a ZIP file");
+        return -1;
+    }
+    if (fatfs_read(&g_zf, g_zip_size - 22u, t, 22) == 22 &&
+        fm_le32(t) == 0x06054b50u) {
+        e = t;
+    } else {
+        tl = g_zip_size < sizeof(g_zip_tail) ? g_zip_size
+                                             : (uint32_t)sizeof(g_zip_tail);
+        if (fatfs_read(&g_zf, g_zip_size - tl, g_zip_tail, (int)tl) != (int)tl) {
+            fm_zip_fail("Cannot read archive");
+            return -1;
+        }
+        for (i = tl - 22u + 1u; i-- > 0u;)
+            if (fm_le32(g_zip_tail + i) == 0x06054b50u) {
+                e = g_zip_tail + i;
+                break;
+            }
+    }
+    if (!e) {
+        fm_zip_fail("Not a ZIP file");
+        return -1;
+    }
+    total = fm_le16(e + 10);
+    cdoff = fm_le32(e + 16);
+    if (total == 0xFFFFu || cdoff == 0xFFFFFFFFu) {
+        fm_zip_fail("ZIP64 is not supported");
+        return -1;
+    }
+    if (cdoff > g_zip_size || (total && cdoff >= g_zip_size)) {
+        fm_zip_fail("Broken ZIP");
+        return -1;
+    }
+    g_zip_total = total;
+    g_zip_cd_off = cdoff;
+    strcpy(g_zip_open_name, zf);
+    return 0;
+}
+
+/* next central directory record; names longer than 255 come back empty */
+static int fm_zip_ent(uint32_t *pos, fm_zent_t *e)
+{
+    uint8_t h[46];
+    uint32_t nl, el, cl, rd, i;
+
+    if (fm_zip_rd(*pos, h, 46) < 0 || fm_le32(h) != 0x02014b50u)
+        return -1;
+    e->flags = (uint16_t)fm_le16(h + 8);
+    e->method = (uint16_t)fm_le16(h + 10);
+    e->crc = fm_le32(h + 16);
+    e->csize = fm_le32(h + 20);
+    e->usize = fm_le32(h + 24);
+    nl = fm_le16(h + 28);
+    el = fm_le16(h + 30);
+    cl = fm_le16(h + 32);
+    e->lho = fm_le32(h + 42);
+    e->nlen = (uint16_t)nl;
+    rd = nl < 255u ? nl : 255u;
+    if (rd && fm_zip_rd(*pos + 46u, e->name, rd) < 0)
+        return -1;
+    e->name[rd] = '\0';
+    if (nl > 255u)
+        e->name[0] = '\0';
+    for (i = 0; e->name[i]; ++i)
+        if (e->name[i] == '\\')
+            e->name[i] = '/';
+    *pos += 46u + nl + el + cl;
+    return 0;
+}
+
+/* entries directly inside `inner`; -1 when that folder is not in the zip */
+static int fm_zip_list(const char *inner, fs_dirent_t *out, int max)
+{
+    uint32_t pos = g_zip_cd_off, idx, plen = (uint32_t)strlen(inner);
+    int n = 0, seen = plen == 0u, k;
+
+    for (idx = 0; idx < g_zip_total && n < max; ++idx) {
+        const char *name, *rest;
+        uint32_t c;
+        int isdir;
+        if (fm_zip_ent(&pos, &g_ze) < 0)
+            break;
+        name = g_ze.name;
+        if (!name[0])
+            continue;
+        if (plen) {
+            if (strncmp(name, inner, plen) != 0 || name[plen] != '/')
+                continue;
+            rest = name + plen + 1u;
+        } else {
+            rest = name;
+        }
+        seen = 1;
+        if (!*rest)
+            continue;
+        for (c = 0; rest[c] && rest[c] != '/'; ++c)
+            ;
+        if (c == 0u || c >= FS_NAME_MAX)
+            continue;
+        if ((c == 1u && rest[0] == '.') ||
+            (c == 2u && rest[0] == '.' && rest[1] == '.'))
+            continue;
+        isdir = rest[c] == '/';
+        if (isdir) {
+            int dup = 0;
+            if (n && out[n - 1].type == FS_TYPE_DIR &&
+                strlen(out[n - 1].name) == c &&
+                memcmp(out[n - 1].name, rest, c) == 0)
+                continue;
+            for (k = 0; k < n && !dup; ++k)
+                if (out[k].type == FS_TYPE_DIR && out[k].name[c] == '\0' &&
+                    memcmp(out[k].name, rest, c) == 0)
+                    dup = 1;
+            if (dup)
+                continue;
+        }
+        memcpy(out[n].name, rest, c);
+        out[n].name[c] = '\0';
+        out[n].type = isdir ? FS_TYPE_DIR : FS_TYPE_FILE;
+        out[n].size = isdir ? 0u : g_ze.usize;
+        out[n].inode = 0x80000000u + idx;
+        ++n;
+    }
+    return seen ? n : -1;
+}
+
+/* 0 = not there, 1 = file, 2 = folder (archive must be open) */
+static int fm_zip_kind(const char *inner)
+{
+    uint32_t pos = g_zip_cd_off, idx, plen = (uint32_t)strlen(inner);
+
+    if (!plen)
+        return 2;
+    for (idx = 0; idx < g_zip_total; ++idx) {
+        if (fm_zip_ent(&pos, &g_ze) < 0)
+            break;
+        if (strncmp(g_ze.name, inner, plen) != 0)
+            continue;
+        if (g_ze.name[plen] == '/')
+            return 2;
+        if (g_ze.name[plen] == '\0')
+            return 1;
+    }
+    return 0;
+}
+
+/* a real folder, or a folder inside a zip */
+static int fm_dir_ok(const char *path)
+{
+    char zf[256], zi[256];
+    fs_stat_t st;
+
+    g_zip_err[0] = '\0';
+    if (fm_zip_resolve(path, zf, zi)) {
+        if (fm_zip_open(zf, 1) < 0)
+            return 0;
+        if (fm_zip_kind(zi) != 2) {
+            fm_zip_fail("Folder not found in archive");
+            return 0;
+        }
+        return 1;
+    }
+    return fs_stat(path, &st) == 0 && (st.st_mode & S_IFMT) == S_IFDIR;
+}
+
+/* ---- inflate (RFC 1951), streaming: 32 KB window, 4 KB output chunks ---- */
+typedef struct {
+    uint16_t cnt[16];
+    uint16_t sym[288];
+} fm_huff_t;
+
+static struct {
+    uint32_t src, src_end;
+    uint8_t ib[2048];
+    uint32_t ip, il;
+    uint32_t bb;
+    int bc;
+    int err;
+    uint8_t win[32768];
+    uint32_t wp;
+    uint8_t ob[4096];
+    uint32_t ol;
+    uint32_t crc, total, woff;
+    fatfs_file_t *of;
+} g_inf;
+static fm_huff_t g_hl, g_hd;
+static uint32_t g_crc_t[256];
+static int g_crc_ready;
+
+static void fm_crc_upd(const uint8_t *p, uint32_t n)
+{
+    uint32_t c, i, k;
+    if (!g_crc_ready) {
+        for (i = 0; i < 256u; ++i) {
+            c = i;
+            for (k = 0; k < 8u; ++k)
+                c = (c & 1u) ? 0xEDB88320u ^ (c >> 1) : c >> 1;
+            g_crc_t[i] = c;
+        }
+        g_crc_ready = 1;
+    }
+    c = ~g_inf.crc;
+    while (n--)
+        c = g_crc_t[(c ^ *p++) & 0xFFu] ^ (c >> 8);
+    g_inf.crc = ~c;
+}
+
+static int fm_inf_byte(void)
+{
+    if (g_inf.ip >= g_inf.il) {
+        uint32_t want = g_inf.src_end - g_inf.src;
+        if (!want) {
+            g_inf.err = 1;
+            return 0;
+        }
+        if (want > sizeof(g_inf.ib))
+            want = sizeof(g_inf.ib);
+        if (fm_zip_rd(g_inf.src, g_inf.ib, want) < 0) {
+            g_inf.err = 1;
+            return 0;
+        }
+        g_inf.src += want;
+        g_inf.ip = 0;
+        g_inf.il = want;
+    }
+    return g_inf.ib[g_inf.ip++];
+}
+
+static uint32_t fm_inf_bits(int need)
+{
+    uint32_t v = g_inf.bb;
+    while (g_inf.bc < need) {
+        v |= (uint32_t)fm_inf_byte() << g_inf.bc;
+        g_inf.bc += 8;
+    }
+    g_inf.bb = v >> need;
+    g_inf.bc -= need;
+    return v & ((1u << need) - 1u);
+}
+
+static void fm_inf_flush(void)
+{
+    if (!g_inf.ol)
+        return;
+    fm_crc_upd(g_inf.ob, g_inf.ol);
+    if (fatfs_write(g_inf.of, g_inf.woff, g_inf.ob, (int)g_inf.ol) !=
+        (int)g_inf.ol)
+        g_inf.err = 2;
+    g_inf.woff += g_inf.ol;
+    g_inf.ol = 0;
+}
+
+static void fm_inf_put(uint8_t b)
+{
+    g_inf.win[g_inf.wp++ & 32767u] = b;
+    g_inf.ob[g_inf.ol++] = b;
+    ++g_inf.total;
+    if (g_inf.ol == sizeof(g_inf.ob))
+        fm_inf_flush();
+}
+
+static int fm_huff_build(fm_huff_t *h, const uint16_t *len, int n)
+{
+    int sym, l, left;
+    uint16_t offs[16];
+
+    for (l = 0; l < 16; ++l)
+        h->cnt[l] = 0;
+    for (sym = 0; sym < n; ++sym)
+        h->cnt[len[sym]]++;
+    if (h->cnt[0] == n)
+        return 0;
+    left = 1;
+    for (l = 1; l < 16; ++l) {
+        left <<= 1;
+        left -= h->cnt[l];
+        if (left < 0)
+            return left;
+    }
+    offs[1] = 0;
+    for (l = 1; l < 15; ++l)
+        offs[l + 1] = (uint16_t)(offs[l] + h->cnt[l]);
+    for (sym = 0; sym < n; ++sym)
+        if (len[sym])
+            h->sym[offs[len[sym]]++] = (uint16_t)sym;
+    return left;
+}
+
+static int fm_huff_dec(const fm_huff_t *h)
+{
+    int len, code = 0, first = 0, index = 0, count;
+    for (len = 1; len < 16; ++len) {
+        code |= (int)fm_inf_bits(1);
+        count = h->cnt[len];
+        if (code - count < first)
+            return h->sym[index + (code - first)];
+        index += count;
+        first += count;
+        first <<= 1;
+        code <<= 1;
+    }
+    return -1;
+}
+
+static int fm_inf_codes(const fm_huff_t *lc, const fm_huff_t *dc)
+{
+    static const uint16_t lb[29] = {3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,
+        35,43,51,59,67,83,99,115,131,163,195,227,258};
+    static const uint16_t le[29] = {0,0,0,0,0,0,0,0,1,1,1,1,2,2,2,2,
+        3,3,3,3,4,4,4,4,5,5,5,5,0};
+    static const uint16_t db[30] = {1,2,3,4,5,7,9,13,17,25,33,49,65,97,129,
+        193,257,385,513,769,1025,1537,2049,3073,4097,6145,8193,12289,16385,
+        24577};
+    static const uint16_t de[30] = {0,0,0,0,1,1,2,2,3,3,4,4,5,5,6,6,7,7,8,8,
+        9,9,10,10,11,11,12,12,13,13};
+    int sym;
+
+    while (!g_inf.err) {
+        sym = fm_huff_dec(lc);
+        if (sym < 0)
+            return -1;
+        if (sym < 256) {
+            fm_inf_put((uint8_t)sym);
+        } else if (sym == 256) {
+            return 0;
+        } else {
+            uint32_t len, dist;
+            sym -= 257;
+            if (sym >= 29)
+                return -1;
+            len = lb[sym] + fm_inf_bits(le[sym]);
+            sym = fm_huff_dec(dc);
+            if (sym < 0 || sym >= 30)
+                return -1;
+            dist = db[sym] + fm_inf_bits(de[sym]);
+            if (dist > g_inf.total || dist > 32768u)
+                return -1;
+            while (len--)
+                fm_inf_put(g_inf.win[(g_inf.wp - dist) & 32767u]);
+        }
+    }
+    return -1;
+}
+
+static int fm_inf_fixed(void)
+{
+    uint16_t lens[288];
+    int i;
+    for (i = 0; i < 144; ++i) lens[i] = 8;
+    for (; i < 256; ++i) lens[i] = 9;
+    for (; i < 280; ++i) lens[i] = 7;
+    for (; i < 288; ++i) lens[i] = 8;
+    (void)fm_huff_build(&g_hl, lens, 288);
+    for (i = 0; i < 30; ++i) lens[i] = 5;
+    (void)fm_huff_build(&g_hd, lens, 30);
+    return fm_inf_codes(&g_hl, &g_hd);
+}
+
+static int fm_inf_dynamic(void)
+{
+    static const uint8_t order[19] = {16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,
+        14,1,15};
+    uint16_t lens[320];
+    int nlen, ndist, ncode, i, err;
+
+    nlen = (int)fm_inf_bits(5) + 257;
+    ndist = (int)fm_inf_bits(5) + 1;
+    ncode = (int)fm_inf_bits(4) + 4;
+    if (nlen > 286 || ndist > 30)
+        return -1;
+    for (i = 0; i < 19; ++i)
+        lens[i] = 0;
+    for (i = 0; i < ncode; ++i)
+        lens[order[i]] = (uint16_t)fm_inf_bits(3);
+    if (fm_huff_build(&g_hl, lens, 19) != 0)
+        return -1;
+    i = 0;
+    while (i < nlen + ndist && !g_inf.err) {
+        int sym = fm_huff_dec(&g_hl);
+        if (sym < 0)
+            return -1;
+        if (sym < 16) {
+            lens[i++] = (uint16_t)sym;
+        } else {
+            int len = 0, rep;
+            if (sym == 16) {
+                if (i == 0)
+                    return -1;
+                len = lens[i - 1];
+                rep = 3 + (int)fm_inf_bits(2);
+            } else if (sym == 17) {
+                rep = 3 + (int)fm_inf_bits(3);
+            } else {
+                rep = 11 + (int)fm_inf_bits(7);
+            }
+            if (i + rep > nlen + ndist)
+                return -1;
+            while (rep--)
+                lens[i++] = (uint16_t)len;
+        }
+    }
+    if (g_inf.err || lens[256] == 0)
+        return -1;
+    err = fm_huff_build(&g_hl, lens, nlen);
+    if (err < 0 || (err > 0 && nlen != g_hl.cnt[0] + g_hl.cnt[1]))
+        return -1;
+    err = fm_huff_build(&g_hd, lens + nlen, ndist);
+    if (err < 0 || (err > 0 && ndist != g_hd.cnt[0] + g_hd.cnt[1]))
+        return -1;
+    return fm_inf_codes(&g_hl, &g_hd);
+}
+
+static int fm_inflate(void)
+{
+    int last, type;
+    do {
+        last = (int)fm_inf_bits(1);
+        type = (int)fm_inf_bits(2);
+        if (type == 0) {
+            uint32_t len, nlen;
+            g_inf.bb = 0;
+            g_inf.bc = 0;
+            len = (uint32_t)fm_inf_byte();
+            len |= (uint32_t)fm_inf_byte() << 8;
+            nlen = (uint32_t)fm_inf_byte();
+            nlen |= (uint32_t)fm_inf_byte() << 8;
+            if (len != (~nlen & 0xFFFFu))
+                return -1;
+            while (len-- && !g_inf.err)
+                fm_inf_put((uint8_t)fm_inf_byte());
+        } else if (type == 1) {
+            if (fm_inf_fixed() < 0)
+                return -1;
+        } else if (type == 2) {
+            if (fm_inf_dynamic() < 0)
+                return -1;
+        } else {
+            return -1;
+        }
+        if (g_inf.err)
+            return -1;
+    } while (!last);
+    fm_inf_flush();
+    return g_inf.err ? -1 : 0;
+}
+
+/* write one archive entry to `dest` (must not exist) */
+static int fm_zip_extract_ent(const fm_zent_t *e, const char *dest)
+{
+    uint8_t h[30];
+    fatfs_file_t of;
+    uint32_t dstart, i;
+    int rc = 0;
+
+    if (e->flags & 1u) {
+        fm_zip_fail("Encrypted files are not supported");
+        return -1;
+    }
+    if (e->method != 0 && e->method != 8) {
+        fm_zip_fail("Unsupported compression");
+        return -1;
+    }
+    if (fm_zip_rd(e->lho, h, 30) < 0 || fm_le32(h) != 0x04034b50u) {
+        fm_zip_fail("Broken ZIP");
+        return -1;
+    }
+    dstart = e->lho + 30u + fm_le16(h + 26) + fm_le16(h + 28);
+    if (dstart > g_zip_size || e->csize > g_zip_size - dstart) {
+        fm_zip_fail("Broken ZIP");
+        return -1;
+    }
+    if (fatfs_create(dest, &of) < 0) {
+        fm_zip_fail("Cannot create file");
+        return -1;
+    }
+    g_inf.src = dstart;
+    g_inf.src_end = dstart + e->csize;
+    g_inf.ip = g_inf.il = 0;
+    g_inf.bb = 0;
+    g_inf.bc = 0;
+    g_inf.err = 0;
+    g_inf.wp = 0;
+    g_inf.ol = 0;
+    g_inf.crc = 0;
+    g_inf.total = 0;
+    g_inf.woff = 0;
+    g_inf.of = &of;
+    if (e->method == 0) {
+        for (i = 0; i < e->csize && !g_inf.err; ++i)
+            fm_inf_put((uint8_t)fm_inf_byte());
+        fm_inf_flush();
+    } else {
+        rc = fm_inflate();
+    }
+    if (rc == 0 && g_inf.err == 0 && g_inf.total == e->usize &&
+        g_inf.crc == e->crc)
+        return 0;
+    fm_zip_fail(g_inf.err == 2 ? "No space left" : "Corrupt data in archive");
+    (void)fs_delete(dest);
+    return -1;
+}
+
+static int fm_zip_unsafe(const char *n)
+{
+    const char *p = n;
+    if (n[0] == '/')
+        return 1;
+    while (*p) {
+        const char *q = p;
+        while (*q && *q != '/')
+            ++q;
+        if (q - p == 2 && p[0] == '.' && p[1] == '.')
+            return 1;
+        if (q - p >= FS_NAME_MAX)
+            return 1;
+        p = *q ? q + 1 : q;
+    }
+    return 0;
+}
+
+/* create every folder of dest after index `from` (the last part is the file) */
+static void fm_zip_mkparents(char *dest, uint32_t from)
+{
+    uint32_t i;
+    fs_stat_t st;
+    for (i = from; dest[i]; ++i)
+        if (dest[i] == '/' && i > from) {
+            dest[i] = '\0';
+            if (fs_stat(dest, &st) < 0)
+                (void)fs_mkdir(dest);
+            dest[i] = '/';
+        }
+}
+
+static int g_zip_ok, g_zip_skip, g_zip_bad;
+
+/* extract `prefix` (a file or folder of the zip, "" = everything) under
+ * `root`; `newleaf` renames the top item; merge skips existing files */
+static int fm_zip_extract_to(const char *prefix, const char *root,
+                             const char *newleaf, int merge)
+{
+    uint32_t pos = g_zip_cd_off, idx, plen = (uint32_t)strlen(prefix);
+    uint32_t strip = 0, rl = (uint32_t)strlen(root), bl;
+    char dest[256];
+    fs_stat_t st;
+
+    g_zip_ok = g_zip_skip = g_zip_bad = 0;
+    g_zip_err[0] = '\0';
+    if (plen) {
+        strip = plen;
+        while (strip && prefix[strip - 1u] != '/')
+            --strip;
+    }
+    bl = rl > 1u ? rl + 1u : 1u;
+    for (idx = 0; idx < g_zip_total; ++idx) {
+        const char *name, *tail;
+        uint32_t nl, tl;
+        int isdir;
+        if (fm_zip_ent(&pos, &g_ze) < 0)
+            break;
+        name = g_ze.name;
+        if (!name[0])
+            continue;
+        if (plen && (strncmp(name, prefix, plen) != 0 ||
+                     (name[plen] != '\0' && name[plen] != '/')))
+            continue;
+        if (fm_zip_unsafe(name)) {
+            ++g_zip_bad;
+            continue;
+        }
+        if (newleaf && plen)
+            tail = name + plen;
+        else
+            tail = name + strip;
+        nl = newleaf && plen ? (uint32_t)strlen(newleaf) : 0u;
+        tl = (uint32_t)strlen(tail);
+        if (bl + nl + tl + (nl && tl && tail[0] != '/' ? 1u : 0u) >= sizeof(dest)) {
+            ++g_zip_bad;
+            continue;
+        }
+        strcpy(dest, root);
+        if (rl > 1u)
+            strcat(dest, "/");
+        if (nl) {
+            strcat(dest, newleaf);
+            strcat(dest, tail);
+        } else {
+            strcat(dest, tail);
+        }
+        isdir = dest[strlen(dest) - 1u] == '/';
+        fm_zip_mkparents(dest, bl);
+        if (isdir) {
+            dest[strlen(dest) - 1u] = '\0';
+            if (fs_stat(dest, &st) < 0)
+                (void)fs_mkdir(dest);
+            continue;
+        }
+        if (merge && fs_stat(dest, &st) == 0) {
+            ++g_zip_skip;
+            continue;
+        }
+        if (fm_zip_extract_ent(&g_ze, dest) == 0)
+            ++g_zip_ok;
+        else
+            ++g_zip_bad;
+    }
+    return g_zip_ok;
+}
+
+static char g_zip_tmp[96];
+
+/* extract one file of the open archive to /system/tmp for viewing */
+static int fm_zip_to_temp(const char *inner_full, const char *leaf, char *out,
+                          uint32_t outsz)
+{
+    uint32_t pos = g_zip_cd_off, idx, plen = (uint32_t)strlen(inner_full);
+    fs_stat_t st;
+
+    if (strlen(leaf) + 13u >= outsz || strlen(leaf) + 13u >= sizeof(g_zip_tmp)) {
+        fm_zip_fail("Name too long");
+        return -1;
+    }
+    for (idx = 0; idx < g_zip_total; ++idx) {
+        if (fm_zip_ent(&pos, &g_ze) < 0)
+            break;
+        if (strncmp(g_ze.name, inner_full, plen) == 0 && g_ze.name[plen] == '\0')
+            break;
+    }
+    if (idx >= g_zip_total) {
+        fm_zip_fail("File not found in archive");
+        return -1;
+    }
+    if (fs_stat("/system", &st) < 0)
+        (void)fs_mkdir("/system");
+    if (fs_stat("/system/tmp", &st) < 0)
+        (void)fs_mkdir("/system/tmp");
+    if (g_zip_tmp[0])
+        (void)fs_delete(g_zip_tmp);
+    strcpy(out, "/system/tmp/");
+    strcat(out, leaf);
+    (void)fs_delete(out);
+    if (fm_zip_extract_ent(&g_ze, out) < 0)
+        return -1;
+    strcpy(g_zip_tmp, out);
+    return 0;
 }
 
 static void file_manager_refresh(void)
 {
-    g_file_manager_entry_count = fs_readdir(g_file_manager_path,
-                                             g_file_manager_entries,
-                                             FS_DIRENT_MAX);
+    if (!g_fav_loaded)
+        fm_fav_load();
+    fm_tab_init();
+    strcpy(g_tab_path[g_tab_cur], g_file_manager_path);
+    g_zip_mode = fm_zip_resolve(g_file_manager_path, g_zip_file, g_zip_inner);
+    if (g_zip_mode)
+        g_file_manager_entry_count = fm_zip_open(g_zip_file, 1) < 0 ? -1 :
+            fm_zip_list(g_zip_inner, g_file_manager_entries, FM_LIST_MAX);
+    else
+        g_file_manager_entry_count = fs_readdir(g_file_manager_path,
+                                                 g_file_manager_entries,
+                                                 FM_LIST_MAX);
     g_file_manager_visible_count = 0;
     g_file_manager_selected = -1;
+    fm_clear_marks();
+    thumbnail_retry_icons();
     g_file_manager_scroll_offset = 0;
     if (g_file_manager_entry_count < 0) {
         g_file_manager_entry_count = 0;
-        strcpy(g_file_manager_status, "Cannot read folder");
+        strcpy(g_file_manager_status, g_zip_mode ? (g_zip_err[0] ? g_zip_err : "Cannot read archive") : "Cannot read folder");
         return;
     }
     file_manager_set_storage_status();
+    if (g_zip_mode)
+        strcpy(g_file_manager_status, "ZIP archive - read only");
+    if (g_file_manager_entry_count >= FM_LIST_MAX)
+        strcpy(g_file_manager_status, "Showing the first 8192 items");
     for (int i = 0; i < g_file_manager_entry_count; ++i) {
         if (g_file_manager_entries[i].name[0] != '.' &&
             file_manager_name_matches_search(g_file_manager_entries[i].name))
             g_file_manager_visible[g_file_manager_visible_count++] = i;
+    }
+    {
+        int deep = g_zip_mode ? 0 : fm_search_deep();
+        if (deep > 0) {
+            char info[48];
+            gui_format_uint((uint32_t)deep, " more in subfolders", info);
+            strcpy(g_file_manager_status, info);
+        }
     }
     file_manager_sort_visible();
 }
@@ -549,9 +1731,13 @@ static int file_manager_navigate(const char *path, int record_history)
 {
     fs_stat_t stat;
     int i;
+    (void)stat;
     if (!path || path[0] != '/' || strlen(path) >= sizeof(g_file_manager_path) ||
-        fs_stat(path, &stat) < 0 || (stat.st_mode & S_IFMT) != S_IFDIR)
+        !fm_dir_ok(path)) {
+        if (path && g_zip_err[0])
+            strcpy(g_file_manager_status, g_zip_err);
         return -1;
+    }
     if (strcmp(path, g_file_manager_path) == 0)
         return 0;
 
@@ -595,10 +1781,10 @@ static int file_manager_history_move(int direction)
 {
     int target = g_file_manager_history_index + direction;
     fs_stat_t stat;
+    (void)stat;
     if (target < 0 || target >= g_file_manager_history_count)
         return -1;
-    if (fs_stat(g_file_manager_history[target], &stat) < 0 ||
-        (stat.st_mode & S_IFMT) != S_IFDIR) {
+    if (!fm_dir_ok(g_file_manager_history[target])) {
         strcpy(g_file_manager_status, "Path no longer exists");
         return -1;
     }
@@ -641,6 +1827,15 @@ static void file_manager_grid_metrics(uint32_t content_w,
                                       uint32_t *capacity)
 {
     uint32_t usable_w = content_w > 18u ? content_w - 18u : content_w;
+    if (g_fm_list) {
+        *columns = 1u;
+        *rows = content_h > 36u ? (content_h - 36u) / 30u : 1u;
+        if (*rows == 0u) *rows = 1u;
+        *cell_w = usable_w;
+        *cell_h = 30u;
+        *capacity = *rows;
+        return;
+    }
     *columns = usable_w / 112u;
     if (*columns == 0u) *columns = 1u;
     if (*columns > 6u) *columns = 6u;
@@ -753,8 +1948,6 @@ static void file_manager_go_up(void)
 static void file_manager_enter(const fs_dirent_t *entry)
 {
     char next_path[256];
-    uint32_t length;
-
     if (!entry || entry->type != FS_TYPE_DIR)
         return;
     if (strcmp(entry->name, ".") == 0)
@@ -764,16 +1957,69 @@ static void file_manager_enter(const fs_dirent_t *entry)
         return;
     }
 
-    length = (uint32_t)strlen(g_file_manager_path);
-    if (length + (length > 1u ? 1u : 0u) + strlen(entry->name) >= sizeof(next_path))
+    if (app_file_join(g_file_manager_path, entry->name, next_path,
+                      sizeof(next_path)) < 0)
         return;
-    strcpy(next_path, g_file_manager_path);
-    if (length > 1u) {
-        next_path[length++] = '/';
-        next_path[length] = '\0';
+    if (fm_base(entry->name) != entry->name) {
+        g_file_manager_search_length = 0;
+        g_file_manager_search[0] = '\0';
     }
-    strcpy(next_path + length, entry->name);
     (void)file_manager_navigate(next_path, 1);
+}
+
+enum {
+    ACT_OPEN = 1, ACT_RENAME, ACT_COPY, ACT_MOVE, ACT_WALLPAPER, ACT_DELETE,
+    ACT_TERMINAL, ACT_NEW_FOLDER, ACT_NEW_FILE, ACT_PASTE, ACT_DEFAULT_WALL,
+    ACT_RESTORE, ACT_SELECT_ALL, ACT_EMPTY_TRASH, ACT_VIEW,
+    ACT_SORT, ACT_PROPS, ACT_FAV
+};
+
+/* what the context menu holds right now; returns the number of rows */
+static int file_manager_menu_actions(int *acts)
+{
+    int n = 0;
+    if (g_zip_mode) {
+        if (g_file_manager_context_has_target) {
+            acts[n++] = ACT_OPEN;
+            acts[n++] = ACT_COPY;
+        } else {
+            acts[n++] = ACT_SELECT_ALL;
+            acts[n++] = ACT_VIEW;
+            acts[n++] = ACT_SORT;
+        }
+        return n;
+    }
+    if (g_file_manager_context_has_target) {
+        acts[n++] = ACT_OPEN;
+        acts[n++] = ACT_RENAME;
+        acts[n++] = ACT_COPY;
+        acts[n++] = ACT_MOVE;
+        if (g_file_manager_context_target.type != FS_TYPE_DIR &&
+            wallpaper_is_image_name(g_file_manager_context_target.name))
+            acts[n++] = ACT_WALLPAPER;
+        if (fm_in_trash())
+            acts[n++] = ACT_RESTORE;
+        acts[n++] = ACT_DELETE;
+        acts[n++] = ACT_TERMINAL;
+        if (g_file_manager_context_target.type == FS_TYPE_DIR)
+            acts[n++] = ACT_FAV;
+        acts[n++] = ACT_PROPS;
+    } else {
+        if (!fm_in_trash()) {
+            acts[n++] = ACT_NEW_FOLDER;
+            acts[n++] = ACT_NEW_FILE;
+        }
+        acts[n++] = ACT_PASTE;
+        acts[n++] = ACT_SELECT_ALL;
+        acts[n++] = ACT_VIEW;
+        acts[n++] = ACT_SORT;
+        acts[n++] = ACT_PROPS;
+        if (fm_in_trash())
+            acts[n++] = ACT_EMPTY_TRASH;
+        if (wallpaper_active())
+            acts[n++] = ACT_DEFAULT_WALL;
+    }
+    return n;
 }
 
 static void file_manager_draw_context_menu(void)
@@ -782,36 +2028,180 @@ static void file_manager_draw_context_menu(void)
     uint32_t y = g_file_manager_context_y;
     uint32_t w = 180u;
     uint32_t row_h = 36u;
-    uint32_t h = (g_file_manager_context_has_target ? 5u : 3u) * row_h;
+    int acts[12], rows, i;
 
-    gui_round_rect(x + 3u, y + 5u, w, h, 8u, C_SHADOW);
-    gui_box(x, y, w, h, 8u, C_LINE, C_TITLE);
-    if (g_file_manager_context_has_target) {
-        gui_text(x + 14u, y + 10u, "Rename", 150u, 0, C_TEXT);
-        gui_text(x + 14u, y + row_h + 10u, "Copy", 150u, 0, C_TEXT);
-        gui_text(x + 14u, y + row_h * 2u + 10u, "Move to...", 150u, 0, C_TEXT);
-        gui_fill(x + 8u, y + row_h * 3u, w - 16u, 1u, C_LINE);
-        gui_text(x + 14u, y + row_h * 3u + 10u, "Delete", 150u, 0, C_DANGER);
-        gui_text(x + 14u, y + row_h * 4u + 10u,
-                 "Open Terminal Here", 158u, 0, C_ACCENT);
-    } else {
-        gui_text(x + 14u, y + 10u, "New folder", 150u, 0, C_TEXT);
-        gui_text(x + 14u, y + row_h + 10u, "New file", 150u, 0, C_TEXT);
-        gui_fill(x + 8u, y + row_h * 2u, w - 16u, 1u, C_LINE);
-        gui_text(x + 14u, y + row_h * 2u + 10u, "Paste", 150u, 0,
-                 g_file_manager_clipboard[0] ? C_TEXT : C_MUTED);
+    rows = file_manager_menu_actions(acts);
+    gui_round_rect(x + 3u, y + 5u, w, (uint32_t)rows * row_h, 8u, C_SHADOW);
+    gui_box(x, y, w, (uint32_t)rows * row_h, 8u, C_LINE, C_TITLE);
+    for (i = 0; i < rows; ++i) {
+        uint32_t ry = y + (uint32_t)i * row_h;
+        const char *label = "";
+        uint32_t color = C_TEXT;
+        int bold = 0;
+        switch (acts[i]) {
+        case ACT_OPEN: label = "Open"; bold = 1; break;
+        case ACT_RENAME: label = "Rename"; break;
+        case ACT_COPY: label = "Copy"; break;
+        case ACT_MOVE: label = "Move to..."; break;
+        case ACT_WALLPAPER: label = "Set as wallpaper"; color = C_ACCENT; break;
+        case ACT_DELETE:
+            label = fm_in_trash() ? "Delete forever" : "Move to Trash";
+            color = C_DANGER; break;
+        case ACT_RESTORE: label = "Restore"; color = C_ACCENT; break;
+        case ACT_SELECT_ALL: label = "Select all"; break;
+        case ACT_VIEW: label = g_fm_list ? "Grid view" : "List view"; break;
+        case ACT_SORT: label = fm_sort_label(); break;
+        case ACT_PROPS: label = "Properties"; break;
+        case ACT_FAV:
+            label = fm_fav_index(g_file_manager_action_source) >= 0
+                        ? "Remove from Favorites" : "Add to Favorites";
+            break;
+        case ACT_EMPTY_TRASH: label = "Empty Trash"; color = C_DANGER; break;
+        case ACT_TERMINAL: label = "Open Terminal Here"; color = C_ACCENT; break;
+        case ACT_NEW_FOLDER: label = "New folder"; break;
+        case ACT_NEW_FILE: label = "New file"; break;
+        case ACT_PASTE: label = "Paste";
+            color = g_clip_n ? C_TEXT : C_MUTED; break;
+        case ACT_DEFAULT_WALL: label = "Default wallpaper"; color = C_ACCENT; break;
+        }
+        if (acts[i] == ACT_DELETE || acts[i] == ACT_PASTE || acts[i] == ACT_EMPTY_TRASH)
+            gui_fill(x + 8u, ry, w - 16u, 1u, C_LINE);
+        gui_text(x + 14u, ry + 10u, label, 158u, bold, color);
     }
+}
+
+static char g_prop[4][112];
+
+static uint32_t fm_tab_width(uint32_t content_w)
+{
+    uint32_t avail = content_w > 90u ? content_w - 58u : 40u;
+    uint32_t n = g_tab_n ? (uint32_t)g_tab_n : 1u, w = avail / n;
+    return w > 150u ? 150u : (w < 54u ? 54u : w);
+}
+
+/* tab index, -2 for the "+" button, -1 for nothing; *close is set when the
+ * little x of a tab was hit */
+static int fm_tab_at(uint32_t ux, uint32_t uy, uint32_t content_x,
+                     uint32_t content_y, uint32_t content_w, int *close)
+{
+    uint32_t tw = fm_tab_width(content_w), sx = content_x + 14u;
+    uint32_t n = g_tab_n ? (uint32_t)g_tab_n : 1u, i;
+
+    *close = 0;
+    if (uy < content_y + 4u || uy >= content_y + 30u || ux < sx)
+        return -1;
+    for (i = 0u; i < n; ++i) {
+        uint32_t tx = sx + i * tw;
+        if (ux >= tx && ux < tx + tw - 4u) {
+            *close = n > 1u && ux >= tx + tw - 26u;
+            return (int)i;
+        }
+    }
+    if (n < FM_TABS_MAX && ux >= sx + n * tw && ux < sx + n * tw + 24u)
+        return -2;
+    return -1;
+}
+
+static void fm_draw_tabs(uint32_t content_x, uint32_t content_y,
+                         uint32_t content_w)
+{
+    uint32_t tw = fm_tab_width(content_w), sx = content_x + 14u, i;
+    uint32_t n = g_tab_n ? (uint32_t)g_tab_n : 1u, ty = content_y + 5u;
+
+    for (i = 0u; i < n; ++i) {
+        uint32_t tx = sx + i * tw;
+        int active = (int)i == g_tab_cur;
+        int drop = g_drag_state == 2 && g_drag_hover_kind == 3 &&
+                   g_drag_hover_id == (int)i;
+        const char *path = g_tab_n ? g_tab_path[i] : g_file_manager_path;
+        const char *p, *label = path;
+        for (p = path; *p; ++p)
+            if (*p == '/' && p[1])
+                label = p + 1;
+        gui_round_rect(tx, ty, tw - 4u, 24u, 5u,
+                       active || drop ? C_SELECT : C_FIELD);
+        if (active)
+            gui_fill(tx + 6u, ty + 22u, tw - 16u, 2u, C_ACCENT);
+        if (drop)
+            gui_brackets(tx, ty, tw - 4u, 24u, C_ACCENT);
+        gui_text(tx + 10u, ty + 4u, label, tw - (n > 1u ? 40u : 22u), 0,
+                 active ? C_TEXT : C_MUTED);
+        if (n > 1u)
+            gui_cross(tx + tw - 20u, ty + 9u, C_MUTED);
+    }
+    if (n < FM_TABS_MAX) {
+        uint32_t px = sx + n * tw;
+        gui_round_rect(px, ty, 24u, 24u, 5u, C_FIELD);
+        gui_fill(px + 7u, ty + 11u, 10u, 2u, C_MUTED);
+        gui_fill(px + 11u, ty + 7u, 2u, 10u, C_MUTED);
+    }
+}
+
+static void fm_tab_switch(int i)
+{
+    char path[256];
+    if (i < 0 || i >= g_tab_n)
+        return;
+    g_tab_cur = i;
+    strcpy(path, g_tab_path[i]);
+    (void)file_manager_navigate(path, 1);
+}
+
+static void fm_tab_new(void)
+{
+    fm_tab_init();
+    if (g_tab_n >= FM_TABS_MAX) {
+        strcpy(g_file_manager_status, "Too many tabs");
+        return;
+    }
+    strcpy(g_tab_path[g_tab_n], g_file_manager_path);
+    g_tab_cur = g_tab_n++;
+    strcpy(g_file_manager_status, "New tab");
+}
+
+static void fm_tab_close(int i)
+{
+    int k;
+    fm_tab_init();
+    if (g_tab_n <= 1 || i < 0 || i >= g_tab_n)
+        return;
+    for (k = i; k + 1 < g_tab_n; ++k)
+        strcpy(g_tab_path[k], g_tab_path[k + 1]);
+    --g_tab_n;
+    if (g_tab_cur > i) {
+        --g_tab_cur;
+    } else if (g_tab_cur == i) {
+        if (g_tab_cur >= g_tab_n)
+            g_tab_cur = g_tab_n - 1;
+        fm_tab_switch(g_tab_cur);
+    }
+}
+
+static int fm_tab_click(int click_x, int click_y, uint32_t content_x,
+                        uint32_t content_y, uint32_t content_w)
+{
+    int close, t = fm_tab_at((uint32_t)click_x, (uint32_t)click_y, content_x,
+                             content_y, content_w, &close);
+    if (t == -1)
+        return 0;
+    if (t == -2)
+        fm_tab_new();
+    else if (close)
+        fm_tab_close(t);
+    else if (t != g_tab_cur)
+        fm_tab_switch(t);
+    return 1;
 }
 
 static void file_manager_dialog_layout(uint32_t *x, uint32_t *y,
                                        uint32_t *w, uint32_t *h)
 {
-    uint32_t screen_w = framebuffer_get_width();
-    uint32_t screen_h = framebuffer_get_height();
+    uint32_t fx, fy, fw, fh;
+    file_manager_layout(&fx, &fy, &fw, &fh);
     *w = 380u;
     *h = 190u;
-    *x = screen_w > *w ? (screen_w - *w) / 2u : 0u;
-    *y = screen_h > *h ? (screen_h - *h) / 2u : 0u;
+    *x = fw > *w ? fx + (fw - *w) / 2u : fx;
+    *y = fh > *h ? fy + (fh - *h) / 2u : fy;
 }
 
 static void file_manager_draw_create_dialog(void)
@@ -830,10 +2220,22 @@ static void file_manager_draw_create_dialog(void)
                    g_file_manager_create_kind == 2 ? "New file" :
                    g_file_manager_create_kind == 3 ? "Rename" :
                    g_file_manager_create_kind == 4 ? "Move item" :
-                   g_file_manager_create_kind == 5 ? "Delete item?" : "Go to folder";
+                   g_file_manager_create_kind == 5 ? "Delete item?" :
+                   g_file_manager_create_kind == 7 ? "Empty Trash?" :
+                   g_file_manager_create_kind == 8 ? "Properties" : "Go to folder";
     gui_text(x + 20u, y + 16u, dialog_title, w - 40u, 1, C_TEXT);
 
-    if (g_file_manager_create_kind == 5) {
+    if (g_file_manager_create_kind == 8) {
+        uint32_t k;
+        for (k = 0u; k < 4u; ++k)
+            gui_text(x + 20u, y + 48u + k * 24u, g_prop[k], w - 40u, 0,
+                     k == 0u ? C_TEXT : C_MUTED);
+        button_label = "Close";
+    } else if (g_file_manager_create_kind == 7) {
+        gui_text(x + 20u, y + 62u, "Everything in the Trash goes away.", w - 40u, 0, C_TEXT);
+        gui_text(x + 20u, y + 88u, "This cannot be undone.", w - 40u, 0, C_MUTED);
+        button_label = "Empty";
+    } else if (g_file_manager_create_kind == 5) {
         gui_text(x + 20u, y + 62u, g_file_manager_context_target.name,
                  w - 40u, 0, C_TEXT);
         gui_text(x + 20u, y + 88u,
@@ -869,7 +2271,7 @@ static void file_manager_draw_create_dialog(void)
         gui_text(x + 20u, y + 117u, g_file_manager_create_error,
                  w - 40u, 0, C_DANGER);
     gui_round_rect(x + 174u, y + 143u, 92u, 30u, 6u,
-                   g_file_manager_create_kind == 5 ? C_DANGER : C_ACCENT);
+                   (g_file_manager_create_kind == 5 || g_file_manager_create_kind == 7) ? C_DANGER : C_ACCENT);
     gui_text_centered(x + 174u, y + 149u, 92u, button_label, 1,
                       gui_color(255u, 255u, 255u));
     gui_round_rect(x + 276u, y + 143u, 84u, 30u, 6u, C_HOVER);
@@ -892,18 +2294,12 @@ static int file_manager_create_current_item(void)
     }
 
     path_length = (uint32_t)strlen(g_file_manager_path);
-    if (path_length + (path_length > 1u ? 1u : 0u) +
-        g_file_manager_create_length >= sizeof(full_path)) {
+    if (path_length + g_file_manager_create_length + 2u >= sizeof(full_path) ||
+        app_file_join(g_file_manager_path, g_file_manager_create_name,
+                      full_path, sizeof(full_path)) < 0) {
         strcpy(g_file_manager_create_error, "Name too long");
         return -1;
     }
-
-    strcpy(full_path, g_file_manager_path);
-    if (path_length > 1u) {
-        full_path[path_length++] = '/';
-        full_path[path_length] = '\0';
-    }
-    strcpy(full_path + path_length, g_file_manager_create_name);
 
     if (g_file_manager_create_kind == 1) {
         if (fs_mkdir(full_path) < 0) {
@@ -930,24 +2326,7 @@ static int file_manager_create_current_item(void)
 static int file_manager_make_child_path(const char *parent, const char *name,
                                         char *output, uint32_t output_size)
 {
-    uint32_t parent_length;
-    uint32_t name_length;
-
-    if (!parent || !name || !output || output_size == 0u)
-        return -1;
-    parent_length = (uint32_t)strlen(parent);
-    name_length = (uint32_t)strlen(name);
-    if (name_length == 0u || parent_length +
-        (parent_length > 1u ? 1u : 0u) + name_length >= output_size)
-        return -1;
-
-    strcpy(output, parent);
-    if (parent_length > 1u) {
-        output[parent_length++] = '/';
-        output[parent_length] = '\0';
-    }
-    strcpy(output + parent_length, name);
-    return 0;
+    return app_file_join(parent, name, output, output_size);
 }
 
 /* Static, one slot per level: these are too large for the kernel stack. */
@@ -975,7 +2354,7 @@ static int file_manager_remove_tree(const char *path)
                 return -1;
             if ((stat.st_mode & S_IFMT) != S_IFDIR)
                 break;
-            count = fs_readdir(current, g_copy_entries[0], FS_DIRENT_MAX);
+            count = fs_readdir_from(current, 0u, g_copy_entries[0], 1, 0);
             for (i = 0; i < count &&
                      file_manager_is_dots(g_copy_entries[0][i].name); ++i)
                 ;
@@ -1004,27 +2383,37 @@ static int file_manager_copy_tree(const char *from, const char *to, int depth)
     }
     if (depth >= FILE_MANAGER_COPY_DEPTH || fs_mkdir(to) < 0)
         return -1;
-    count = fs_readdir(from, g_copy_entries[depth], FS_DIRENT_MAX);
-    if (count >= FS_DIRENT_MAX)
-        return -1;                      /* too many items to copy safely */
-    for (i = 0; i < count; ++i) {
-        const char *name = g_copy_entries[depth][i].name;
-        if (file_manager_is_dots(name))
-            continue;
-        if (file_manager_make_child_path(from, name, g_copy_from[depth],
-                sizeof(g_copy_from[depth])) < 0 ||
-            file_manager_make_child_path(to, name, g_copy_to[depth],
-                sizeof(g_copy_to[depth])) < 0 ||
-            file_manager_copy_tree(g_copy_from[depth], g_copy_to[depth],
-                                   depth + 1) < 0)
-            return -1;
+    {
+        uint32_t skip = 0u;
+        int more = 1;
+        while (more) {
+            count = fs_readdir_from(from, skip, g_copy_entries[depth],
+                                    FS_DIRENT_MAX, &more);
+            if (count < 0)
+                return -1;
+            if (!count)
+                break;
+            skip += (uint32_t)count;
+            for (i = 0; i < count; ++i) {
+                const char *name = g_copy_entries[depth][i].name;
+                if (file_manager_is_dots(name))
+                    continue;
+                if (file_manager_make_child_path(from, name, g_copy_from[depth],
+                        sizeof(g_copy_from[depth])) < 0 ||
+                    file_manager_make_child_path(to, name, g_copy_to[depth],
+                        sizeof(g_copy_to[depth])) < 0 ||
+                    file_manager_copy_tree(g_copy_from[depth], g_copy_to[depth],
+                                           depth + 1) < 0)
+                    return -1;
+            }
+        }
     }
-    return count < 0 ? -1 : 0;
+    return 0;
 }
 
 /* name, name_copy, name_copy2 ... keeping the extension of files */
-static int file_manager_free_name(const char *name, int is_dir,
-                                  char *path, uint32_t path_size)
+static int file_manager_free_name_in(const char *dir, const char *name,
+                                     int is_dir, char *path, uint32_t path_size)
 {
     char candidate[FS_NAME_MAX];
     fs_stat_t stat;
@@ -1053,8 +2442,7 @@ static int file_manager_free_name(const char *name, int is_dir,
         memcpy(candidate, name, keep);
         strcpy(candidate + keep, suffix);
         strcpy(candidate + keep + suffix_length, name + stem);
-        if (file_manager_make_child_path(g_file_manager_path, candidate,
-                                         path, path_size) < 0)
+        if (file_manager_make_child_path(dir, candidate, path, path_size) < 0)
             return -1;
         if (fs_stat(path, &stat) < 0)
             return 0;
@@ -1062,53 +2450,489 @@ static int file_manager_free_name(const char *name, int is_dir,
     return -1;
 }
 
-static void file_manager_paste(void)
+static int file_manager_free_name(const char *name, int is_dir,
+                                  char *path, uint32_t path_size)
+{
+    return file_manager_free_name_in(g_file_manager_path, name, is_dir, path,
+                                     path_size);
+}
+
+static int file_manager_is_protected(const char *path);
+static const char *fm_zip_paste_out(const char *zf, const char *zi, const char *name);
+
+/* one pasted item: NULL when it worked, else the reason it did not */
+static const char *fm_paste_one(const char *src, int cut)
 {
     char destination[256];
-    const char *name = g_file_manager_clipboard;
-    const char *message;
+    const char *name = src;
     fs_stat_t stat;
-    uint32_t i, length;
+    uint32_t i, length = (uint32_t)strlen(src), plen;
 
-    if (!g_file_manager_clipboard[0])
-        return;
-    length = (uint32_t)strlen(g_file_manager_clipboard);
     for (i = 0; i < length; ++i)
-        if (g_file_manager_clipboard[i] == '/')
-            name = g_file_manager_clipboard + i + 1u;
-
-    for (i = 0; i < length &&
-             g_file_manager_path[i] == g_file_manager_clipboard[i]; ++i)
+        if (src[i] == '/')
+            name = src + i + 1u;
+    if (g_zip_mode)
+        return "Archive is read only";
+    {
+        char zf[256], zi[256];
+        if (fm_zip_resolve(src, zf, zi) && zi[0])
+            return fm_zip_paste_out(zf, zi, name);
+    }
+    for (i = 0; i < length && g_file_manager_path[i] == src[i]; ++i)
         ;
-    if (fs_stat(g_file_manager_clipboard, &stat) < 0) {
-        message = "Copied item no longer exists";
-    } else if (i == length && (g_file_manager_path[i] == '/' ||
-                               g_file_manager_path[i] == '\0')) {
-        message = "Cannot paste a folder into itself";
-    } else if (file_manager_free_name(name,
-                   (stat.st_mode & S_IFMT) == S_IFDIR,
-                   destination, sizeof(destination)) < 0) {
-        message = "Could not choose a name";
-    } else if (file_manager_copy_tree(g_file_manager_clipboard,
-                                      destination, 0) < 0) {
+    if (fs_stat(src, &stat) < 0)
+        return "Item no longer exists";
+    if (i == length && (g_file_manager_path[i] == '/' ||
+                        g_file_manager_path[i] == '\0'))
+        return "Cannot paste a folder into itself";
+    plen = (uint32_t)(name - src);
+    if (plen > 1u)
+        --plen;
+    if (cut && plen == (uint32_t)strlen(g_file_manager_path) &&
+        memcmp(src, g_file_manager_path, plen) == 0)
+        return "Already in this folder";
+    if (cut && file_manager_is_protected(src))
+        return "System folder is protected";
+    if (file_manager_free_name(name, (stat.st_mode & S_IFMT) == S_IFDIR,
+                               destination, sizeof(destination)) < 0)
+        return "Could not choose a name";
+    if (cut) {
+        if (fs_rename(src, destination) < 0)
+            return "Move not allowed";
+        fm_undo_add(src, destination);
+        return NULL;
+    }
+    if (file_manager_copy_tree(src, destination, 0) < 0) {
         (void)file_manager_remove_tree(destination);
-        message = "Paste failed: no space left";
-    } else {
-        message = !disk_fs_is_ready() ? "Pasted (RAM only)" :
-                  fs_disk_save_ok() ? "Pasted" : "Disk save failed";
+        return "Paste failed: no space left";
+    }
+    fm_undo_add(destination, NULL);
+    return NULL;
+}
+
+static void file_manager_paste(void)
+{
+    const char *last = NULL;
+    char info[48];
+    int k, ok = 0;
+
+    if (!g_clip_n)
+        return;
+    fm_undo_begin(g_clip_cut ? 1 : 2);
+    for (k = 0; k < g_clip_n; ++k) {
+        const char *message = fm_paste_one(g_clip[k], g_clip_cut);
+        if (message)
+            last = message;
+        else
+            ++ok;
+    }
+    if (g_clip_cut && ok) {
+        g_clip_n = 0;
+        g_file_manager_clipboard[0] = '\0';
     }
     file_manager_refresh();
-    strcpy(g_file_manager_status, message);
+    if (last && !ok) {
+        strcpy(g_file_manager_status, last);
+    } else if (last) {
+        gui_format_uint((uint32_t)ok, " pasted, some failed", info);
+        strcpy(g_file_manager_status, info);
+    } else if (ok > 1) {
+        gui_format_uint((uint32_t)ok, g_clip_cut ? " items moved" : " items pasted", info);
+        strcpy(g_file_manager_status, info);
+    } else {
+        strcpy(g_file_manager_status,
+               !disk_fs_is_ready() ? "Pasted (RAM only)" :
+               fs_disk_save_ok() ? "Pasted" : "Disk save failed");
+    }
 }
 
 static int file_manager_is_protected(const char *path)
 {
-    static const char *dirs[] = { NEBULA_SYSTEM_DIRS, "/bin" };
+    static const char *dirs[] = { NEBULA_SYSTEM_DIRS, "/bin", FM_TRASH };
     uint32_t i;
     for (i = 0; i < sizeof(dirs) / sizeof(dirs[0]); ++i)
         if (strcmp(path, dirs[i]) == 0)
             return 1;
     return 0;
+}
+
+
+static int fm_in_trash(void)
+{
+    uint32_t n = (uint32_t)strlen(FM_TRASH);
+    return strncmp(g_file_manager_path, FM_TRASH, n) == 0 &&
+           (g_file_manager_path[n] == '\0' || g_file_manager_path[n] == '/');
+}
+
+/* the items an operation acts on: the marked ones when `primary` is one of
+ * them (or there is no primary), else just `primary`, else the keyboard
+ * selection */
+static void fm_collect(const char *primary)
+{
+    int i;
+
+    g_ops_n = 0;
+    if (g_sel_count > 0) {
+        int use = primary == NULL;
+        for (i = 0; !use && i < g_file_manager_entry_count; ++i)
+            if (g_sel[i] && strcmp(g_file_manager_entries[i].name, primary) == 0)
+                use = 1;
+        if (use) {
+            for (i = 0; i < g_file_manager_entry_count && g_ops_n < FM_OPS_MAX; ++i)
+                if (g_sel[i] && !file_manager_is_dots(g_file_manager_entries[i].name))
+                    strcpy(g_ops_name[g_ops_n++], g_file_manager_entries[i].name);
+            if (g_ops_n >= FM_OPS_MAX && g_sel_count > g_ops_n)
+                strcpy(g_file_manager_status, "Only the first 1024 selected items");
+            return;
+        }
+    }
+    if (primary) {
+        strcpy(g_ops_name[g_ops_n++], primary);
+    } else if (g_file_manager_selected >= 0 &&
+               g_file_manager_selected < g_file_manager_visible_count) {
+        const char *name = g_file_manager_entries[
+            g_file_manager_visible[g_file_manager_selected]].name;
+        if (!file_manager_is_dots(name))
+            strcpy(g_ops_name[g_ops_n++], name);
+    }
+}
+
+static void fm_status_count(uint32_t n, const char *suffix)
+{
+    char info[48];
+    gui_format_uint(n, suffix, info);
+    strcpy(g_file_manager_status, info);
+}
+
+static void fm_clip_set(const char *primary, int cut)
+{
+    int k;
+
+    fm_collect(primary);
+    if (g_zip_mode)
+        cut = 0;
+    g_clip_n = 0;
+    for (k = 0; k < g_ops_n; ++k)
+        if (file_manager_make_child_path(g_file_manager_path, g_ops_name[k],
+                g_clip[g_clip_n], sizeof(g_clip[0])) == 0)
+            ++g_clip_n;
+    g_clip_cut = cut;
+    strcpy(g_file_manager_clipboard, g_clip_n ? g_clip[0] : "");
+    if (!g_clip_n)
+        strcpy(g_file_manager_status, "Nothing selected");
+    else if (g_clip_n == 1)
+        strcpy(g_file_manager_status, cut ? "Cut" : "Copied");
+    else
+        fm_status_count((uint32_t)g_clip_n, cut ? " items cut" : " items copied");
+}
+
+/* move the items to `dir` under a free name */
+static int fm_move_items(const char *dir, const char *primary, int *failed)
+{
+    char from[256], to[256];
+    fs_stat_t stat;
+    int k, ok = 0;
+
+    fm_collect(primary);
+    *failed = 0;
+    fm_undo_begin(1);
+    for (k = 0; k < g_ops_n; ++k) {
+        if (file_manager_make_child_path(g_file_manager_path, g_ops_name[k],
+                from, sizeof(from)) < 0 || file_manager_is_protected(from) ||
+            fs_stat(from, &stat) < 0 ||
+            file_manager_free_name_in(dir, fm_base(g_ops_name[k]),
+                (stat.st_mode & S_IFMT) == S_IFDIR, to, sizeof(to)) < 0 ||
+            fs_rename(from, to) < 0)
+            ++*failed;
+        else {
+            ++ok;
+            fm_undo_add(from, to);
+        }
+    }
+    return ok;
+}
+
+static void fm_trash_items(const char *primary)
+{
+    fs_stat_t stat;
+    int failed, ok;
+
+    if (g_zip_mode) {
+        strcpy(g_file_manager_status, "Archive is read only");
+        return;
+    }
+    if (fs_stat(FM_TRASH, &stat) < 0)
+        (void)fs_mkdir(FM_TRASH);
+    ok = fm_move_items(FM_TRASH, primary, &failed);
+    file_manager_refresh();
+    if (!ok && !failed)
+        strcpy(g_file_manager_status, "Nothing selected");
+    else if (!ok)
+        strcpy(g_file_manager_status, "Cannot move to Trash");
+    else if (failed)
+        fm_status_count((uint32_t)ok, " moved to Trash, some failed");
+    else if (ok == 1)
+        strcpy(g_file_manager_status, "Moved to Trash");
+    else
+        fm_status_count((uint32_t)ok, " items moved to Trash");
+}
+
+static void fm_restore_items(const char *primary)
+{
+    int failed, ok = fm_move_items(NEBULA_HOME_DIR, primary, &failed);
+    file_manager_refresh();
+    if (!ok)
+        strcpy(g_file_manager_status, failed ? "Cannot restore" : "Nothing selected");
+    else
+        fm_status_count((uint32_t)ok, ok == 1 ? " item restored to /home"
+                                              : " items restored to /home");
+}
+
+static int fm_empty_trash(void)
+{
+    char path[256];
+    int count, i;
+
+    for (;;) {
+        int more = 0;
+        count = fs_readdir_from(FM_TRASH, 0u, g_copy_entries[1], FS_DIRENT_MAX, &more);
+        if (count <= 0)
+            break;
+        for (i = 0; i < count; ++i) {
+            if (file_manager_is_dots(g_copy_entries[1][i].name))
+                continue;
+            if (file_manager_make_child_path(FM_TRASH, g_copy_entries[1][i].name,
+                                             path, sizeof(path)) < 0 ||
+                file_manager_remove_tree(path) < 0)
+                return -1;
+        }
+        if (!more)
+            break;
+    }
+    return 0;
+}
+
+static void fm_select_all(void)
+{
+    int i;
+    fm_clear_marks();
+    for (i = 0; i < g_file_manager_visible_count; ++i) {
+        int e = g_file_manager_visible[i];
+        if (!file_manager_is_dots(g_file_manager_entries[e].name)) {
+            g_sel[e] = 1;
+            ++g_sel_count;
+        }
+    }
+    g_file_manager_selected = -1;
+    if (g_sel_count)
+        fm_status_count((uint32_t)g_sel_count, g_sel_count == 1 ? " item selected" : " items selected");
+}
+
+static void fm_fmt_size(uint32_t bytes, char *out)
+{
+    if (bytes >= 1073741824u)
+        gui_format_uint(bytes / 1073741824u, " GB", out);
+    else if (bytes >= 1048576u)
+        gui_format_uint(bytes / 1048576u, " MB", out);
+    else if (bytes >= 1024u)
+        gui_format_uint(bytes / 1024u, " KB", out);
+    else
+        gui_format_uint(bytes, " B", out);
+}
+
+static char g_pq[96][256];
+
+static void fm_dir_stats(const char *root, uint32_t *files, uint32_t *dirs,
+                         uint32_t *bytes, int *truncated)
+{
+    int head = 0, tail = 1, n, j;
+
+    strcpy(g_pq[0], root);
+    *files = *dirs = *bytes = 0u;
+    *truncated = 0;
+    while (head < tail) {
+        int cur = head++;
+        uint32_t skip = 0u;
+        int more = 1;
+        while (more) {
+        n = fs_readdir_from(g_pq[cur], skip, g_deep_ent, FS_DIRENT_MAX, &more);
+        if (n <= 0)
+            break;
+        skip += (uint32_t)n;
+        for (j = 0; j < n; ++j) {
+            fs_dirent_t *e = &g_deep_ent[j];
+            if (file_manager_is_dots(e->name))
+                continue;
+            if (e->type == FS_TYPE_DIR) {
+                ++*dirs;
+                if (tail < 96 && file_manager_make_child_path(g_pq[cur],
+                        e->name, g_pq[tail], sizeof(g_pq[0])) == 0)
+                    ++tail;
+                else
+                    *truncated = 1;
+            } else {
+                ++*files;
+                *bytes += e->size;
+            }
+        }
+        }
+    }
+}
+
+static void fm_prop_line(int k, const char *label, const char *value)
+{
+    uint32_t n = 0, i;
+    for (i = 0; label[i] && n < sizeof(g_prop[0]) - 1u; ++i)
+        g_prop[k][n++] = label[i];
+    for (i = 0; value[i] && n < sizeof(g_prop[0]) - 1u; ++i)
+        g_prop[k][n++] = value[i];
+    g_prop[k][n] = '\0';
+}
+
+/* the Properties dialog for the context target, or the current folder */
+static void fm_properties(void)
+{
+    char path[256], text[64], a[24], b[24], c[24];
+    const char *name, *p;
+    int is_dir, has = g_file_manager_context_has_target;
+    uint32_t size = 0;
+
+    if (has) {
+        strcpy(path, g_file_manager_action_source);
+        name = g_file_manager_context_target.name;
+        is_dir = g_file_manager_context_target.type == FS_TYPE_DIR;
+        size = g_file_manager_context_target.size;
+    } else {
+        strcpy(path, g_file_manager_path);
+        name = path;
+        for (p = path; *p; ++p)
+            if (*p == '/' && p[1])
+                name = p + 1;
+        is_dir = 1;
+    }
+    fm_prop_line(0, "Name:  ", name);
+    fm_prop_line(1, "Path:  ", path);
+    if (is_dir) {
+        uint32_t files, dirs, bytes;
+        int truncated;
+        fm_prop_line(2, "Type:  ", "Folder");
+        fm_dir_stats(path, &files, &dirs, &bytes, &truncated);
+        gui_format_uint(files, files == 1u ? " file" : " files", a);
+        gui_format_uint(dirs, dirs == 1u ? " folder" : " folders", b);
+        fm_fmt_size(bytes, c);
+        strcpy(text, a);
+        strcat(text, ", ");
+        strcat(text, b);
+        strcat(text, ", ");
+        strcat(text, c);
+        if (truncated)
+            strcat(text, "+");
+        fm_prop_line(3, "Holds: ", text);
+    } else {
+        const char *ext = fm_ext_of(name);
+        char kind[40];
+        strcpy(kind, ext[0] ? ext : "file");
+        strcat(kind, ext[0] ? " file" : "");
+        fm_prop_line(2, "Type:  ", kind);
+        fm_fmt_size(size, a);
+        gui_format_uint(size, " bytes", b);
+        strcpy(text, a);
+        strcat(text, "  (");
+        strcat(text, b);
+        strcat(text, ")");
+        fm_prop_line(3, "Size:  ", text);
+    }
+    g_file_manager_create_error[0] = '\0';
+    g_file_manager_create_kind = 8;
+}
+
+static const char *fm_sort_label(void)
+{
+    static const char *const labels[6] = {
+        "Sort: Name A-Z", "Sort: Name Z-A", "Sort: Size small",
+        "Sort: Size big", "Sort: Type A-Z", "Sort: Type Z-A"
+    };
+    return labels[(g_sort_mode * 2 + g_sort_desc) % 6];
+}
+
+static void fm_sort_cycle(void)
+{
+    int state = (g_sort_mode * 2 + g_sort_desc + 1) % 6;
+    g_sort_mode = state / 2;
+    g_sort_desc = state % 2;
+    file_manager_refresh();
+    strcpy(g_file_manager_status, fm_sort_label() + 6);
+}
+
+static void fm_fav_toggle_target(void)
+{
+    int r;
+    if (!g_file_manager_context_has_target ||
+        g_file_manager_context_target.type != FS_TYPE_DIR)
+        return;
+    r = fm_fav_toggle(g_file_manager_action_source);
+    strcpy(g_file_manager_status, r > 0 ? "Added to Favorites" :
+                                  r == 0 ? "Removed from Favorites" :
+                                           "Favorites are full");
+}
+
+static void fm_undo(void)
+{
+    int k, ok = 0, bad = 0;
+
+    if (!g_undo_n) {
+        strcpy(g_file_manager_status, "Nothing to undo");
+        return;
+    }
+    for (k = g_undo_n - 1; k >= 0; --k) {
+        fs_stat_t st;
+        if (g_undo_kind == 2) {
+            if (file_manager_remove_tree(g_undo_a[k]) == 0) ++ok; else ++bad;
+        } else if (fs_stat(g_undo_a[k], &st) == 0 ||
+                   fs_rename(g_undo_b[k], g_undo_a[k]) < 0) {
+            ++bad;
+        } else {
+            ++ok;
+        }
+    }
+    g_undo_n = 0;
+    file_manager_refresh();
+    if (!ok)
+        strcpy(g_file_manager_status, "Cannot undo");
+    else if (bad)
+        fm_status_count((uint32_t)ok, " undone, some failed");
+    else
+        fm_status_count((uint32_t)ok, ok == 1 ? " item undone" : " items undone");
+}
+
+static void fm_begin_rename(void)
+{
+    fs_dirent_t *entry;
+
+    if (g_zip_mode) {
+        strcpy(g_file_manager_status, "Archive is read only");
+        return;
+    }
+    if (g_file_manager_selected < 0 ||
+        g_file_manager_selected >= g_file_manager_visible_count)
+        return;
+    entry = &g_file_manager_entries[
+        g_file_manager_visible[g_file_manager_selected]];
+    if (file_manager_is_dots(entry->name))
+        return;
+    if (fm_base(entry->name) != entry->name) {
+        strcpy(g_file_manager_status, "Open the folder first");
+        return;
+    }
+    if (file_manager_make_child_path(g_file_manager_path, entry->name,
+            g_file_manager_action_source,
+            sizeof(g_file_manager_action_source)) < 0)
+        return;
+    g_file_manager_context_target = *entry;
+    strcpy(g_file_manager_create_name, entry->name);
+    g_file_manager_create_length = (uint32_t)strlen(entry->name);
+    g_file_manager_create_error[0] = '\0';
+    g_file_manager_create_kind = 3;
 }
 
 static int file_manager_submit_action(void)
@@ -1139,6 +2963,24 @@ static int file_manager_submit_action(void)
         return file_manager_navigate(destination, 1);
     }
 
+    if (kind == 8) {
+        g_file_manager_create_kind = 0;
+        return 0;
+    }
+
+    if (kind == 7) {
+        if (fm_empty_trash() < 0) {
+            strcpy(g_file_manager_create_error, "Could not empty Trash");
+            return -1;
+        }
+        file_manager_refresh();
+        strcpy(g_file_manager_status, "Trash emptied");
+        g_file_manager_create_kind = 0;
+        g_file_manager_create_error[0] = '\0';
+        file_manager_set_storage_status();
+        return 0;
+    }
+
     if (kind >= 3 && kind <= 5 &&
         file_manager_is_protected(g_file_manager_action_source)) {
         strcpy(g_file_manager_create_error, "System folder is protected");
@@ -1161,6 +3003,8 @@ static int file_manager_submit_action(void)
             strcpy(g_file_manager_create_error, "Name exists or invalid");
             return -1;
         }
+        fm_undo_begin(1);
+        fm_undo_add(g_file_manager_action_source, destination);
     } else if (kind == 4) {
         fs_stat_t destination_stat;
         uint32_t length;
@@ -1190,6 +3034,8 @@ static int file_manager_submit_action(void)
             strcpy(g_file_manager_create_error, "Move not allowed");
             return -1;
         }
+        fm_undo_begin(1);
+        fm_undo_add(g_file_manager_action_source, destination);
     } else if (kind == 5) {
         if (file_manager_remove_tree(g_file_manager_action_source) < 0) {
             strcpy(g_file_manager_create_error, "Cannot delete item");
@@ -1207,6 +3053,127 @@ static int file_manager_submit_action(void)
     file_manager_refresh();
     file_manager_set_storage_status();
     return 0;
+}
+
+/* a picture thumbnail with rounded corners; only the rows inside the strip
+ * being drawn are touched */
+static void gui_thumb(uint32_t x, uint32_t y, const uint32_t *px)
+{
+    uint32_t tx, ty, tw, th, j0 = 0u, j1 = THUMB_H, i, j;
+
+    if (framebuffer_target_rect(&tx, &ty, &tw, &th)) {
+        if (y >= ty + th || y + THUMB_H <= ty)
+            return;
+        if (ty > y)
+            j0 = ty - y;
+        if (y + THUMB_H > ty + th)
+            j1 = ty + th - y;
+    }
+    for (j = j0; j < j1; ++j) {
+        uint32_t cy = j < THUMB_H - 1u - j ? j : THUMB_H - 1u - j;
+        for (i = 0u; i < THUMB_W; ++i) {
+            uint32_t cx = i < THUMB_W - 1u - i ? i : THUMB_W - 1u - i;
+            if (cx + cy < 2u)
+                continue;
+            if (px[j * THUMB_W + i] & THUMB_CLEAR)
+                continue;
+            gui_fill(x + i, y + j, 1u, 1u, px[j * THUMB_W + i]);
+        }
+    }
+}
+
+static const uint32_t *file_manager_try_icon(const char *name, uint32_t len)
+{
+    static const char dir[] = "/system/icons/";
+    char path[48];
+    uint32_t n = (uint32_t)sizeof(dir) - 1u, i;
+
+    if (!len || len > 12u)
+        return NULL;
+    memcpy(path, dir, n);
+    for (i = 0u; i < len; ++i)
+        path[n++] = name[i];
+    strcpy(path + n, ".png");
+    return thumbnail_lookup_icon(path);
+}
+
+/* extension -> icon file name when they differ (python.png for .py ...) */
+static const char *file_manager_icon_alias(const char *ext)
+{
+    static const char *const table[][2] = {
+        { "py", "python" }, { "pyw", "python" }, { "kt", "kotlin" },
+        { "kts", "kotlin" }, { "mjs", "js" }, { "cjs", "js" },
+        { "tsx", "ts" }, { "htm", "html" }, { "scss", "css" },
+        { "sass", "css" }, { "less", "css" }, { "cc", "cpp" },
+        { "cxx", "cpp" }, { "hh", "hpp" }, { "hxx", "hpp" },
+        { "jsonc", "json" }, { "json5", "json" },
+        { "rs", "rust" }, { "rb", "ruby" }, { "cs", "csharp" },
+        { "yml", "yaml" }, { "jpeg", "jpg" }, { "doc", "docx" },
+        { "xls", "xlsx" }, { "ppt", "pptx" }, { "markdown", "md" },
+        { "bash", "sh" }, { "zsh", "sh" }, { "tgz", "tar" },
+        { "conf", "cfg" }
+    };
+    uint32_t i;
+    for (i = 0u; i < sizeof(table) / sizeof(table[0]); ++i)
+        if (strcmp(table[i][0], ext) == 0)
+            return table[i][1];
+    return NULL;
+}
+
+/* /system/icons/<extension>.png (or its alias, else file.png) replaces the
+ * drawn document icon when the file exists; NULL means "draw it with code" */
+static const uint32_t *file_manager_type_icon(const char *name)
+{
+    char ext[10];
+    const char *dot = NULL, *alias;
+    uint32_t i, n = 0u;
+    const uint32_t *px;
+
+    for (i = 1u; name[0] && name[i]; ++i)
+        if (name[i] == '.')
+            dot = name + i + 1u;
+    if (dot && dot[0]) {
+        for (i = 0u; dot[i] && i < 9u; ++i)
+            ext[n++] = dot[i] >= 'A' && dot[i] <= 'Z'
+                           ? (char)(dot[i] - 'A' + 'a') : dot[i];
+        ext[n] = '\0';
+        px = file_manager_try_icon(ext, n);
+        if (px)
+            return px;
+        alias = file_manager_icon_alias(ext);
+        if (alias) {
+            px = file_manager_try_icon(alias, (uint32_t)strlen(alias));
+            if (px)
+                return px;
+        }
+    }
+    return thumbnail_lookup_icon("/system/icons/file.png");
+}
+
+/* An image with a ready thumbnail is drawn as a picture, any other file as a
+ * document icon. `xc` is the horizontal centre of the cell. */
+static void file_manager_item_icon(uint32_t xc, uint32_t y, uint32_t behind,
+                                   const fs_dirent_t *entry)
+{
+    const uint32_t *px = NULL;
+
+    if (!g_zip_mode && entry->size && image_is_name(entry->name)) {
+        char path[256];
+        if (file_manager_make_child_path(g_file_manager_path, entry->name,
+                                         path, sizeof(path)) == 0)
+            px = thumbnail_lookup(path, entry->size);
+    }
+    if (px) {
+        gui_box(xc - 29u, y - 1u, 58u, 46u, 4u, gui_color(94u, 66u, 158u),
+                gui_color(18u, 13u, 30u));
+        gui_thumb(xc - 28u, y, px);
+    } else {
+        const uint32_t *icon = file_manager_type_icon(entry->name);
+        if (icon)
+            gui_thumb(xc - 28u, y, icon);
+        else
+            gui_file_icon(xc - 18u, y, behind, entry->name);
+    }
 }
 
 static void file_manager_draw_details(uint32_t x, uint32_t y, uint32_t w,
@@ -1229,7 +3196,7 @@ static void file_manager_draw_details(uint32_t x, uint32_t y, uint32_t w,
     if (entry->type == FS_TYPE_DIR)
         gui_folder_icon(x + (w - 56u) / 2u, line_y, entry->name);
     else
-        gui_file_icon(x + (w - 36u) / 2u, line_y, C_SIDEBAR, entry->name);
+        file_manager_item_icon(x + w / 2u, line_y, C_SIDEBAR, entry);
     line_y += 62u;
     gui_text_centered(x + 12u, line_y, w - 24u, entry->name, 1, C_TEXT);
     line_y += 36u;
@@ -1290,29 +3257,331 @@ static void file_manager_viewer_cursor_position(uint32_t index, uint32_t max_wid
     *column = used;
 }
 
+/* undo is a log of small differences (what was removed, how much came in) */
+#define FM_EDU_MAX 2048u
+#define FM_EDU_ARENA (512u * 1024u)
+typedef struct {
+    uint32_t pos, rem_len, ins_len, off, cur;
+    uint8_t kind, chain;
+} fm_edu_t;
+static fm_edu_t g_edu[FM_EDU_MAX];
+static char g_edu_arena[FM_EDU_ARENA];
+static uint32_t g_edu_n, g_edu_used;
+static int g_ed_chain;
+/* render caches: text version, highlighter position, big-file window */
+static uint32_t g_ed_ver, g_lines_w, g_lines_total, g_len, g_len_ver = 0xFFFFFFFFu;
+static int g_lines_valid;
+static int g_hl_lang, g_hl_ls = 1;
+static uint32_t g_hl_i, g_hl_len;
+#define FM_HL_CP_STEP 4096u
+static uint32_t g_hl_cp[512], g_hl_cp_n;
+static int g_stream;
+static uint32_t g_stream_size, g_stream_off, g_stream_len, g_stream_vis;
+#define FM_ED_CLIP_MAX (256u * 1024u)
+
+static uint32_t fm_ed_len(void)
+{
+    if (g_len_ver != g_ed_ver) {
+        g_len = (uint32_t)strlen(g_viewer_text);
+        g_len_ver = g_ed_ver;
+    }
+    return g_len;
+}
+
+/* the text changed at `pos`: the highlighter goes back to the last line start
+ * before it (line starts every few KB are remembered) */
+static void fm_ed_changed(uint32_t pos)
+{
+    ++g_ed_ver;
+    if (pos <= g_hl_i) {
+        uint32_t k = g_hl_cp_n;
+        while (k && g_hl_cp[k - 1u] > pos)
+            --k;
+        g_hl_cp_n = k;
+        g_hl_i = k ? g_hl_cp[k - 1u] : 0u;
+        g_hl_ls = 1;
+    }
+}
+static int g_ed_find_on, g_ed_find_miss;
+static char g_ed_find[32];
+static uint32_t g_ed_find_len;
+static int g_ed_bar_mode, g_ed_bar_field;      /* 0 find, 1 replace, 2 go to line */
+static char g_ed_rep[32];
+static uint32_t g_ed_rep_len, g_ed_goto_max;
+
+extern int kbd_shift_down(void) __attribute__((weak));
+#define FM_ED_NONE 0xFFFFFFFFu
+static uint32_t g_ed_anchor = FM_ED_NONE;
+static int g_ed_mdrag;
+static char g_ed_clip[FM_ED_CLIP_MAX];
+static uint32_t g_ed_clip_len;
+static int g_ed_menu_open;
+static uint32_t g_ed_menu_x, g_ed_menu_y;
+static const char *const g_ed_menu_label[4] = {"Cut", "Copy", "Paste", "Select all"};
+static const char *const g_ed_menu_hint[4] = {"Ctrl+X", "Ctrl+C", "Ctrl+V", "Ctrl+L"};
+static const char g_ed_menu_key[4] = {0x18, 0x03, 0x16, 0x0C};
+
+static int fm_shift(void)
+{
+    return kbd_shift_down && kbd_shift_down();
+}
+
+/* the selected range [s, e), or 0 when nothing is selected */
+static int fm_ed_sel(uint32_t *s, uint32_t *e)
+{
+    uint32_t length = (uint32_t)fm_ed_len();
+    uint32_t a = g_ed_anchor, c = g_viewer_cursor;
+    if (a == FM_ED_NONE || a == c || a > length)
+        return 0;
+    *s = a < c ? a : c;
+    *e = a < c ? c : a;
+    return 1;
+}
+
+/* pixel width of the characters [from, to) as drawn */
+static uint32_t fm_ed_span(uint32_t from, uint32_t to)
+{
+    uint32_t i, used = 0u;
+    for (i = from; i < to && g_viewer_text[i]; ++i) {
+        char ch = g_viewer_text[i];
+        if (ch == '\r' || ch == '\n')
+            continue;
+        if (ch == '\t')
+            ch = ' ';
+        if (ch < 32 || ch > 126)
+            ch = '?';
+        used += ui_regular_width[gui_glyph_index(ch)];
+    }
+    return used;
+}
+
+static int fm_ed_menu_enabled(int i)
+{
+    uint32_t s, e;
+    int has = fm_ed_sel(&s, &e);
+    if (i == 0) return g_viewer_editing && has;
+    if (i == 1) return has;
+    if (i == 2) return g_viewer_editing && g_ed_clip_len;
+    return 1;
+}
+
+static void fm_ed_reset(void)
+{
+    g_ed_anchor = FM_ED_NONE;
+    g_ed_mdrag = 0;
+    g_ed_menu_open = 0;
+    g_edu_n = g_edu_used = 0u;
+    g_ed_chain = 0;
+    g_lines_valid = 0;
+    g_ed_find_on = 0;
+    g_ed_bar_mode = g_ed_bar_field = 0;
+    g_ed_find_miss = 0;
+    g_ed_find_len = 0u;
+    g_ed_find[0] = '\0';
+    fm_ed_changed(0u);
+}
+
+/* walks the text once; returns the index on target_row whose column is
+ * closest to target_x, or 0xFFFFFFFF when the text has no such row */
+static uint32_t fm_ed_scan(uint32_t max_width, uint32_t target_row,
+                           uint32_t target_x)
+{
+    uint32_t i, row = 0u, used = 0u, best = 0xFFFFFFFFu, bd = 0xFFFFFFFFu;
+    for (i = 0u;; ++i) {
+        char ch = g_viewer_text[i];
+        uint32_t advance, d;
+        if (row == target_row) {
+            d = used > target_x ? used - target_x : target_x - used;
+            if (d < bd) {
+                bd = d;
+                best = i;
+            }
+        } else if (row > target_row) {
+            break;
+        }
+        if (!ch)
+            break;
+        if (ch == '\r')
+            continue;
+        if (ch == '\n') {
+            ++row;
+            used = 0u;
+            continue;
+        }
+        if (ch == '\t')
+            ch = ' ';
+        if (ch < 32 || ch > 126)
+            ch = '?';
+        advance = ui_regular_width[gui_glyph_index(ch)];
+        if (used && used + advance > max_width) {
+            ++row;
+            used = 0u;
+        }
+        used += advance;
+    }
+    return best;
+}
+
 static uint32_t file_manager_viewer_hit_test(uint32_t px, uint32_t py,
                                              uint32_t x, uint32_t y, uint32_t w)
 {
-    uint32_t target_row, target_x, i, length = strlen(g_viewer_text);
-    uint32_t best = g_viewer_cursor, best_distance = 0xFFFFFFFFu;
-    uint32_t max_width = w - 70u;
-    if (py < y + 46u)
-        target_row = 0u;
+    uint32_t target_row, target_x, r;
+    if (py < y + 50u)
+        target_row = g_viewer_scroll;
     else
         target_row = (py - (y + 50u)) / 18u + g_viewer_scroll;
     target_x = px > x + 52u ? px - (x + 52u) : 0u;
-    for (i = 0u; i <= length; ++i) {
-        uint32_t row, column, distance;
-        file_manager_viewer_cursor_position(i, max_width, &row, &column);
-        if (row != target_row)
-            continue;
-        distance = column > target_x ? column - target_x : target_x - column;
-        if (distance < best_distance) {
-            best_distance = distance;
-            best = i;
+    r = fm_ed_scan(w - 70u, target_row, target_x);
+    return r == 0xFFFFFFFFu ? (uint32_t)fm_ed_len() : r;
+}
+
+/* ---- files bigger than the editor buffer: a read-only window that
+ * slides over the file on disk ---- */
+#define FM_STREAM_WIN (FILE_MANAGER_CONTENT_MAX / 2u)
+
+/* load the window that starts at the first line start at or after `off` */
+static int fm_stream_load(uint32_t off)
+{
+    int fd, n;
+    uint32_t got, skip = 0u, len, i;
+
+    if (off >= g_stream_size)
+        off = g_stream_size > FM_STREAM_WIN ? g_stream_size - FM_STREAM_WIN : 0u;
+    fd = fs_open(g_viewer_path);
+    if (fd < 1)
+        return -1;
+    if (off && fs_seek(fd, off) < 0) {
+        (void)fs_close(fd);
+        return -1;
+    }
+    n = fs_read(fd, g_viewer_text, (int)FM_STREAM_WIN);
+    (void)fs_close(fd);
+    if (n <= 0)
+        return -1;
+    got = (uint32_t)n;
+    if (off) {
+        for (i = 0u; i < got && i < 65536u && g_viewer_text[i] != '\n'; ++i)
+            ;
+        if (i < got && g_viewer_text[i] == '\n')
+            skip = i + 1u;
+    }
+    len = got - skip;
+    if (skip)
+        memmove(g_viewer_text, g_viewer_text + skip, len);
+    if (off + got < g_stream_size) {
+        uint32_t k = len;
+        while (k && g_viewer_text[k - 1u] != '\n')
+            --k;
+        if (k)
+            len = k;
+    }
+    for (i = 0u; i < len; ++i)
+        if (g_viewer_text[i] == '\0')
+            g_viewer_text[i] = '?';
+    g_viewer_text[len] = '\0';
+    g_stream_off = off + skip;
+    g_stream_len = len;
+    g_ed_anchor = FM_ED_NONE;
+    g_lines_valid = 0;
+    fm_ed_changed(0u);
+    return 0;
+}
+
+/* put the window around absolute file offset `abs` and show that line first */
+static void fm_stream_center(uint32_t abs)
+{
+    uint32_t x, y, w, h, idx, row, col;
+    uint32_t start = abs > FM_STREAM_WIN / 4u ? abs - FM_STREAM_WIN / 4u : 0u;
+
+    if (fm_stream_load(start) < 0)
+        return;
+    idx = abs >= g_stream_off ? abs - g_stream_off : 0u;
+    if (idx > g_stream_len)
+        idx = g_stream_len;
+    while (idx && g_viewer_text[idx - 1u] != '\n')
+        --idx;
+    file_manager_viewer_layout(&x, &y, &w, &h);
+    file_manager_viewer_cursor_position(idx, w - 70u, &row, &col);
+    g_viewer_cursor = idx;
+    g_viewer_scroll = row;
+}
+
+/* slide the window when the view gets close to either end of it */
+static void fm_stream_check(void)
+{
+    uint32_t x, y, w, h, rows, idx;
+    if (!g_stream)
+        return;
+    file_manager_viewer_layout(&x, &y, &w, &h);
+    rows = (h - 80u) / 18u;
+    idx = g_stream_vis;
+    if (idx > g_stream_len)
+        idx = g_stream_len;
+    while (idx && g_viewer_text[idx - 1u] != '\n')
+        --idx;
+    if (g_viewer_lines > rows && g_viewer_scroll + rows + 6u >= g_viewer_lines &&
+        g_stream_off + g_stream_len < g_stream_size)
+        fm_stream_center(g_stream_off + idx);
+    else if (g_viewer_scroll < 4u && g_stream_off > 0u)
+        fm_stream_center(g_stream_off + idx);
+}
+
+/* Ctrl+G inside a big file: look through the file on disk, wrap around once */
+static void fm_stream_find(int skip)
+{
+    static char chunk[65536];
+    uint32_t start = g_stream_off + g_viewer_cursor + (skip ? 1u : 0u);
+    uint32_t pos = start, step = 65536u - g_ed_find_len, limit = g_stream_size;
+    int fd, wrapped = 0;
+
+    g_ed_find_miss = 0;
+    if (!g_ed_find_len)
+        return;
+    fd = fs_open(g_viewer_path);
+    if (fd < 1)
+        return;
+    if (pos >= limit) {
+        pos = 0u;
+        wrapped = 1;
+    }
+    for (;;) {
+        int n;
+        uint32_t k, j;
+        if (wrapped && pos >= start + g_ed_find_len)
+            break;
+        if (fs_seek(fd, pos) < 0)
+            break;
+        n = fs_read(fd, chunk, (int)sizeof(chunk));
+        if (n <= 0)
+            break;
+        for (k = 0u; k + g_ed_find_len <= (uint32_t)n; ++k) {
+            for (j = 0u; j < g_ed_find_len; ++j)
+                if (file_manager_lower_ascii(chunk[k + j]) !=
+                    file_manager_lower_ascii(g_ed_find[j]))
+                    break;
+            if (j == g_ed_find_len) {
+                uint32_t hit = pos + k;
+                (void)fs_close(fd);
+                if (hit >= g_stream_off && hit + g_ed_find_len <= g_stream_off + g_stream_len) {
+                    g_viewer_cursor = hit - g_stream_off;
+                } else {
+                    fm_stream_center(hit);
+                    g_viewer_cursor = hit >= g_stream_off ? hit - g_stream_off : 0u;
+                }
+                g_ed_anchor = FM_ED_NONE;
+                return;
+            }
+        }
+        pos += step;
+        if (pos >= limit) {
+            if (wrapped)
+                break;
+            wrapped = 1;
+            pos = 0u;
         }
     }
-    return best;
+    (void)fs_close(fd);
+    g_ed_find_miss = 1;
 }
 
 static void file_manager_viewer_keep_cursor_visible(void)
@@ -1329,70 +3598,610 @@ static void file_manager_viewer_keep_cursor_visible(void)
         g_viewer_scroll = row;
     else if (row >= g_viewer_scroll + rows)
         g_viewer_scroll = row - rows + 1u;
+    fm_stream_check();
+}
+
+/* ---- small syntax highlighter: one pass, one class byte per character ---- */
+enum { HC_TEXT, HC_KEY, HC_STR, HC_NUM, HC_COM, HC_PRE };
+static uint8_t g_ed_cls[FILE_MANAGER_CONTENT_MAX];
+
+static const char *const g_hl_clike[] = {
+    "auto", "break", "case", "char", "class", "const", "continue", "default",
+    "do", "double", "else", "enum", "extern", "false", "float", "for", "goto",
+    "if", "inline", "int", "long", "namespace", "new", "null", "nullptr",
+    "private", "protected", "public", "register", "return", "short", "signed",
+    "sizeof", "static", "struct", "switch", "this", "template", "true",
+    "typedef", "union", "unsigned", "using", "var", "let", "void", "volatile",
+    "while", "import", "export", "from", "function", "async", "await",
+    "interface", "type", "package", "fun", "val", "fn", "impl", "pub", "mut",
+    "use", "mod", "match", "yield", "throw", "try", "catch", "finally",
+    "final", "abstract", "override", "extends", "implements", "bool", "string",
+    "uint8_t", "uint16_t", "uint32_t", "size_t", "NULL", "undefined", "func",
+    "defer", "go", "range", "map", "chan", "select", "package", "init", 0
+};
+static const char *const g_hl_hash[] = {
+    "def", "class", "import", "from", "as", "if", "elif", "else", "for",
+    "while", "in", "not", "and", "or", "is", "return", "pass", "break",
+    "continue", "try", "except", "finally", "with", "lambda", "None", "True",
+    "False", "yield", "raise", "global", "del", "assert", "then", "fi", "do",
+    "done", "esac", "case", "function", "echo", "export", "local", "end",
+    "begin", "unless", "puts", "require", 0
+};
+static const char *const g_hl_json[] = {"true", "false", "null", 0};
+
+/* 0 none, 1 c-like, 2 hash comments, 3 json, 4 css, 5 c with # directives,
+ * 6 html/xml, 7 markdown */
+static int fm_ed_lang(const char *name)
+{
+    static const struct { const char *ext; int lang; } map[] = {
+        {"c", 5}, {"h", 5}, {"cpp", 5}, {"hpp", 5}, {"cc", 5}, {"cxx", 5},
+        {"hh", 5}, {"java", 1}, {"js", 1}, {"mjs", 1}, {"cjs", 1}, {"ts", 1},
+        {"jsx", 1}, {"tsx", 1}, {"kt", 1}, {"dart", 1}, {"swift", 1},
+        {"go", 1}, {"rs", 1}, {"cs", 1}, {"php", 1}, {"vue", 1},
+        {"py", 2}, {"sh", 2}, {"rb", 2}, {"yml", 2}, {"yaml", 2},
+        {"toml", 2}, {"cfg", 2}, {"conf", 2}, {"mk", 2},
+        {"json", 3}, {"jsonc", 3}, {"json5", 3},
+        {"css", 4}, {"scss", 4}, {"less", 4},
+        {"html", 6}, {"htm", 6}, {"xhtml", 6}, {"xml", 6}, {"svg", 6},
+        {"xaml", 6}, {"plist", 6}, {"md", 7}, {"markdown", 7}, {"mdx", 7},
+        {0, 0}
+    };
+    const char *ext = fm_ext_of(name);
+    int i;
+    for (i = 0; map[i].ext; ++i) {
+        const char *a = map[i].ext, *b = ext;
+        while (*a && *b && file_manager_lower_ascii(*b) == *a)
+            ++a, ++b;
+        if (!*a && !*b)
+            return map[i].lang;
+    }
+    return 0;
+}
+
+static int fm_hl_ident(char c, int first)
+{
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' ||
+           (!first && c >= '0' && c <= '9');
+}
+
+static int fm_hl_keyword(const char *const *list, const char *word, uint32_t n)
+{
+    uint32_t i, k;
+    if (n < 2u || n > 10u)
+        return 0;
+    for (i = 0u; list[i]; ++i) {
+        for (k = 0u; k < n && list[i][k] == word[k]; ++k)
+            ;
+        if (k == n && !list[i][n])
+            return 1;
+    }
+    return 0;
+}
+
+
+static int fm_hl_tagch(char c)
+{
+    return fm_hl_ident(c, 0) || c == '-' || c == ':' || c == '.';
+}
+
+/* html: one construct starting at t[i] ('<' or '&'); returns where it ends */
+static uint32_t fm_hl_html(const char *t, uint32_t i, uint32_t len)
+{
+    uint32_t j;
+    if (t[i] == '&') {
+        for (j = i + 1u; j < len && j < i + 10u && (fm_hl_ident(t[j], 0) || t[j] == '#'); ++j)
+            ;
+        if (j < len && t[j] == ';' && j > i + 1u) {
+            ++j;
+            memset(g_ed_cls + i, HC_PRE, j - i);
+            return j;
+        }
+        return i + 1u;
+    }
+    if (t[i + 1u] == '!' && t[i + 2u] == '-' && t[i + 3u] == '-') {
+        j = i + 4u;
+        while (j < len && !(t[j] == '-' && t[j + 1u] == '-' && t[j + 2u] == '>'))
+            ++j;
+        j = j < len ? j + 3u : len;
+        memset(g_ed_cls + i, HC_COM, j - i);
+        return j;
+    }
+    if (t[i + 1u] == '!' || t[i + 1u] == '?') {
+        for (j = i; j < len && t[j] != '>'; ++j)
+            ;
+        if (j < len)
+            ++j;
+        memset(g_ed_cls + i, HC_PRE, j - i);
+        return j;
+    }
+    if (fm_hl_ident(t[i + 1u], 1) || (t[i + 1u] == '/' && fm_hl_ident(t[i + 2u], 1))) {
+        j = i + 1u;
+        if (t[j] == '/')
+            ++j;
+        while (j < len && fm_hl_tagch(t[j]))
+            ++j;
+        memset(g_ed_cls + i, HC_KEY, j - i);
+        while (j < len && t[j] != '>') {
+            if (t[j] == '"' || t[j] == '\'') {
+                uint32_t k = j + 1u;
+                while (k < len && t[k] != t[j])
+                    ++k;
+                if (k < len)
+                    ++k;
+                memset(g_ed_cls + j, HC_STR, k - j);
+                j = k;
+            } else if (fm_hl_tagch(t[j])) {
+                uint32_t k = j;
+                while (k < len && fm_hl_tagch(t[k]))
+                    ++k;
+                memset(g_ed_cls + j, HC_NUM, k - j);
+                j = k;
+            } else {
+                ++j;
+            }
+        }
+        if (j < len) {
+            g_ed_cls[j] = HC_KEY;
+            if (j > i && t[j - 1u] == '/')
+                g_ed_cls[j - 1u] = HC_KEY;
+            ++j;
+        }
+        return j;
+    }
+    return i + 1u;
+}
+
+/* markdown: one construct starting at t[i]; returns where it ends, or i when
+ * nothing special starts here */
+static uint32_t fm_hl_md(const char *t, uint32_t i, uint32_t len, int line_start)
+{
+    uint32_t j, k;
+    char c = t[i];
+    if (line_start && c == '`' && t[i + 1u] == '`' && t[i + 2u] == '`') {
+        j = i;
+        for (;;) {                      /* to the closing fence, or the end */
+            while (j < len && t[j] != '\n')
+                ++j;
+            if (j >= len)
+                break;
+            ++j;
+            if (t[j] == '`' && t[j + 1u] == '`' && t[j + 2u] == '`') {
+                while (j < len && t[j] != '\n')
+                    ++j;
+                break;
+            }
+        }
+        memset(g_ed_cls + i, HC_STR, j - i);
+        return j;
+    }
+    if (line_start && c == '#') {
+        for (j = i; j < len && t[j] != '\n'; ++j)
+            g_ed_cls[j] = HC_KEY;
+        return j;
+    }
+    if (line_start && c == '>') {
+        for (j = i; j < len && t[j] != '\n'; ++j)
+            g_ed_cls[j] = HC_COM;
+        return j;
+    }
+    if (line_start && (c == '-' || c == '*' || c == '+') && t[i + 1u] == ' ') {
+        g_ed_cls[i] = HC_NUM;
+        return i + 1u;
+    }
+    if (line_start && c >= '0' && c <= '9') {
+        for (j = i; j < len && t[j] >= '0' && t[j] <= '9'; ++j)
+            ;
+        if (t[j] == '.' && t[j + 1u] == ' ') {
+            memset(g_ed_cls + i, HC_NUM, j + 1u - i);
+            return j + 1u;
+        }
+        return i + 1u;
+    }
+    if (c == '`') {
+        for (j = i + 1u; j < len && t[j] != '`' && t[j] != '\n'; ++j)
+            ;
+        if (j < len && t[j] == '`') {
+            ++j;
+            memset(g_ed_cls + i, HC_STR, j - i);
+            return j;
+        }
+        return i + 1u;
+    }
+    if (c == '*' && t[i + 1u] == '*') {
+        for (j = i + 2u; j < len && t[j] != '\n' && !(t[j] == '*' && t[j + 1u] == '*'); ++j)
+            ;
+        if (j < len && t[j] == '*') {
+            j += 2u;
+            memset(g_ed_cls + i, HC_NUM, j - i);
+            return j;
+        }
+        return i + 2u;
+    }
+    if (c == '[') {
+        for (j = i + 1u; j < len && t[j] != ']' && t[j] != '\n'; ++j)
+            ;
+        if (j < len && t[j] == ']') {
+            memset(g_ed_cls + i, HC_PRE, j + 1u - i);
+            j++;
+            if (t[j] == '(') {
+                for (k = j; k < len && t[k] != ')' && t[k] != '\n'; ++k)
+                    ;
+                if (k < len && t[k] == ')') {
+                    ++k;
+                    memset(g_ed_cls + j, HC_COM, k - j);
+                    return k;
+                }
+            }
+            return j;
+        }
+        return i + 1u;
+    }
+    return i + 1u;
+}
+
+/* tokenises forward from where it stopped last time, up to `limit`; edits
+ * only rewind it when they land before that point */
+static void fm_ed_highlight_to(uint32_t limit)
+{
+    const char *t = g_viewer_text;
+    int lang = g_hl_lang;
+    const char *const *keys = lang == 2 ? g_hl_hash : lang == 3 ? g_hl_json :
+                              lang == 4 ? (const char *const *)0 : g_hl_clike;
+    uint32_t i = g_hl_i, j, len = g_hl_len, zend;
+    int line_start = g_hl_ls;
+
+    if (!lang || i >= len || i >= limit)
+        return;
+    zend = limit + 4096u;
+    if (zend > len + 1u)
+        zend = len + 1u;
+    memset(g_ed_cls + i, 0, zend - i);
+    while (i < len && i < limit) {
+        char c = t[i];
+        if (c == '\n') {
+            line_start = 1;
+            ++i;
+            if (g_hl_cp_n < 512u &&
+                i - (g_hl_cp_n ? g_hl_cp[g_hl_cp_n - 1u] : 0u) >= FM_HL_CP_STEP)
+                g_hl_cp[g_hl_cp_n++] = i;
+            continue;
+        }
+        if (c == ' ' || c == '\t' || c == '\r') {
+            ++i;
+            continue;
+        }
+        if (lang == 6) {
+            i = (c == '<' || c == '&') ? fm_hl_html(t, i, len) : i + 1u;
+        } else if (lang == 7) {
+            i = fm_hl_md(t, i, len, line_start);
+        } else if ((lang == 1 || lang == 5 || lang == 4) && c == '/' && t[i + 1u] == '*') {
+            j = i + 2u;
+            while (j < len && !(t[j] == '*' && t[j + 1u] == '/'))
+                ++j;
+            j = j < len ? j + 2u : len;
+            memset(g_ed_cls + i, HC_COM, j - i);
+            i = j;
+        } else if ((lang == 1 || lang == 5) && c == '/' && t[i + 1u] == '/') {
+            for (j = i; j < len && t[j] != '\n'; ++j)
+                g_ed_cls[j] = HC_COM;
+            i = j;
+        } else if (lang == 2 && c == '#') {
+            for (j = i; j < len && t[j] != '\n'; ++j)
+                g_ed_cls[j] = HC_COM;
+            i = j;
+        } else if (lang == 5 && c == '#' && line_start) {
+            for (j = i; j < len && t[j] != '\n'; ++j)
+                g_ed_cls[j] = HC_PRE;
+            i = j;
+        } else if (c == '"' || c == '\'' || (c == '`' && lang == 1)) {
+            j = i + 1u;
+            while (j < len && t[j] != c && (t[j] != '\n' || c == '`')) {
+                if (t[j] == '\\' && j + 1u < len && t[j + 1u] != '\n')
+                    ++j;
+                ++j;
+            }
+            if (j < len && t[j] == c)
+                ++j;
+            memset(g_ed_cls + i, HC_STR, j - i);
+            i = j;
+        } else if (c >= '0' && c <= '9') {
+            for (j = i; j < len && (fm_hl_ident(t[j], 0) || t[j] == '.'); ++j)
+                g_ed_cls[j] = HC_NUM;
+            i = j;
+        } else if (fm_hl_ident(c, 1)) {
+            for (j = i; j < len && fm_hl_ident(t[j], 0); ++j)
+                ;
+            if (keys && fm_hl_keyword(keys, t + i, j - i))
+                memset(g_ed_cls + i, HC_KEY, j - i);
+            i = j;
+        } else {
+            ++i;
+        }
+        line_start = 0;
+    }
+    g_hl_i = i;
+    g_hl_ls = line_start;
+}
+
+static uint32_t fm_hl_color(uint8_t cls)
+{
+    switch (cls) {
+    case HC_KEY: return gui_color(199u, 146u, 234u);
+    case HC_STR: return gui_color(166u, 209u, 137u);
+    case HC_NUM: return gui_color(247u, 170u, 105u);
+    case HC_COM: return gui_color(98u, 104u, 128u);
+    case HC_PRE: return gui_color(130u, 170u, 255u);
+    default: return C_TEXT;
+    }
+}
+
+/* draws one wrapped row as coloured runs; idx maps buffer chars to the text */
+static void fm_ed_draw_runs(uint32_t x, uint32_t y, const char *buf,
+                            const uint32_t *idx, uint32_t max_w)
+{
+    uint32_t k = 0u, px = 0u, len = (uint32_t)strlen(buf);
+    char tmp[256];
+    if (!len)
+        return;
+    if (!g_hl_lang) {
+        gui_text(x, y, buf, max_w, 0, C_TEXT);
+        return;
+    }
+    fm_ed_highlight_to(idx[len - 1u] + 1u);
+    while (k < len && px < max_w) {
+        uint8_t cls = g_ed_cls[idx[k]];
+        uint32_t j = k, m = 0u;
+        while (j < len && g_ed_cls[idx[j]] == cls && m < sizeof(tmp) - 1u)
+            tmp[m++] = buf[j++];
+        tmp[m] = '\0';
+        {
+            uint32_t q = 0u;
+            while (tmp[q] == ' ')
+                ++q;
+            if (tmp[q])
+                gui_text(x + px, y, tmp, max_w - px, 0, fm_hl_color(cls));
+        }
+        px += gui_text_width(tmp, 0);
+        k = j;
+    }
+}
+
+static uint32_t fm_ed_line_rows(uint32_t start, uint32_t width, uint32_t *end);
+/* where wrapped row `target` starts: text index, logical line, row reached */
+static void fm_ed_row_start(uint32_t target, uint32_t width, uint32_t *idx_out,
+                            uint32_t *logical_out, uint32_t *row_out)
+{
+    uint32_t p = 0u, row = 0u, logical = 1u, end, r, i, used = 0u, n = 0u;
+    uint32_t start;
+    for (;;) {
+        r = fm_ed_line_rows(p, width, &end);
+        if (row + r > target || !g_viewer_text[end])
+            break;
+        row += r;
+        ++logical;
+        p = end + 1u;
+    }
+    start = p;
+    for (i = p;; ++i) {
+        char ch = g_viewer_text[i];
+        uint32_t adv;
+        if (row >= target || !ch || ch == '\n')
+            break;
+        if (ch == '\r')
+            continue;
+        if (ch == '\t')
+            ch = ' ';
+        if (ch < 32 || ch > 126)
+            ch = '?';
+        adv = ui_regular_width[gui_glyph_index(ch)];
+        if ((used && used + adv > width) || n + 1u >= 256u) {
+            ++row;
+            used = 0u;
+            n = 0u;
+            start = i;
+        }
+        used += adv;
+        ++n;
+    }
+    *idx_out = start;
+    *logical_out = logical;
+    *row_out = row;
+}
+
+/* header button geometry, shared by drawing and clicking */
+static void fm_ed_btn(uint32_t x, uint32_t w, int which, uint32_t *bx, uint32_t *bw)
+{
+    uint32_t prim = x + w - 112u, rev = x + w - 182u;
+    if (which == 0) { *bx = prim; *bw = 64u; }                       /* Edit / Save */
+    else if (which == 1) { *bx = rev; *bw = 64u; }                   /* Revert */
+    else { *bw = 58u; *bx = (g_viewer_editing ? rev : prim) - 64u; } /* Find */
+}
+
+static void fm_ed_button(uint32_t x, uint32_t y, uint32_t w, int which,
+                         const char *label, int primary, int active)
+{
+    uint32_t bx, bw;
+    fm_ed_btn(x, w, which, &bx, &bw);
+    if (primary)
+        gui_box(bx, y + 7u, bw, 26u, 6u, C_ACCENT, C_ACCENT);
+    else
+        gui_box(bx, y + 7u, bw, 26u, 6u, active ? C_ACCENT : C_LINE,
+                active ? C_SELECT : C_HOVER);
+    gui_text_centered(bx, y + 13u, bw, label, 0,
+                      primary || active ? C_TEXT : C_MUTED);
 }
 
 static void file_manager_draw_viewer(void)
 {
     uint32_t x, y, w, h, rows, line = 0u, used = 0u, n = 0u, i;
     uint32_t logical_line = 1u, cursor_line = 1u, cursor_row = 0u, cursor_x = 0u;
-    int draw_line_number = 1;
+    uint32_t track_y, track_h, name_w, text_len = (uint32_t)fm_ed_len();
+    int draw_line_number = 1, has_sel;
+    uint32_t row_start = 0u, sel_s = 0u, sel_e = 0u;
+    int cache_ok, early = 0;
     static char buffer[256];
     static char number[16];
+    static uint32_t bidx[256];
+    const char *ext;
 
     file_manager_viewer_layout(&x, &y, &w, &h);
     rows = (h - 80u) / 18u;
+    g_hl_lang = fm_ed_lang(g_viewer_name);
+    g_hl_len = (uint32_t)fm_ed_len();
     gui_round_rect(x + 4u, y + 8u, w, h, 8u, C_SHADOW);
-    gui_box(x, y, w, h, 8u, C_ACCENT, C_FIELD);
-    gui_text(x + 18u, y + 11u, g_viewer_name, w - 230u, 1, C_TEXT);
-    gui_round_rect(x + w - 208u, y + 6u, 50u, 28u, 6u,
-                   g_viewer_dirty ? C_ACCENT : C_LINE);
-    gui_box(x + w - 207u, y + 7u, 48u, 26u, 5u,
-            g_viewer_dirty ? C_ACCENT : C_HOVER,
-            g_viewer_dirty ? C_ACCENT : C_HOVER);
-    gui_text(x + w - 200u, y + 13u,
-             g_viewer_editing ? "Save" : "Edit", 38u, 0, C_TEXT);
-    if (g_viewer_editing) {
-        gui_round_rect(x + w - 152u, y + 6u, 42u, 28u, 6u, C_LINE);
-        gui_box(x + w - 151u, y + 7u, 40u, 26u, 5u, C_LINE, C_SURFACE);
-        gui_text(x + w - 147u, y + 13u, "Cancel", 34u, 0, C_MUTED);
-    }
-    gui_cross(x + w - 30u, y + 15u, C_DANGER);
+    gui_box(x, y, w, h, 8u, C_LINE, C_FIELD);
+
+    /* ---- header ---- */
+    gui_round_rect(x + 1u, y + 1u, w - 2u, 38u, 7u, C_TITLE);
+    gui_fill(x + 1u, y + 24u, w - 2u, 16u, C_TITLE);
     gui_fill(x + 1u, y + 40u, w - 2u, 1u, C_LINE);
+    gui_round_rect(x + 16u, y + 15u, 9u, 9u, 4u,
+                   g_viewer_dirty ? C_ACCENT :
+                   (g_viewer_editing ? gui_color(86u, 170u, 214u) : C_LINE));
+    name_w = gui_text_width(g_viewer_name, 1);
+    if (name_w > w - 380u)
+        name_w = w - 380u;
+    gui_text(x + 34u, y + 11u, g_viewer_name, name_w, 1, C_TEXT);
+    ext = fm_ext_of(g_viewer_name);
+    if (ext[0]) {
+        char tag[8];
+        uint32_t k, tw;
+        for (k = 0u; ext[k] && k < 5u; ++k)
+            tag[k] = (ext[k] >= 'a' && ext[k] <= 'z') ? (char)(ext[k] - 32) : ext[k];
+        tag[k] = '\0';
+        tw = gui_text_width(tag, 0) + 14u;
+        gui_round_rect(x + 34u + name_w + 10u, y + 10u, tw, 20u, 5u, C_HOVER);
+        gui_text(x + 34u + name_w + 17u, y + 12u, tag, tw, 0, C_MUTED);
+    }
+    fm_ed_button(x, y, w, 2, "Find", 0, g_ed_find_on);
+    if (g_viewer_editing) {
+        fm_ed_button(x, y, w, 1, "Revert", 0, 0);
+        fm_ed_button(x, y, w, 0, "Save", g_viewer_dirty, 0);
+    } else {
+        fm_ed_button(x, y, w, 0, "Edit", 0, 0);
+    }
+    gui_cross(x + w - 28u, y + 15u, C_DANGER);
+
+    /* ---- gutter ---- */
+    gui_fill(x + 1u, y + 41u, 44u, h - 71u, C_SIDEBAR);
+    gui_fill(x + 45u, y + 41u, 1u, h - 71u, C_LINE);
+
+    /* ---- status bar ---- */
     gui_fill(x + 1u, y + h - 30u, w - 2u, 29u, C_TITLE);
+    gui_fill(x + 1u, y + h - 30u, w - 2u, 1u, C_LINE);
     {
-        char status[48];
-        uint32_t i, line = 1u, col = 1u;
-        for (i = 0u; i < g_viewer_cursor && g_viewer_text[i]; ++i) {
-            if (g_viewer_text[i] == '\n') {
-                ++line;
-                col = 1u;
-            } else if (g_viewer_text[i] != '\r') {
-                ++col;
+        char status[24];
+        uint32_t k, ln = 1u, col = 1u, bar;
+        static uint32_t lc_ver = 0xFFFFFFFFu, lc_cur, lc_ln, lc_col;
+        if (lc_ver == g_ed_ver && lc_cur == g_viewer_cursor) {
+            ln = lc_ln;
+            col = lc_col;
+        } else {
+            for (k = 0u; k < g_viewer_cursor && g_viewer_text[k]; ++k) {
+                if (g_viewer_text[k] == '\n') {
+                    ++ln;
+                    col = 1u;
+                } else if (g_viewer_text[k] != '\r') {
+                    ++col;
+                }
             }
+            lc_ver = g_ed_ver;
+            lc_cur = g_viewer_cursor;
+            lc_ln = ln;
+            lc_col = col;
         }
-        gui_text(x + 18u, y + h - 22u, "Ln", 18u, 0, C_MUTED);
-        gui_format_uint(line, "", status);
-        gui_text(x + 39u, y + h - 22u, status, 26u, 0, C_TEXT);
-        gui_text(x + 76u, y + h - 22u, "Col", 24u, 0, C_MUTED);
+        cursor_line = ln;
+        gui_round_rect(x + 14u, y + h - 24u, 46u, 18u, 5u,
+                       g_viewer_editing ? C_ACCENT : C_HOVER);
+        gui_text_centered(x + 14u, y + h - 23u, 46u,
+                          g_viewer_editing ? "EDIT" : "VIEW", 0,
+                          g_viewer_editing ? C_TEXT : C_MUTED);
+        if (!g_stream) {
+        gui_text(x + 74u, y + h - 22u, "Ln", 18u, 0, C_MUTED);
+        gui_format_uint(ln, "", status);
+        gui_text(x + 94u, y + h - 22u, status, 40u, 0, C_TEXT);
+        gui_text(x + 138u, y + h - 22u, "Col", 24u, 0, C_MUTED);
         gui_format_uint(col, "", status);
-        gui_text(x + 103u, y + h - 22u, status, 30u, 0, C_TEXT);
-        gui_text(x + 150u, y + h - 22u,
-                 g_viewer_dirty ? "Unsaved" : (g_viewer_editing ? "Editing" : (g_viewer_truncated ? "Read only (first 16 KB)" : "Read only")),
-                 w - 250u, 0, g_viewer_dirty ? C_ACCENT : C_MUTED);
-        if (g_viewer_editing)
-            gui_text(x + w - 82u, y + h - 22u, "Ctrl+S", 60u, 0, C_MUTED);
-        cursor_line = line;
+        gui_text(x + 164u, y + h - 22u, status, 40u, 0, C_TEXT);
+        }
+        {
+            char selt[24];
+            uint32_t ss, se;
+            int hs = fm_ed_sel(&ss, &se);
+            if (hs)
+                gui_format_uint(se - ss, se - ss == 1u ? " char selected" : " chars selected", selt);
+            char big[40], pct[16];
+            if (g_stream) {
+                uint32_t at = g_stream_off + g_stream_vis;
+                gui_format_uint((at >> 8) * 100u / ((g_stream_size >> 8) | 1u),
+                                "%", pct);
+                strcpy(big, "Large file, read only  ");
+                strcat(big, pct);
+            }
+            gui_text(x + (g_stream ? 74u : 214u), y + h - 22u,
+                     hs ? selt : (g_stream ? big : (g_viewer_dirty ? "Unsaved changes" :
+                     (g_viewer_truncated ? "Read only" : "Saved"))),
+                     w > 520u ? w - 480u : 60u, 0,
+                     hs || g_viewer_dirty ? C_ACCENT : C_MUTED);
+        }
+        if (g_stream)
+            text_len = g_stream_size;
+        fm_fmt_size(text_len, status);
+        gui_text(x + w - 80u, y + h - 22u, status, 70u, 0, C_MUTED);
+        bar = (text_len >> 10) * 56u / (FILE_MANAGER_CONTENT_MAX >> 10);
+        if (bar > 56u)
+            bar = 56u;
+        gui_round_rect(x + w - 146u, y + h - 17u, 56u, 5u, 2u, C_FIELD);
+        if (bar)
+            gui_round_rect(x + w - 146u, y + h - 17u, bar, 5u, 2u,
+                           bar > 50u ? C_DANGER : C_ACCENT);
     }
 
-    file_manager_viewer_cursor_position(g_viewer_cursor, w - 70u,
-                                        &cursor_row, &cursor_x);
+    {
+        static uint32_t cp_ver = 0xFFFFFFFFu, cp_cur, cp_w, cp_row, cp_x;
+        if (cp_ver == g_ed_ver && cp_cur == g_viewer_cursor && cp_w == w) {
+            cursor_row = cp_row;
+            cursor_x = cp_x;
+        } else {
+            file_manager_viewer_cursor_position(g_viewer_cursor, w - 70u,
+                                                &cursor_row, &cursor_x);
+            cp_ver = g_ed_ver;
+            cp_cur = g_viewer_cursor;
+            cp_w = w;
+            cp_row = cursor_row;
+            cp_x = cursor_x;
+        }
+    }
+    has_sel = fm_ed_sel(&sel_s, &sel_e);
 
     if (!g_viewer_text[0])
         gui_text_centered(x, y + h / 2u, w, "Empty file", 0, C_MUTED);
 
     /* wrap into lines; draw the ones that are on screen */
-    for (i = 0u; ; ++i) {
+    cache_ok = g_lines_valid && g_lines_w == w;
+    if (cache_ok)
+        g_viewer_lines = g_lines_total;
+    i = 0u;
+    if (cache_ok && g_viewer_scroll) {
+        static uint32_t rs_ver = 0xFFFFFFFFu, rs_w, rs_scroll, rs_idx, rs_lg, rs_row;
+        if (!(rs_ver == g_ed_ver && rs_w == w && rs_scroll == g_viewer_scroll)) {
+            fm_ed_row_start(g_viewer_scroll, w - 70u, &rs_idx, &rs_lg, &rs_row);
+            rs_ver = g_ed_ver;
+            rs_w = w;
+            rs_scroll = g_viewer_scroll;
+        }
+        i = rs_idx;
+        line = rs_row;
+        logical_line = rs_lg;
+        row_start = rs_idx;
+        draw_line_number = rs_idx == 0u || g_viewer_text[rs_idx - 1u] == '\n';
+    }
+    for (; ; ++i) {
         char ch = g_viewer_text[i];
+        if (cache_ok && line >= g_viewer_scroll + rows) {
+            early = 1;
+            break;
+        }
         uint32_t advance;
         if (ch == '\r')
             continue;
@@ -1406,15 +4215,35 @@ static void file_manager_draw_viewer(void)
             buffer[n] = '\0';
             if (line >= g_viewer_scroll && line < g_viewer_scroll + rows) {
                 uint32_t text_y = y + 50u + (line - g_viewer_scroll) * 18u;
-                if (line == cursor_row)
-                    gui_fill(x + 42u, text_y - 2u, w - 54u,
-                                          18u, C_HOVER);
-                if (draw_line_number) {
+                if (line == cursor_row) {
+                    gui_fill(x + 46u, text_y - 2u, w - 62u, 18u, C_HOVER);
+                    gui_fill(x + 43u, text_y - 2u, 2u, 18u, C_ACCENT);
+                }
+                if (has_sel) {
+                    uint32_t sa = sel_s > row_start ? sel_s : row_start;
+                    uint32_t sb = sel_e < i ? sel_e : i;
+                    int nl = ch == '\n' && sel_s <= i && sel_e > i;
+                    if (sa >= sb)
+                        sa = sb = i;
+                    if (sa < sb || nl) {
+                        uint32_t p0 = fm_ed_span(row_start, sa);
+                        uint32_t p1 = fm_ed_span(row_start, sb) + (nl ? 6u : 0u);
+                        if (p1 > p0)
+                            gui_fill(x + 52u + p0, text_y - 1u, p1 - p0, 16u,
+                                     gui_color(58u, 40u, 108u));
+                    }
+                }
+                if (line == g_viewer_scroll)
+                    g_stream_vis = row_start;
+                if (draw_line_number && !g_stream) {
+                    uint32_t nw;
                     gui_format_uint(logical_line, "", number);
-                    gui_text(x + 10u, text_y, number, 28u, 0,
+                    nw = gui_text_width(number, 0);
+                    gui_text(x + 38u - (nw < 30u ? nw : 30u), text_y, number,
+                             32u, 0,
                              logical_line == cursor_line ? C_ACCENT : C_MUTED);
                 }
-                gui_text(x + 52u, text_y, buffer, w - 70u, 0, C_TEXT);
+                fm_ed_draw_runs(x + 52u, text_y, buffer, bidx, w - 70u);
             }
             ++line;
             n = 0u;
@@ -1424,55 +4253,560 @@ static void file_manager_draw_viewer(void)
             if (ch == '\n') {
                 ++logical_line;
                 draw_line_number = 1;
+                row_start = i + 1u;
                 continue;
             }
             draw_line_number = 0;
+            row_start = i;
         }
+        bidx[n] = i;
         buffer[n++] = ch;
         used += advance;
     }
-    g_viewer_lines = line;
-    gui_chevron(x + w - 98u, y + 17u, 2, g_viewer_scroll ? C_TEXT : C_LINE);
-    gui_chevron(x + w - 66u, y + 17u, 3,
-                g_viewer_scroll + rows < g_viewer_lines ? C_TEXT : C_LINE);
-    if (g_viewer_editing) {
+    if (!early) {
+        g_viewer_lines = line;
+        g_lines_total = line;
+        g_lines_valid = 1;
+        g_lines_w = w;
+    }
+
+    /* ---- scrollbar ---- */
+    track_y = y + 46u;
+    track_h = h - 82u;
+    if (g_viewer_lines > rows || g_stream) {
+        uint32_t th = g_stream ? 24u : track_h * rows / g_viewer_lines, span, ty;
+        if (th < 24u)
+            th = 24u;
+        span = track_h - th;
+        if (g_stream)
+            ty = span * ((g_stream_off + g_stream_vis) >> 8) /
+                 ((g_stream_size >> 8) | 1u);
+        else
+            ty = span * g_viewer_scroll / (g_viewer_lines - rows);
+        gui_round_rect(x + w - 11u, track_y, 5u, track_h, 2u, C_TITLE);
+        gui_round_rect(x + w - 11u, track_y + (ty > span ? span : ty), 5u, th,
+                       2u, C_MUTED);
+    }
+
+    if (g_viewer_editing || g_ed_find_on) {
         if (cursor_row >= g_viewer_scroll && cursor_row < g_viewer_scroll + rows)
             gui_fill(x + 52u + cursor_x,
                 y + 49u + (cursor_row - g_viewer_scroll) * 18u,
                 2u, 15u, C_ACCENT);
     }
+
+    /* ---- find / replace / go to bar, floats over the top right ---- */
+    if (g_ed_find_on) {
+        uint32_t pw = g_ed_bar_mode == 1 ? 330u : 290u;
+        uint32_t ph = g_ed_bar_mode == 1 ? 66u : 34u;
+        uint32_t fx = x + w - pw - 22u, fy = y + 48u, row;
+        char fb[40], hint[24];
+        gui_round_rect(fx + 2u, fy + 3u, pw, ph, 8u, C_SHADOW);
+        gui_box(fx, fy, pw, ph, 8u, g_ed_find_miss ? C_DANGER : C_ACCENT, C_TITLE);
+        for (row = 0u; row < (g_ed_bar_mode == 1 ? 2u : 1u); ++row) {
+            const char *lab = g_ed_bar_mode == 2 ? "Go to" : (row ? "Replace" : "Find");
+            const char *buf = row ? g_ed_rep : g_ed_find;
+            uint32_t len = row ? g_ed_rep_len : g_ed_find_len, k;
+            int active = g_ed_bar_mode != 1 || (int)row == g_ed_bar_field;
+            for (k = 0u; k < len && k < 30u; ++k)
+                fb[k] = buf[k];
+            if (active)
+                fb[k++] = '_';
+            fb[k] = '\0';
+            gui_text(fx + 12u, fy + 9u + row * 28u, lab, 50u, 1,
+                     active ? C_ACCENT : C_MUTED);
+            gui_text(fx + 66u, fy + 9u + row * 28u, fb, 140u, 0, C_TEXT);
+        }
+        if (g_ed_bar_mode == 2) {
+            gui_format_uint(g_ed_goto_max, " lines", hint);
+            gui_text(fx + 206u, fy + 9u, g_ed_find_miss ? "no such line" : hint,
+                     76u, 0, g_ed_find_miss ? C_DANGER : C_MUTED);
+        } else {
+            gui_text(fx + pw - 84u, fy + 9u,
+                     g_ed_find_miss ? "no match" : "Enter: next", 76u, 0,
+                     g_ed_find_miss ? C_DANGER : C_MUTED);
+            if (g_ed_bar_mode == 1)
+                gui_text(fx + pw - 84u, fy + 37u, "Enter: swap", 76u, 0, C_MUTED);
+        }
+    }
+
+    if (g_ed_menu_open) {
+        uint32_t mx = g_ed_menu_x, my = g_ed_menu_y;
+        int k;
+        gui_round_rect(mx + 3u, my + 4u, 156u, 112u, 8u, C_SHADOW);
+        gui_box(mx, my, 156u, 112u, 8u, C_LINE, C_TITLE);
+        for (k = 0; k < 4; ++k) {
+            int on = fm_ed_menu_enabled(k);
+            uint32_t iy = my + 4u + (uint32_t)k * 26u;
+            gui_text(mx + 14u, iy + 5u, g_ed_menu_label[k], 80u, 0,
+                     on ? C_TEXT : C_MUTED);
+            gui_text(mx + 156u - 12u - gui_text_width(g_ed_menu_hint[k], 0),
+                     iy + 5u, g_ed_menu_hint[k], 60u, 0, C_MUTED);
+        }
+    }
+}
+
+/* ================= ZIP: strip, extract, open from archive ================= */
+static const char *fm_zip_paste_out(const char *zf, const char *zi,
+                                    const char *name)
+{
+    char dest[256];
+    int kind;
+
+    if (fm_zip_open(zf, 0) < 0)
+        return "Cannot open archive";
+    kind = fm_zip_kind(zi);
+    if (!kind)
+        return "Item no longer exists";
+    if (file_manager_free_name(name, kind == 2, dest, sizeof(dest)) < 0)
+        return "Could not choose a name";
+    (void)fm_zip_extract_to(zi, g_file_manager_path, fm_base(dest), 0);
+    if (g_zip_bad) {
+        (void)file_manager_remove_tree(dest);
+        return g_zip_err[0] ? g_zip_err : "Extract failed";
+    }
+    fm_undo_add(dest, NULL);
+    return NULL;
+}
+
+static void fm_zip_btn(uint32_t cx, uint32_t cw, int which, uint32_t *bx,
+                       uint32_t *bw)
+{
+    uint32_t w0 = 92u, w1 = 132u, right = cx + cw - 22u;
+    if (which == 0) {
+        *bw = w0;
+        *bx = right - w0;
+    } else {
+        *bw = w1;
+        *bx = right - w0 - 8u - w1;
+    }
+}
+
+static void fm_zip_strip_draw(uint32_t cx, uint32_t y, uint32_t cw)
+{
+    uint32_t bx, bw, bx1, bw1;
+    char info[96], a[24];
+
+    fm_zip_btn(cx, cw, 0, &bx, &bw);
+    fm_zip_btn(cx, cw, 1, &bx1, &bw1);
+    gui_round_rect(cx + 6u, y + 1u, cw - 28u, 26u, 6u, C_FIELD);
+    gui_round_rect(cx + 14u, y + 6u, 34u, 16u, 4u, C_ACCENT);
+    gui_text_centered(cx + 14u, y + 7u, 34u, "ZIP", 1, gui_color(255u, 255u, 255u));
+    strcpy(info, fm_base(g_zip_file));
+    strcat(info, "   ");
+    gui_format_uint(g_zip_total, " items", a);
+    strcat(info, a);
+    strcat(info, "   ");
+    gui_format_uint(g_zip_size / 1024u, " KB", a);
+    strcat(info, a);
+    gui_text(cx + 56u, y + 7u, info, bx1 > cx + 64u ? bx1 - cx - 64u : 40u, 0,
+             C_TEXT);
+    gui_box(bx1, y + 3u, bw1, 22u, 5u, C_ACCENT, C_SELECT);
+    gui_text_centered(bx1, y + 7u, bw1, "Extract selected", 0, C_TEXT);
+    gui_box(bx, y + 3u, bw, 22u, 5u, C_ACCENT, C_SELECT);
+    gui_text_centered(bx, y + 7u, bw, "Extract all", 0, C_TEXT);
+}
+
+static void fm_zip_report(const char *verb)
+{
+    char a[24], b[24];
+    if (g_zip_bad) {
+        gui_format_uint((uint32_t)g_zip_ok, " ok, ", a);
+        gui_format_uint((uint32_t)g_zip_bad, " failed", b);
+        strcpy(g_file_manager_status, a);
+        strcat(g_file_manager_status, b);
+    } else if (g_zip_skip) {
+        gui_format_uint((uint32_t)g_zip_ok, " done, ", a);
+        gui_format_uint((uint32_t)g_zip_skip, " skipped", b);
+        strcpy(g_file_manager_status, a);
+        strcat(g_file_manager_status, b);
+    } else {
+        gui_format_uint((uint32_t)g_zip_ok, verb, a);
+        strcpy(g_file_manager_status, a);
+    }
+}
+
+/* zip's folder and its name without ".zip" */
+static void fm_zip_split(char *dir, char *stem)
+{
+    const char *leaf = fm_base(g_zip_file);
+    uint32_t n = (uint32_t)(leaf - g_zip_file), l = (uint32_t)strlen(leaf);
+    memcpy(dir, g_zip_file, n);
+    dir[n] = '\0';
+    if (n > 1u)
+        dir[n - 1u] = '\0';
+    if (l > 4u)
+        l -= 4u;
+    if (l >= FS_NAME_MAX)
+        l = FS_NAME_MAX - 1u;
+    memcpy(stem, leaf, l);
+    stem[l] = '\0';
+}
+
+/* ---- background extraction: a job that advances a little per idle tick ---- */
+#define FM_JOB_SEL 256u
+static struct {
+    int active;
+    int all, merge;
+    char zip[256], root[256], inner[256], parent[256];
+    char sel[FM_JOB_SEL][FS_NAME_MAX];
+    uint32_t nsel, pos, idx, strip;
+    uint32_t total_bytes, done_bytes, pct;
+    int ok, skip, bad;
+    char cur[FS_NAME_MAX];
+} g_job;
+
+static int fm_job_match(const char *name)
+{
+    const char *rest = name;
+    uint32_t il = (uint32_t)strlen(g_job.inner), c, k;
+
+    if (il) {
+        if (strncmp(name, g_job.inner, il) != 0 || name[il] != '/')
+            return 0;
+        rest = name + il + 1u;
+    }
+    if (!*rest)
+        return 0;
+    if (g_job.all)
+        return 1;
+    for (c = 0; rest[c] && rest[c] != '/'; ++c)
+        ;
+    for (k = 0; k < g_job.nsel; ++k)
+        if (strlen(g_job.sel[k]) == c && memcmp(g_job.sel[k], rest, c) == 0)
+            return 1;
+    return 0;
+}
+
+static uint32_t fm_job_percent(void)
+{
+    if (g_job.total_bytes) {
+        uint32_t d = g_job.done_bytes, t = g_job.total_bytes;
+        while (t > 0x00FFFFFFu) {       /* keep d * 100 inside 32 bits */
+            t >>= 8;
+            d >>= 8;
+        }
+        return t ? d * 100u / t : 100u;
+    }
+    return g_zip_total ? g_job.idx * 100u / g_zip_total : 100u;
+}
+
+static void fm_job_finish(const char *msg)
+{
+    g_job.active = 0;
+    g_zip_ok = g_job.ok;
+    g_zip_skip = g_job.skip;
+    g_zip_bad = g_job.bad;
+    if (msg)
+        strcpy(g_file_manager_status, msg);
+    else
+        fm_zip_report(" files extracted");
+    /* the folder next to the archive is on screen: show the new files */
+    if (!g_zip_mode && strcmp(g_file_manager_path, g_job.parent) == 0)
+        file_manager_refresh();
+}
+
+static void fm_job_start(int all)
+{
+    char dir[256], stem[FS_NAME_MAX];
+    fs_stat_t st;
+    uint32_t pos, idx;
+    int k;
+
+    if (g_job.active) {
+        strcpy(g_file_manager_status, "Extraction already running");
+        return;
+    }
+    memset(&g_job.ok, 0, 3 * sizeof(int));
+    g_job.nsel = 0;
+    g_job.all = all;
+    if (!all) {
+        fm_collect(NULL);
+        if (!g_ops_n) {
+            strcpy(g_file_manager_status, "Select items first");
+            return;
+        }
+        if ((uint32_t)g_ops_n > FM_JOB_SEL) {
+            strcpy(g_file_manager_status, "Select at most 256 items");
+            return;
+        }
+        for (k = 0; k < g_ops_n; ++k)
+            strcpy(g_job.sel[g_job.nsel++], g_ops_name[k]);
+    }
+    strcpy(g_job.zip, g_zip_file);
+    strcpy(g_job.inner, all ? "" : g_zip_inner);
+    if (fm_zip_open(g_job.zip, 0) < 0) {
+        strcpy(g_file_manager_status, g_zip_err);
+        return;
+    }
+    fm_zip_split(dir, stem);
+    strcpy(g_job.parent, dir);
+    if (all) {
+        if (file_manager_free_name_in(dir, stem, 1, g_job.root,
+                                      sizeof(g_job.root)) < 0) {
+            strcpy(g_file_manager_status, "Could not choose a name");
+            return;
+        }
+        if (fs_mkdir(g_job.root) < 0) {
+            strcpy(g_file_manager_status, "Cannot create folder");
+            return;
+        }
+    } else {
+        if (file_manager_make_child_path(dir, stem, g_job.root,
+                                         sizeof(g_job.root)) < 0)
+            return;
+        if (fs_stat(g_job.root, &st) < 0 && fs_mkdir(g_job.root) < 0) {
+            strcpy(g_file_manager_status, "Cannot create folder");
+            return;
+        }
+    }
+    g_job.merge = !all;
+    g_job.strip = g_job.inner[0] ? (uint32_t)strlen(g_job.inner) + 1u : 0u;
+    /* size of the work, for the progress bar */
+    g_job.total_bytes = g_job.done_bytes = 0;
+    pos = g_zip_cd_off;
+    for (idx = 0; idx < g_zip_total; ++idx) {
+        if (fm_zip_ent(&pos, &g_ze) < 0)
+            break;
+        if (g_ze.name[0] && fm_job_match(g_ze.name) &&
+            g_ze.name[strlen(g_ze.name) - 1u] != '/' &&
+            g_job.total_bytes + g_ze.usize >= g_job.total_bytes)
+            g_job.total_bytes += g_ze.usize;
+    }
+    g_job.pos = g_zip_cd_off;
+    g_job.idx = 0;
+    g_job.pct = 0;
+    g_job.cur[0] = '\0';
+    g_job.active = 1;
+    strcpy(g_file_manager_status, "Extracting...");
+}
+
+static void fm_zip_extract_all(void)
+{
+    fm_job_start(1);
+}
+
+static void fm_zip_extract_selected(void)
+{
+    fm_job_start(0);
+}
+
+static void fm_job_cancel(void)
+{
+    if (g_job.active)
+        fm_job_finish("Extraction cancelled");
+}
+
+/* one slice of work (about 256 KB of output); 1 when the screen needs a
+ * redraw (percentage changed or finished) */
+static int fm_job_step(void)
+{
+    uint32_t budget = 256u * 1024u, rl, bl, before;
+    char dest[256];
+    fs_stat_t st;
+
+    if (!g_job.active)
+        return 0;
+    before = g_job.pct;
+    if (fm_zip_open(g_job.zip, 1) < 0) {
+        fm_job_finish(g_zip_err[0] ? g_zip_err : "Cannot read archive");
+        return 1;
+    }
+    rl = (uint32_t)strlen(g_job.root);
+    bl = rl > 1u ? rl + 1u : 1u;
+    while (g_job.idx < g_zip_total && budget) {
+        const char *name, *tail;
+        uint32_t tl;
+        int isdir;
+        if (fm_zip_ent(&g_job.pos, &g_ze) < 0) {
+            g_job.idx = g_zip_total;
+            break;
+        }
+        ++g_job.idx;
+        name = g_ze.name;
+        if (!name[0] || !fm_job_match(name))
+            continue;
+        if (fm_zip_unsafe(name)) {
+            ++g_job.bad;
+            continue;
+        }
+        tail = name + g_job.strip;
+        tl = (uint32_t)strlen(tail);
+        if (bl + tl >= sizeof(dest)) {
+            ++g_job.bad;
+            continue;
+        }
+        strcpy(dest, g_job.root);
+        if (rl > 1u)
+            strcat(dest, "/");
+        strcat(dest, tail);
+        isdir = dest[strlen(dest) - 1u] == '/';
+        fm_zip_mkparents(dest, bl);
+        if (isdir) {
+            dest[strlen(dest) - 1u] = '\0';
+            if (fs_stat(dest, &st) < 0)
+                (void)fs_mkdir(dest);
+            continue;
+        }
+        {
+            const char *leaf = fm_base(dest);
+            strncpy(g_job.cur, leaf, FS_NAME_MAX - 1u);
+            g_job.cur[FS_NAME_MAX - 1u] = '\0';
+        }
+        if (g_job.merge && fs_stat(dest, &st) == 0) {
+            ++g_job.skip;
+        } else if (fm_zip_extract_ent(&g_ze, dest) == 0) {
+            ++g_job.ok;
+        } else {
+            ++g_job.bad;
+        }
+        g_job.done_bytes += g_ze.usize;
+        budget = g_ze.usize + 512u >= budget ? 0u : budget - g_ze.usize - 512u;
+    }
+    g_job.pct = fm_job_percent();
+    if (g_job.idx >= g_zip_total) {
+        g_job.pct = 100u;
+        fm_job_finish(g_job.bad && g_zip_err[0] ? g_zip_err : NULL);
+        return 1;
+    }
+    return g_job.pct != before;
+}
+
+/* progress bar in the status bar, with a Cancel button */
+static void fm_job_cancel_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h,
+                               uint32_t *bx, uint32_t *by)
+{
+    *bx = x + w - 18u - 120u - 80u;
+    *by = y + h - 34u;
+}
+
+static void fm_job_draw(uint32_t x, uint32_t y, uint32_t w, uint32_t h)
+{
+    uint32_t bx, by, bar_w = 150u, fill;
+    char pct[16];
+
+    gui_text(x + 18u, y + h - 30u, "Extracting", 80u, 0, C_TEXT);
+    gui_round_rect(x + 98u, y + h - 27u, bar_w, 10u, 5u, C_FIELD);
+    fill = bar_w * g_job.pct / 100u;
+    if (fill > 0u)
+        gui_round_rect(x + 98u, y + h - 27u, fill < 10u ? 10u : fill, 10u, 5u,
+                       C_ACCENT);
+    gui_format_uint(g_job.pct, "%", pct);
+    gui_text(x + 98u + bar_w + 8u, y + h - 30u, pct, 50u, 0, C_TEXT);
+    {
+        uint32_t nx = x + 98u + bar_w + 56u;
+        fm_job_cancel_rect(x, y, w, h, &bx, &by);
+        if (bx > nx + 20u)
+            gui_text(nx, y + h - 30u, g_job.cur, bx - nx - 10u, 0, C_MUTED);
+    }
+    gui_box(bx, by, 70u, 24u, 5u, C_DANGER, C_SELECT);
+    gui_text_centered(bx, by + 4u, 70u, "Cancel", 0, C_TEXT);
+}
+
+static int fm_job_click(int mx, int my, uint32_t x, uint32_t y, uint32_t w,
+                        uint32_t h)
+{
+    uint32_t bx, by;
+    if (!g_job.active)
+        return 0;
+    fm_job_cancel_rect(x, y, w, h, &bx, &by);
+    if (mx >= (int)bx && mx < (int)(bx + 70u) && my >= (int)by &&
+        my < (int)(by + 24u)) {
+        fm_job_cancel();
+        return 1;
+    }
+    return 0;
+}
+
+static int fm_zip_strip_click(int mx, int my, uint32_t cx, uint32_t y,
+                              uint32_t cw)
+{
+    uint32_t bx, bw;
+    if (!g_zip_mode || my < (int)y || my >= (int)(y + 28u))
+        return 0;
+    fm_zip_btn(cx, cw, 0, &bx, &bw);
+    if (mx >= (int)bx && mx < (int)(bx + bw)) {
+        fm_zip_extract_all();
+        return 1;
+    }
+    fm_zip_btn(cx, cw, 1, &bx, &bw);
+    if (mx >= (int)bx && mx < (int)(bx + bw))
+        fm_zip_extract_selected();
+    return 1;
 }
 
 static void file_manager_open_viewer(const fs_dirent_t *entry)
 {
     char path[256];
-    int fd, length;
+    uint32_t length = 0;
+    int rc;
 
     if (file_manager_make_child_path(g_file_manager_path, entry->name,
                                      path, sizeof(path)) < 0)
         return;
-    fd = fs_open(path);
-    length = fd < 0 ? -1 : fs_read(fd, g_viewer_text,
-                                   FILE_MANAGER_CONTENT_MAX - 1);
-    if (length < 0) {
-        strcpy(g_file_manager_status, "Cannot open file");
+    if (g_zip_mode) {
+        char full[256], tmp[256];
+        strcpy(full, g_zip_inner);
+        if (full[0])
+            strcat(full, "/");
+        strcat(full, entry->name);
+        if (fm_zip_open(g_zip_file, 0) < 0 ||
+            fm_zip_to_temp(full, entry->name, tmp, sizeof(tmp)) < 0) {
+            strcpy(g_file_manager_status, g_zip_err[0] ? g_zip_err : "Cannot extract");
+            return;
+        }
+        if (fm_is_zip_name(entry->name)) {
+            (void)file_manager_navigate(tmp, 1);
+            return;
+        }
+        strcpy(path, tmp);
+    } else if (fm_is_zip_name(entry->name)) {
+        if (file_manager_navigate(path, 1) == 0)
+            return;
+    }
+    if (wallpaper_is_image_name(entry->name)) {
+        if (image_viewer_open(path) == 0)
+            return;
+        strncpy(g_file_manager_status,
+                image_viewer_error()[0] ? image_viewer_error() : "Cannot open image",
+                sizeof(g_file_manager_status) - 1u);
+        g_file_manager_status[sizeof(g_file_manager_status) - 1u] = '\0';
         return;
     }
-    g_viewer_text[length] = '\0';
-    g_viewer_truncated = entry->size > (uint32_t)length;
     strcpy(g_viewer_name, entry->name);
     strcpy(g_viewer_path, path);
+    g_stream = 0;
+    if (entry->size >= FILE_MANAGER_CONTENT_MAX) {
+        g_stream = 1;
+        g_stream_size = entry->size;
+        if (fm_stream_load(0u) < 0) {
+            g_stream = 0;
+            strcpy(g_file_manager_status, "Cannot open file");
+            return;
+        }
+        g_viewer_truncated = 1;
+        length = 0;
+        rc = 0;
+    } else {
+        rc = app_file_load_text(path, g_viewer_text, sizeof(g_viewer_text), &length);
+        if (rc < 0) {
+            strcpy(g_file_manager_status, "Cannot open file");
+            return;
+        }
+        g_viewer_truncated = rc > 0 || entry->size > length;
+    }
     g_viewer_editing = 0;
     g_viewer_dirty = 0;
-    g_viewer_cursor = (uint32_t)length;
+    g_viewer_cursor = g_stream ? 0u : length;
     g_viewer_scroll = 0u;
     g_viewer_lines = 0u;
     g_viewer_open = 1;
+    fm_ed_reset();
 }
 
 static void file_manager_viewer_save(void)
 {
-    if (fs_write(g_viewer_path, g_viewer_text) == 0) {
+    if (app_file_save_text(g_viewer_path, g_viewer_text) == 0) {
         g_viewer_dirty = 0;
         g_viewer_editing = 0;
         strcpy(g_file_manager_status, "File saved");
@@ -1481,53 +4815,802 @@ static void file_manager_viewer_save(void)
     }
 }
 
+/* rows (after wrapping) of the logical line that starts at `start` */
+static uint32_t fm_ed_line_rows(uint32_t start, uint32_t width, uint32_t *end)
+{
+    uint32_t i = start, used = 0u, rows = 1u, n = 0u;
+    for (;; ++i) {
+        char ch = g_viewer_text[i];
+        uint32_t adv;
+        if (!ch || ch == '\n')
+            break;
+        if (ch == '\r')
+            continue;
+        if (ch == '\t')
+            ch = ' ';
+        if (ch < 32 || ch > 126)
+            ch = '?';
+        adv = ui_regular_width[gui_glyph_index(ch)];
+        if ((used && used + adv > width) || n + 1u >= 256u) {
+            ++rows;
+            used = 0u;
+            n = 0u;
+        }
+        used += adv;
+        ++n;
+    }
+    *end = i;
+    return rows;
+}
+
+/* swap `del` bytes at `pos` for `n` new ones and keep the row count right by
+ * re-counting only the lines the change touches */
+static void fm_ed_splice(uint32_t pos, uint32_t del, const char *ins,
+                         uint32_t n, uint32_t length)
+{
+    uint32_t width = g_lines_w > 70u ? g_lines_w - 70u : 1u;
+    uint32_t ls = pos, le = pos + del, p, end, before = 0u, after = 0u;
+    int track = g_lines_valid;
+
+    if (track) {
+        while (ls && g_viewer_text[ls - 1u] != '\n')
+            --ls;
+        while (le < length && g_viewer_text[le] != '\n')
+            ++le;
+        for (p = ls;;) {
+            before += fm_ed_line_rows(p, width, &end);
+            if (end >= le)
+                break;
+            p = end + 1u;
+        }
+    }
+    memmove(g_viewer_text + pos + n, g_viewer_text + pos + del,
+            length - pos - del + 1u);
+    memcpy(g_viewer_text + pos, ins, n);
+    if (track) {
+        le = le + n - del;
+        for (p = ls;;) {
+            after += fm_ed_line_rows(p, width, &end);
+            if (end >= le)
+                break;
+            p = end + 1u;
+        }
+        g_lines_total = g_lines_total - before + after;
+    }
+}
+
+/* drop the older half of the undo log to make room */
+static void fm_edu_trim(void)
+{
+    uint32_t k = g_edu_n / 2u, shift, i;
+    if (!k)
+        k = 1u;
+    if (k >= g_edu_n) {
+        g_edu_n = g_edu_used = 0u;
+        return;
+    }
+    shift = g_edu[k].off;
+    memmove(g_edu_arena, g_edu_arena + shift, g_edu_used - shift);
+    for (i = k; i < g_edu_n; ++i) {
+        g_edu[i - k] = g_edu[i];
+        g_edu[i - k].off -= shift;
+    }
+    g_edu_n -= k;
+    g_edu_used -= shift;
+}
+
+/* the one place the text changes: swap `del` bytes at `pos` for `n` new ones
+ * and remember how to undo it; consecutive typing / deleting joins one step */
+static int fm_ed_replace(uint32_t pos, uint32_t del, const char *ins,
+                         uint32_t n, int kind)
+{
+    uint32_t length = (uint32_t)fm_ed_len();
+    int merged = 0, chain = g_ed_chain;
+    fm_edu_t *u;
+
+    g_ed_chain = 0;
+    if (pos > length)
+        return -1;
+    if (del > length - pos)
+        del = length - pos;
+    if (length - del + n >= FILE_MANAGER_CONTENT_MAX) {
+        strcpy(g_file_manager_status, "File is full (2 MB)");
+        return -1;
+    }
+    if (g_edu_n && !chain) {
+        u = &g_edu[g_edu_n - 1u];
+        if (kind < 4 && kind == u->kind) {
+            if (!del && n && !u->rem_len && pos == u->pos + u->ins_len) {
+                u->ins_len += n;
+                merged = 1;
+            } else if (kind == 2 && !n && !u->ins_len && pos + del == u->pos &&
+                       u->off + u->rem_len == g_edu_used &&
+                       g_edu_used + del <= FM_EDU_ARENA) {
+                memmove(g_edu_arena + u->off + del, g_edu_arena + u->off, u->rem_len);
+                memcpy(g_edu_arena + u->off, g_viewer_text + pos, del);
+                u->rem_len += del;
+                g_edu_used += del;
+                u->pos = pos;
+                merged = 1;
+            } else if (kind == 3 && !n && !u->ins_len && pos == u->pos &&
+                       u->off + u->rem_len == g_edu_used &&
+                       g_edu_used + del <= FM_EDU_ARENA) {
+                memcpy(g_edu_arena + g_edu_used, g_viewer_text + pos, del);
+                u->rem_len += del;
+                g_edu_used += del;
+                merged = 1;
+            }
+        }
+    }
+    if (!merged) {
+        if (del > FM_EDU_ARENA / 2u) {
+            g_edu_n = g_edu_used = 0u;          /* too big to undo: forget history */
+        } else {
+            while (g_edu_n >= FM_EDU_MAX || g_edu_used + del > FM_EDU_ARENA)
+                fm_edu_trim();
+            u = &g_edu[g_edu_n++];
+            u->pos = pos;
+            u->rem_len = del;
+            u->ins_len = n;
+            u->off = g_edu_used;
+            u->cur = g_viewer_cursor;
+            u->kind = (uint8_t)kind;
+            u->chain = (uint8_t)chain;
+            memcpy(g_edu_arena + g_edu_used, g_viewer_text + pos, del);
+            g_edu_used += del;
+        }
+    }
+    fm_ed_splice(pos, del, ins, n, length);
+    g_viewer_dirty = 1;
+    fm_ed_changed(pos);
+    g_len = length - del + n;
+    g_len_ver = g_ed_ver;
+    return 0;
+}
+
+static void fm_ed_undo(void)
+{
+    int more;
+    g_ed_anchor = FM_ED_NONE;
+    if (!g_edu_n) {
+        strcpy(g_file_manager_status, "Nothing to undo");
+        return;
+    }
+    do {
+        fm_edu_t *u = &g_edu[--g_edu_n];
+        uint32_t length = (uint32_t)fm_ed_len();
+        fm_ed_splice(u->pos, u->ins_len, g_edu_arena + u->off, u->rem_len, length);
+        g_viewer_cursor = u->cur;
+        g_edu_used = u->off;
+        more = u->chain && g_edu_n;
+        fm_ed_changed(u->pos);
+    } while (more);
+    g_viewer_dirty = 1;
+    strcpy(g_file_manager_status, "Undo");
+}
+
+static void fm_ed_insert(const char *text, uint32_t n, int kind)
+{
+    if (fm_ed_replace(g_viewer_cursor, 0u, text, n, kind) == 0)
+        g_viewer_cursor += n;
+}
+
+static void fm_ed_find(int skip_current)
+{
+    uint32_t length = (uint32_t)fm_ed_len(), k, j;
+    if (g_stream) {
+        fm_stream_find(skip_current);
+        if (!g_ed_find_miss)
+            file_manager_viewer_keep_cursor_visible();
+        return;
+    }
+    g_ed_find_miss = 0;
+    if (!g_ed_find_len || !length)
+        return;
+    for (k = 0u; k < length; ++k) {
+        uint32_t pos = (g_viewer_cursor + (skip_current ? 1u : 0u) + k) % length;
+        if (pos + g_ed_find_len > length)
+            continue;
+        for (j = 0u; j < g_ed_find_len; ++j)
+            if (file_manager_lower_ascii(g_viewer_text[pos + j]) !=
+                file_manager_lower_ascii(g_ed_find[j]))
+                break;
+        if (j == g_ed_find_len) {
+            g_viewer_cursor = pos;
+            g_ed_anchor = pos + g_ed_find_len;      /* the match shows selected */
+            file_manager_viewer_keep_cursor_visible();
+            return;
+        }
+    }
+    g_ed_find_miss = 1;
+}
+
+static int fm_ed_match_at(uint32_t pos)
+{
+    uint32_t j;
+    if (pos + g_ed_find_len > (uint32_t)fm_ed_len())
+        return 0;
+    for (j = 0u; j < g_ed_find_len; ++j)
+        if (file_manager_lower_ascii(g_viewer_text[pos + j]) !=
+            file_manager_lower_ascii(g_ed_find[j]))
+            return 0;
+    return 1;
+}
+
+/* swap the selected match, then jump to the next one */
+static void fm_ed_replace_one(void)
+{
+    uint32_t s0, e0;
+    if (!g_viewer_editing || g_stream || !g_ed_find_len)
+        return;
+    if (fm_ed_sel(&s0, &e0) && e0 - s0 == g_ed_find_len && fm_ed_match_at(s0)) {
+        if (fm_ed_replace(s0, g_ed_find_len, g_ed_rep, g_ed_rep_len, 7) == 0) {
+            g_viewer_cursor = s0 + g_ed_rep_len;
+            g_ed_anchor = FM_ED_NONE;
+        }
+    }
+    fm_ed_find(0);
+}
+
+/* every match from the top, as one undo step */
+static void fm_ed_replace_all(void)
+{
+    uint32_t pos = 0u, count = 0u;
+    if (!g_viewer_editing || g_stream || !g_ed_find_len)
+        return;
+    for (;;) {
+        while (pos + g_ed_find_len <= (uint32_t)fm_ed_len() && !fm_ed_match_at(pos))
+            ++pos;
+        if (pos + g_ed_find_len > (uint32_t)fm_ed_len())
+            break;
+        g_ed_chain = count ? 1 : 0;
+        if (fm_ed_replace(pos, g_ed_find_len, g_ed_rep, g_ed_rep_len, 7) != 0)
+            break;
+        pos += g_ed_rep_len;
+        ++count;
+    }
+    g_ed_anchor = FM_ED_NONE;
+    if (count) {
+        g_viewer_cursor = pos > (uint32_t)fm_ed_len() ? (uint32_t)fm_ed_len() : pos;
+        gui_format_uint(count, " replaced", g_file_manager_status);
+        g_ed_find_miss = 0;
+    } else {
+        g_ed_find_miss = 1;
+    }
+}
+
+/* Ctrl+G find, Ctrl+R replace, Ctrl+K go to line; same key again closes */
+static void fm_ed_open_bar(int mode)
+{
+    if (g_stream && mode != 0) {
+        strcpy(g_file_manager_status, mode == 1 ? "Large file is read only" : "Go to line needs an editable file");
+        return;
+    }
+    if (mode == 1 && !g_viewer_editing) {
+        strcpy(g_file_manager_status, "Press Edit first to replace");
+        return;
+    }
+    if (g_ed_find_on && g_ed_bar_mode == mode) {
+        g_ed_find_on = 0;
+        return;
+    }
+    if (!g_ed_find_on || mode == 2 || g_ed_bar_mode == 2) {
+        g_ed_find_len = 0u;
+        g_ed_find[0] = '\0';
+    }
+    if (mode == 2) {
+        uint32_t k, n = 1u, len = (uint32_t)fm_ed_len();
+        for (k = 0u; k < len; ++k)
+            if (g_viewer_text[k] == '\n')
+                ++n;
+        g_ed_goto_max = n;
+    }
+    g_ed_find_on = 1;
+    g_ed_bar_mode = mode;
+    g_ed_bar_field = 0;
+    g_ed_find_miss = 0;
+}
+
+static void fm_ed_goto_line(void)
+{
+    uint32_t want = 0u, k, line = 1u, len = (uint32_t)fm_ed_len();
+    for (k = 0u; k < g_ed_find_len; ++k)
+        want = want * 10u + (uint32_t)(g_ed_find[k] - '0');
+    if (!want || want > g_ed_goto_max) {
+        g_ed_find_miss = 1;
+        return;
+    }
+    for (k = 0u; k < len && line < want; ++k)
+        if (g_viewer_text[k] == '\n')
+            ++line;
+    g_viewer_cursor = k;
+    g_ed_anchor = FM_ED_NONE;
+    g_ed_find_on = 0;
+    file_manager_viewer_keep_cursor_visible();
+}
+
+/* keys while the find bar is open; returns 1 if consumed */
+static int fm_ed_find_key(char key)
+{
+    char *buf;
+    uint32_t *len, cap;
+    if (!g_ed_find_on)
+        return 0;
+    if (key == 0x1B) {
+        g_ed_find_on = 0;
+        return 1;
+    }
+    if (key == 0x07) {
+        if (g_ed_bar_mode != 0)
+            fm_ed_open_bar(0);
+        return 1;
+    }
+    if (key == 0x12) {
+        if (g_ed_bar_mode == 1)
+            fm_ed_replace_all();
+        else
+            fm_ed_open_bar(1);
+        return 1;
+    }
+    if (key == 0x0B) {
+        fm_ed_open_bar(2);
+        return 1;
+    }
+    if (key == '\t') {
+        if (g_ed_bar_mode == 1)
+            g_ed_bar_field = !g_ed_bar_field;
+        return 1;
+    }
+    if (g_ed_bar_mode == 1 && g_ed_bar_field) {
+        buf = g_ed_rep; len = &g_ed_rep_len; cap = sizeof(g_ed_rep) - 1u;
+    } else {
+        buf = g_ed_find; len = &g_ed_find_len; cap = sizeof(g_ed_find) - 1u;
+    }
+    if (key == '\n' || key == '\r') {
+        if (g_ed_bar_mode == 2)
+            fm_ed_goto_line();
+        else if (g_ed_bar_mode == 1 && g_ed_bar_field)
+            fm_ed_replace_one();
+        else
+            fm_ed_find(1);
+    } else if ((key == '\b' || key == 0x7F) && *len) {
+        buf[--*len] = '\0';
+        g_ed_find_miss = 0;
+        if (g_ed_bar_mode != 2 && buf == g_ed_find)
+            fm_ed_find(0);
+    } else if (key >= 0x20 && key <= 0x7E && *len < cap) {
+        if (g_ed_bar_mode == 2 && (key < '0' || key > '9' || *len >= 9u))
+            return 1;
+        buf[(*len)++] = key;
+        buf[*len] = '\0';
+        g_ed_find_miss = 0;
+        if (g_ed_bar_mode != 2 && buf == g_ed_find)
+            fm_ed_find(0);
+    }
+    return 1;
+}
+
+static void fm_ed_delete_sel(int kind)
+{
+    uint32_t s, e;
+    if (!fm_ed_sel(&s, &e))
+        return;
+    if (fm_ed_replace(s, e - s, "", 0u, kind) == 0) {
+        g_viewer_cursor = s;
+        g_ed_anchor = FM_ED_NONE;
+    }
+}
+
+static void fm_ed_copy(int cut)
+{
+    uint32_t s, e;
+    if (!fm_ed_sel(&s, &e)) {
+        strcpy(g_file_manager_status, "Nothing selected");
+        return;
+    }
+    if (e - s > FM_ED_CLIP_MAX) {
+        strcpy(g_file_manager_status, "Selection too big to copy (256 KB max)");
+        return;
+    }
+    memcpy(g_ed_clip, g_viewer_text + s, e - s);
+    g_ed_clip_len = e - s;
+    strcpy(g_file_manager_status, cut ? "Cut" : "Copied");
+    if (cut)
+        fm_ed_delete_sel(7);
+}
+
+static void fm_ed_key(char key)
+{
+    uint32_t x, y, w, h, length = (uint32_t)fm_ed_len();
+    uint32_t s, e;
+    int has_sel = fm_ed_sel(&s, &e);
+    int nav = key == 0x02 || key == 0x06 || key == 0x10 || key == 0x0E ||
+              key == 0x01 || key == 0x05;
+    file_manager_viewer_layout(&x, &y, &w, &h);
+    if (!g_viewer_editing && !nav && key != 0x03 && key != 0x0C)
+        return;
+    if (key == 0x0C) {
+        g_ed_anchor = 0u;
+        g_viewer_cursor = length;
+        return;
+    }
+    if (key == 0x03) {
+        fm_ed_copy(0);
+        return;
+    }
+    if (key == 0x18) {
+        fm_ed_copy(1);
+        return;
+    }
+    if (key == 0x16) {
+        if (!g_ed_clip_len) {
+            strcpy(g_file_manager_status, "Clipboard is empty");
+            return;
+        }
+        if (has_sel) {
+            fm_ed_delete_sel(7);
+            g_ed_chain = 1;
+        }
+        fm_ed_insert(g_ed_clip, g_ed_clip_len, 7);
+        return;
+    }
+    if (key == 0x13) {
+        file_manager_viewer_save();
+        return;
+    }
+    if (key == 0x1A) {
+        fm_ed_undo();
+        return;
+    }
+    if (nav) {
+        uint32_t row, col, r;
+        int sh = fm_shift();
+        if (!sh && has_sel && (key == 0x02 || key == 0x06)) {
+            g_viewer_cursor = key == 0x02 ? s : e;
+            g_ed_anchor = FM_ED_NONE;
+            return;
+        }
+        if (sh && g_ed_anchor == FM_ED_NONE)
+            g_ed_anchor = g_viewer_cursor;
+        if (key == 0x02) {
+            if (g_viewer_cursor)
+                --g_viewer_cursor;
+        } else if (key == 0x06) {
+            if (g_viewer_cursor < length)
+                ++g_viewer_cursor;
+        } else if (key == 0x01) {
+            while (g_viewer_cursor && g_viewer_text[g_viewer_cursor - 1u] != '\n')
+                --g_viewer_cursor;
+        } else if (key == 0x05) {
+            while (g_viewer_cursor < length &&
+                   g_viewer_text[g_viewer_cursor] != '\n')
+                ++g_viewer_cursor;
+        } else {
+            file_manager_viewer_cursor_position(g_viewer_cursor, w - 70u,
+                                                &row, &col);
+            if (key == 0x10) {
+                if (!row) {
+                    g_viewer_cursor = 0u;
+                } else {
+                    r = fm_ed_scan(w - 70u, row - 1u, col);
+                    if (r != 0xFFFFFFFFu)
+                        g_viewer_cursor = r;
+                }
+            } else {
+                r = fm_ed_scan(w - 70u, row + 1u, col);
+                g_viewer_cursor = r == 0xFFFFFFFFu ? length : r;
+            }
+        }
+        if (!sh)
+            g_ed_anchor = FM_ED_NONE;
+        return;
+    }
+    if (key == '\b' || key == 0x7F) {
+        if (has_sel) {
+            fm_ed_delete_sel(7);
+            return;
+        }
+    }
+    if (key == '\b') {
+        if (!g_viewer_cursor)
+            return;
+        if (fm_ed_replace(g_viewer_cursor - 1u, 1u, "", 0u, 2) == 0)
+            --g_viewer_cursor;
+    } else if (key == 0x7F) {
+        if (g_viewer_cursor >= length)
+            return;
+        (void)fm_ed_replace(g_viewer_cursor, 1u, "", 0u, 3);
+    } else if (key == '\n' || key == '\r' || key == '\t' ||
+               (key >= 0x20 && key <= 0x7E)) {
+        if (has_sel) {
+            fm_ed_delete_sel(7);
+            g_ed_chain = 1;
+        }
+        if (key == '\n' || key == '\r') {
+            char ins[40];
+            uint32_t n = 0u, ls = g_viewer_cursor;
+            while (ls && g_viewer_text[ls - 1u] != '\n')
+                --ls;
+            ins[n++] = '\n';
+            while (n < 30u && ls + n - 1u < g_viewer_cursor &&
+                   (g_viewer_text[ls + n - 1u] == ' ' ||
+                    g_viewer_text[ls + n - 1u] == '\t'))
+                ins[n] = g_viewer_text[ls + n - 1u], ++n;
+            if (g_viewer_cursor && g_viewer_text[g_viewer_cursor - 1u] == '{' &&
+                n < 30u) {
+                ins[n++] = ' '; ins[n++] = ' '; ins[n++] = ' '; ins[n++] = ' ';
+            }
+            fm_ed_insert(ins, n, 4);
+        } else if (key == '\t') {
+            fm_ed_insert("    ", 4u, 5);
+        } else {
+            fm_ed_insert(&key, 1u, key == ' ' ? 6 : 1);
+        }
+    }
+}
+
+static void fm_ed_open_find(void)
+{
+    fm_ed_open_bar(0);
+}
+
 static void file_manager_viewer_click(uint32_t px, uint32_t py)
 {
-    uint32_t x, y, w, h, rows;
+    uint32_t x, y, w, h, rows, bx, bw;
     file_manager_viewer_layout(&x, &y, &w, &h);
     rows = (h - 80u) / 18u;
+    if (g_ed_menu_open) {
+        uint32_t mx = g_ed_menu_x, my = g_ed_menu_y;
+        g_ed_menu_open = 0;
+        if (px >= mx && px < mx + 156u && py >= my + 4u && py < my + 108u) {
+            int item = (int)((py - my - 4u) / 26u);
+            if (fm_ed_menu_enabled(item)) {
+                fm_ed_key(g_ed_menu_key[item]);
+                file_manager_viewer_keep_cursor_visible();
+            }
+        }
+        return;
+    }
     if (py < y || py >= y + h - 30u || px >= x + w)
         return;
-    if (py < y + 40u && px >= x + w - 40u) {
-        if (g_viewer_dirty) {
-            strcpy(g_file_manager_status, "Save changes before closing");
-        } else {
-            g_viewer_open = 0;
+    if (py < y + 40u) {
+        if (px >= x + w - 40u) {
+            if (g_viewer_dirty)
+                strcpy(g_file_manager_status, "Save changes before closing");
+            else
+                g_viewer_open = 0;
+            return;
         }
-    } else if (py < y + 40u && px >= x + w - 210u && px < x + w - 154u) {
-        if (g_viewer_editing) {
-            file_manager_viewer_save();
-        } else if (g_viewer_truncated) {
-            strcpy(g_file_manager_status, "File too large to edit here");
-        } else {
-            g_viewer_editing = 1;
-            g_viewer_cursor = strlen(g_viewer_text);
-            strcpy(g_file_manager_status, "Type to edit; Save writes to disk");
+        fm_ed_btn(x, w, 0, &bx, &bw);
+        if (px >= bx && px < bx + bw) {
+            if (g_viewer_editing) {
+                file_manager_viewer_save();
+            } else if (strncmp(g_viewer_path, "/system/tmp/", 12) == 0) {
+                strcpy(g_file_manager_status, "Opened from archive: read only");
+            } else if (g_viewer_truncated) {
+                strcpy(g_file_manager_status, "File too large to edit (over 2 MB)");
+            } else {
+                g_viewer_editing = 1;
+                g_viewer_cursor = fm_ed_len();
+                fm_ed_reset();
+                strcpy(g_file_manager_status,
+                       "Ctrl+S save, Ctrl+Z undo, Ctrl+G find");
+            }
+            return;
         }
-    } else if (py < y + 40u && g_viewer_editing &&
-               px >= x + w - 154u && px < x + w - 110u) {
-        int fd = fs_open(g_viewer_path);
-        int length = fd < 0 ? -1 : fs_read(fd, g_viewer_text,
-            FILE_MANAGER_CONTENT_MAX - 1);
-        if (length >= 0) {
-            g_viewer_text[length] = '\0';
-            g_viewer_cursor = (uint32_t)length;
-            g_viewer_dirty = 0;
-            g_viewer_editing = 0;
-            strcpy(g_file_manager_status, "Changes discarded");
-        } else {
-            strcpy(g_file_manager_status, "Could not reload file");
+        fm_ed_btn(x, w, 2, &bx, &bw);
+        if (px >= bx && px < bx + bw) {
+            fm_ed_open_find();
+            return;
         }
-    } else if (py < y + 40u && px >= x + w - 74u && px < x + w - 40u) {
-        if (g_viewer_scroll + rows < g_viewer_lines)
-            g_viewer_scroll += rows / 2u;
-    } else if (py < y + 40u && px >= x + w - 108u && px < x + w - 74u) {
-        g_viewer_scroll = g_viewer_scroll > rows / 2u
-                              ? g_viewer_scroll - rows / 2u : 0u;
-    } else if (g_viewer_editing && py >= y + 40u) {
+        fm_ed_btn(x, w, 1, &bx, &bw);
+        if (g_viewer_editing && px >= bx && px < bx + bw) {
+            uint32_t length = 0;
+            int rc = app_file_load_text(g_viewer_path, g_viewer_text,
+                                        sizeof(g_viewer_text), &length);
+            if (rc >= 0) {
+                g_viewer_cursor = length;
+                g_viewer_dirty = 0;
+                g_viewer_editing = 0;
+                fm_ed_reset();
+                strcpy(g_file_manager_status, "Changes discarded");
+            } else {
+                strcpy(g_file_manager_status, "Could not reload file");
+            }
+        }
+        return;
+    }
+    if (px >= x + w - 18u && (g_viewer_lines > rows || g_stream)) {
+        uint32_t track_h = h - 82u, rel = py > y + 46u ? py - (y + 46u) : 0u;
+        if (rel > track_h)
+            rel = track_h;
+        if (g_stream) {
+            fm_stream_center(((g_stream_size >> 8) * rel / track_h) << 8);
+            return;
+        }
+        g_viewer_scroll = rel * (g_viewer_lines - rows) / track_h;
+        return;
+    }
+    if (px >= x + 46u) {
+        uint32_t prev = g_viewer_cursor;
         g_viewer_cursor = file_manager_viewer_hit_test(px, py, x, y, w);
+        if (fm_shift()) {
+            if (g_ed_anchor == FM_ED_NONE)
+                g_ed_anchor = prev;
+            g_ed_mdrag = 0;
+        } else {
+            g_ed_anchor = g_viewer_cursor;
+            g_ed_mdrag = 1;
+        }
         file_manager_viewer_keep_cursor_visible();
     }
+}
+
+static void fm_ed_right_click(uint32_t px, uint32_t py)
+{
+    uint32_t x, y, w, h, s, e;
+    file_manager_viewer_layout(&x, &y, &w, &h);
+    if (px < x + 46u || px >= x + w || py < y + 41u || py >= y + h - 30u) {
+        g_ed_menu_open = 0;
+        return;
+    }
+    if (!fm_ed_sel(&s, &e)) {
+        g_viewer_cursor = file_manager_viewer_hit_test(px, py, x, y, w);
+        g_ed_anchor = FM_ED_NONE;
+    }
+    g_ed_menu_x = px + 156u > x + w ? x + w - 156u : px;
+    g_ed_menu_y = py + 112u > y + h ? y + h - 112u : py;
+    g_ed_menu_open = 1;
+}
+
+/* ---- clickable path (breadcrumb) in the toolbar ---- */
+#define FM_CRUMB_MAX 32
+static char g_crumb_target[256];
+typedef struct {
+    uint32_t x, w;      /* where it is drawn / can be clicked */
+    uint16_t end;       /* the folder it leads to: first `end` chars of the path */
+    char name[48];
+} fm_crumb_t;
+
+/* lays the path out from x0 over `avail` pixels; when it does not fit the
+ * first folders are dropped and a "..." takes their place. Returns the count;
+ * *dots is the x of the "..." (0 when nothing was dropped) */
+static int fm_crumb_layout(uint32_t x0, uint32_t avail, fm_crumb_t *c,
+                           uint32_t *dots)
+{
+    static fm_crumb_t all[FM_CRUMB_MAX];
+    const char *p = g_file_manager_path;
+    uint32_t sep = gui_text_width("/", 0), total = 0u, x, dw = gui_text_width("...", 0);
+    int n = 0, first = 0, k, out = 0;
+    uint32_t pos = 0u;
+
+    all[n].x = 0u; all[n].end = 1u; strcpy(all[n].name, "/");
+    all[n].w = gui_text_width("/", 1) + 10u;
+    ++n;
+    while (p[pos] && n < FM_CRUMB_MAX) {
+        uint32_t start, len;
+        while (p[pos] == '/')
+            ++pos;
+        if (!p[pos])
+            break;
+        start = pos;
+        while (p[pos] && p[pos] != '/')
+            ++pos;
+        len = pos - start;
+        if (len > sizeof(all[0].name) - 1u)
+            len = sizeof(all[0].name) - 1u;
+        memcpy(all[n].name, p + start, len);
+        all[n].name[len] = '\0';
+        all[n].end = (uint16_t)pos;
+        all[n].w = gui_text_width(all[n].name, 0) + 10u;
+        ++n;
+    }
+    for (k = 0; k < n; ++k)
+        total += all[k].w + (k ? sep : 0u);
+    /* drop from the left (never the root and the last one) until it fits */
+    *dots = 0u;
+    while (total > avail && first + 1 < n - 1) {
+        ++first;
+        total -= all[first].w + sep;
+    }
+    x = x0;
+    c[out] = all[0];
+    c[out].x = x;
+    x += c[out].w;
+    ++out;
+    if (first > 0) {
+        *dots = x;
+        x += dw + sep;
+    }
+    for (k = first ? first + 1 : 1; k < n; ++k) {
+        x += sep;
+        c[out] = all[k];
+        c[out].x = x;
+        x += c[out].w;
+        ++out;
+    }
+    return out;
+}
+
+static void fm_crumb_draw(uint32_t x0, uint32_t y, uint32_t avail)
+{
+    fm_crumb_t c[FM_CRUMB_MAX];
+    uint32_t dots, sep = gui_text_width("/", 0);
+    int n = fm_crumb_layout(x0, avail, c, &dots), k;
+    for (k = 0; k < n; ++k) {
+        int last = k == n - 1;
+        if (k >= 2)
+            gui_text(c[k].x - sep, y, "/", sep + 2u, 0, C_MUTED);
+        if (k == 1 && dots) {
+            gui_text(dots, y, "...", 40u, 0, C_MUTED);
+            gui_text(c[k].x - sep, y, "/", sep + 2u, 0, C_MUTED);
+        }
+        gui_text(c[k].x + 5u, y, c[k].name, c[k].w, last ? 1 : 0,
+                 last ? C_TEXT : C_MUTED);
+    }
+}
+
+/* the folder under a click on the path, or NULL */
+static int fm_crumb_hit(uint32_t x0, uint32_t avail, uint32_t px, char *out)
+{
+    fm_crumb_t c[FM_CRUMB_MAX];
+    uint32_t dots;
+    int n = fm_crumb_layout(x0, avail, c, &dots), k;
+    for (k = 0; k < n; ++k)
+        if (px >= c[k].x && px < c[k].x + c[k].w) {
+            memcpy(out, g_file_manager_path, c[k].end);
+            out[c[k].end] = '\0';
+            return 1;
+        }
+    return 0;
+}
+
+/* ghost of the dragged item(s) at the pointer; hidden once the pointer leaves
+ * the window (a drop there cancels) */
+static void fm_drag_ghost(uint32_t wx, uint32_t wy, uint32_t ww, uint32_t wh)
+{
+    char label[FS_NAME_MAX + 4], count[24];
+    uint32_t gx, gy, gw, tx, ty, tw, th, r0 = 0u, r1, row, col;
+    const uint32_t gh = 24u;
+
+    if (g_drag_px < (int)wx || g_drag_py < (int)wy ||
+        g_drag_px >= (int)(wx + ww) || g_drag_py >= (int)(wy + wh))
+        return;
+    label[0] = '\0';
+    if (g_drag_copy_now)
+        strcpy(label, "+ ");
+    if (g_drag_multi) {
+        gui_format_uint((uint32_t)g_sel_count, " items", count);
+        strcat(label, count);
+    } else {
+        strcat(label, g_drag_name);
+    }
+    gw = gui_text_width(label, 0) + 20u;
+    if (gw > 220u)
+        gw = 220u;
+    gx = (uint32_t)g_drag_px + 14u;
+    gy = (uint32_t)g_drag_py + 14u;
+    if (gx + gw > wx + ww)
+        gx = wx + ww > gw ? wx + ww - gw : wx;
+    if (gy + gh > wy + wh)
+        gy = wy + wh > gh ? wy + wh - gh : wy;
+    r1 = gh;
+    if (framebuffer_target_rect(&tx, &ty, &tw, &th)) {
+        if (gy >= ty + th || gy + gh <= ty)
+            return;
+        if (ty > gy)
+            r0 = ty - gy;
+        if (gy + gh > ty + th)
+            r1 = ty + th - gy;
+    }
+    for (row = r0; row < r1; ++row)
+        for (col = 0u; col < gw; ++col)
+            gui_blend_pixel(gx + col, gy + row, C_ACCENT, 90u);
+    gui_fill(gx, gy, gw, 1u, C_ACCENT);
+    gui_fill(gx, gy + gh - 1u, gw, 1u, C_ACCENT);
+    gui_fill(gx, gy, 1u, gh, C_ACCENT);
+    gui_fill(gx + gw - 1u, gy, 1u, gh, C_ACCENT);
+    gui_text(gx + 10u, gy + 4u, label, gw - 20u, 0, C_TEXT);
 }
 
 static void file_manager_render(void)
@@ -1562,7 +5645,13 @@ static void file_manager_render(void)
     }
     gui_round_rect(x + 18u, y + 12u, 20u, 20u, 10u, C_ACCENT);
     gui_round_rect(x + 20u, y + 13u, 17u, 17u, 8u, C_SHADOW);
-    gui_text_centered(x, y + 13u, w, "N E B U L A    /    F I L E S", 1, C_TEXT);
+    gui_text_centered(x, y + 13u, w, "N E B U L A    /    F I L E S", 1,
+                      window_manager_focused_id() == g_file_manager_window_id
+                          ? C_TEXT : C_MUTED);
+
+    /* Minimize control (left of the close control) */
+    gui_box(x + w - 68u, y + 8u, 24u, 24u, 4u, C_LINE, C_TITLE);
+    gui_fill(x + w - 62u, y + 21u, 12u, 2u, C_MUTED);
 
     /* Close control */
     gui_box(x + w - 36u, y + 8u, 24u, 24u, 4u, C_DANGER, C_TITLE);
@@ -1579,8 +5668,15 @@ static void file_manager_render(void)
     gui_chevron(x + 53u, y + 64u, 1,
                 g_file_manager_history_index + 1 <
                         g_file_manager_history_count ? C_TEXT : C_LINE);
-    gui_box(x + 74u, y + 55u, w - 274u, 28u, 7u, C_LINE, C_FIELD);
-    gui_text(x + 86u, y + 60u, g_file_manager_path, w - 298u, 0, C_TEXT);
+    gui_box(x + 74u, y + 55u,
+            w - (g_file_picker_active ? 326u : 274u), 28u, 7u,
+            C_LINE, C_FIELD);
+    fm_crumb_draw(x + 80u, y + 60u, w - (g_file_picker_active ? 350u : 298u));
+    if (g_file_picker_active) {
+        gui_box(x + w - 244u, y + 55u, 44u, 28u, 7u,
+                C_ACCENT, C_FIELD);
+        gui_text_centered(x + w - 244u, y + 61u, 44u, "OPEN", 1, C_TEXT);
+    }
     {
         uint32_t search_x = x + w - 192u;
         gui_box(search_x, y + 55u, 176u, 28u, 7u,
@@ -1613,7 +5709,15 @@ static void file_manager_render(void)
         for (i = 0; i < file_manager_place_fit(h); ++i) {
             uint32_t py = sidebar_y + 38u + i * 36u;
             int active = strcmp(g_file_manager_path,
-                                g_file_manager_place_paths[i]) == 0;
+                                fm_place_path(i)) == 0;
+            int drop = g_drag_state == 2 && g_drag_hover_kind == 2 &&
+                       g_drag_hover_id == (int)i;
+            if (drop) {
+                gui_fill(sidebar_x + 6u, py - 5u, sidebar_w - 12u, 30u,
+                         C_SELECT);
+                gui_brackets(sidebar_x + 6u, py - 5u, sidebar_w - 12u, 30u,
+                             C_ACCENT);
+            }
             if (active) {
                 gui_fill(sidebar_x + 6u, py - 5u,
                                       sidebar_w - 12u, 30u, C_SELECT);
@@ -1622,26 +5726,31 @@ static void file_manager_render(void)
             }
             gui_round_rect(sidebar_x + 19u, py + 6u, 8u, 8u, 4u,
                            active ? C_ACCENT : C_LINE);
-            gui_text(sidebar_x + 40u, py + 2u, g_file_manager_place_names[i],
+            gui_text(sidebar_x + 40u, py + 2u, fm_place_name(i),
                      sidebar_w - 48u, 0, C_TEXT);
         }
     }
 
+    thumbnail_new_frame();
     /* File grid */
     gui_round_rect(content_x, content_y, content_w, content_h, 8u, C_SURFACE);
     gui_stars(content_x + 4u, content_y + 36u, content_w - 24u, content_h - 40u);
-    gui_text(content_x + 14u, content_y + 9u, "CONTENTS", 120u, 1, C_MUTED);
+    fm_draw_tabs(content_x, content_y, content_w);
+    if (g_zip_mode)
+        fm_zip_strip_draw(content_x, content_y + 34u, content_w);
     gui_fill(content_x + 10u, content_y + 32u, content_w - 20u,
                           1u, C_LINE);
 
-    file_manager_grid_metrics(content_w, content_h, &columns, &rows,
+    file_manager_grid_metrics(content_w, content_h - fm_zip_strip_h(), &columns, &rows,
                               &cell_w, &cell_h, &capacity);
     if (capacity > (uint32_t)g_file_manager_visible_count)
         capacity = (uint32_t)g_file_manager_visible_count;
     file_manager_clamp_scroll(capacity);
+    g_fm_columns = columns;
+    g_fm_capacity = capacity ? capacity : 1u;
     scroll_max = file_manager_scroll_max(capacity);
-    grid_top = content_y + 34u;
-    grid_h = content_h - 34u;
+    grid_top = content_y + 34u + fm_zip_strip_h();
+    grid_h = content_h - 34u - fm_zip_strip_h();
 
     for (i = 0; i < capacity; ++i) {
         uint32_t item_index = g_file_manager_scroll_offset + i;
@@ -1650,7 +5759,10 @@ static void file_manager_render(void)
         uint32_t card_w = cell_w > 8u ? cell_w - 8u : cell_w;
         fs_dirent_t *entry =
             &g_file_manager_entries[g_file_manager_visible[item_index]];
-        int selected = item_index == (uint32_t)g_file_manager_selected;
+        int selected = item_index == (uint32_t)g_file_manager_selected ||
+                       g_sel[g_file_manager_visible[item_index]] ||
+                       (g_drag_state == 2 && g_drag_hover_kind == 1 &&
+                        g_drag_hover_id == (int)item_index);
         uint32_t behind = selected ? C_SELECT : C_SURFACE;
         if (selected)
             {
@@ -1658,14 +5770,60 @@ static void file_manager_render(void)
                                   C_SELECT);
             gui_brackets(card_x, card_y, card_w, cell_h - 8u, C_ACCENT);
         }
-        if (entry->type == FS_TYPE_DIR)
-            gui_folder_icon(card_x + (card_w - 56u) / 2u, card_y + 16u,
-                            entry->name);
-        else
-            gui_file_icon(card_x + (card_w - 36u) / 2u, card_y + 15u, behind,
-                          entry->name);
-        gui_text_centered(card_x + 6u, card_y + 74u, card_w - 12u,
-                          entry->name, 0, C_TEXT);
+        if (g_fm_list) {
+            char size_text[24];
+            uint32_t ry = card_y + 2u;
+            if (entry->type == FS_TYPE_DIR) {
+                gui_fill(card_x + 12u, ry + 1u, 8u, 4u, C_ACCENT);
+                gui_round_rect(card_x + 12u, ry + 3u, 20u, 14u, 3u, C_ACCENT);
+                strcpy(size_text, "Folder");
+            } else {
+                gui_round_rect(card_x + 14u, ry, 14u, 18u, 3u,
+                               gui_color(66u, 62u, 82u));
+                gui_round_rect(card_x + 15u, ry + 1u, 12u, 16u, 2u,
+                               gui_color(15u, 15u, 21u));
+                gui_fill(card_x + 18u, ry + 7u, 6u, 1u, C_MUTED);
+                gui_fill(card_x + 18u, ry + 11u, 6u, 1u, C_MUTED);
+                if (entry->size >= 1024u * 1024u)
+                    gui_format_uint(entry->size / (1024u * 1024u), " MB", size_text);
+                else if (entry->size >= 1024u)
+                    gui_format_uint(entry->size / 1024u, " KB", size_text);
+                else
+                    gui_format_uint(entry->size, " B", size_text);
+            }
+            gui_text(card_x + 44u, card_y + 2u, entry->name,
+                     card_w > 230u ? card_w - 210u : 60u, 0, C_TEXT);
+            gui_text(card_x + (card_w > 170u ? card_w - 130u : 4u), card_y + 2u,
+                     size_text, 120u, 0, C_MUTED);
+        } else {
+            if (entry->type == FS_TYPE_DIR)
+                gui_folder_icon(card_x + (card_w - 56u) / 2u, card_y + 16u,
+                                entry->name);
+            else
+                file_manager_item_icon(card_x + card_w / 2u, card_y + 15u,
+                                       behind, entry);
+            gui_text_centered(card_x + 6u, card_y + 74u, card_w - 12u,
+                              entry->name, 0, C_TEXT);
+        }
+    }
+
+    if (g_drag_state == 4) {
+        int bx0 = g_band_x0 < g_band_x1 ? g_band_x0 : g_band_x1;
+        int bx1 = g_band_x0 < g_band_x1 ? g_band_x1 : g_band_x0;
+        int by0 = g_band_y0 < g_band_y1 ? g_band_y0 : g_band_y1;
+        int by1 = g_band_y0 < g_band_y1 ? g_band_y1 : g_band_y0;
+        int gx0 = (int)content_x + 4, gx1 = (int)(content_x + content_w) - 16;
+        int gy0 = (int)grid_top, gy1 = (int)(grid_top + grid_h);
+        if (bx0 < gx0) bx0 = gx0;
+        if (bx1 > gx1) bx1 = gx1;
+        if (by0 < gy0) by0 = gy0;
+        if (by1 > gy1) by1 = gy1;
+        if (bx1 > bx0 + 1 && by1 > by0 + 1) {
+            gui_fill((uint32_t)bx0, (uint32_t)by0, (uint32_t)(bx1 - bx0), 1u, C_ACCENT);
+            gui_fill((uint32_t)bx0, (uint32_t)(by1 - 1), (uint32_t)(bx1 - bx0), 1u, C_ACCENT);
+            gui_fill((uint32_t)bx0, (uint32_t)by0, 1u, (uint32_t)(by1 - by0), C_ACCENT);
+            gui_fill((uint32_t)(bx1 - 1), (uint32_t)by0, 1u, (uint32_t)(by1 - by0), C_ACCENT);
+        }
     }
 
     if (g_file_manager_visible_count == 0)
@@ -1694,13 +5852,20 @@ static void file_manager_render(void)
         file_manager_draw_details(details_x, content_y, 210u, content_h);
 
     /* Status bar */
-    gui_text(x + 18u, y + h - 30u, g_file_manager_status, w - 180u, 0, C_MUTED);
+    if (g_job.active)
+        fm_job_draw(x, y, w, h);
+    else
+    gui_text(x + 18u, y + h - 30u,
+             g_file_picker_active ? "Choose a file, then press OPEN" : g_file_manager_status,
+             w - 180u, 0, C_MUTED);
     gui_format_uint((uint32_t)g_file_manager_visible_count,
                     g_file_manager_visible_count == 1 ? " item" : " items",
                     count_text);
     gui_text(x + w - 18u - gui_text_width(count_text, 0), y + h - 30u,
              count_text, 120u, 0, C_MUTED);
 
+    if (g_drag_state == 2)
+        fm_drag_ghost(x, y, w, h);
     if (g_file_manager_context_open)
         file_manager_draw_context_menu();
     if (g_file_manager_create_kind)
@@ -1709,52 +5874,636 @@ static void file_manager_render(void)
         file_manager_draw_viewer();
 }
 
+/*
+ * Compositor
+ *
+ * Any part of the screen is redrawn the same way: the area is cut into strips,
+ * each strip is composed in RAM (wallpaper, top bar, dock, taskbar, then every
+ * visible window from the bottom one up) and then copied to the screen in one
+ * go. Nothing is ever drawn to the screen piece by piece, so there is no
+ * flicker, and windows always overlap in the order of their z value.
+ */
+#define COMP_W 1280u
+#define COMP_H 24u
+
+static uint32_t g_comp[COMP_W * COMP_H];
+
+#if defined(__i386__)
+#define DESKTOP_IRQ_SAVE(flags) \
+    __asm__ volatile("pushf; pop %0; cli" : "=r"(flags) : : "memory")
+#define DESKTOP_IRQ_RESTORE(flags) \
+    __asm__ volatile("push %0; popf" : : "r"(flags) : "memory", "cc")
+#else
+#define DESKTOP_IRQ_SAVE(flags) ((void)((flags) = 0u))
+#define DESKTOP_IRQ_RESTORE(flags) ((void)(flags))
+#endif
+
+static void desktop_draw_backdrop(void)
+{
+    if (!wallpaper_draw())
+        framebuffer_draw_background();
+    framebuffer_draw_desktop_shell();
+    window_manager_draw_taskbar();
+}
+
+/* three small dots in the bottom-right corner: the resize handle */
+static void desktop_draw_grip(uint32_t id)
+{
+    wm_rect_t r;
+    uint32_t color, i;
+    if (window_manager_is_maximized(id) || window_manager_get_rect(id, &r) != 0 ||
+        r.w < 60u || r.h < 60u)
+        return;
+    color = framebuffer_rgb(118u, 136u, 172u);
+    for (i = 0u; i < 3u; ++i) {
+        framebuffer_fill_rect(r.x + r.w - 6u - i * 4u, r.y + r.h - 6u, 2u, 2u, color);
+        if (i >= 1u)
+            framebuffer_fill_rect(r.x + r.w - 6u, r.y + r.h - 6u - i * 4u, 2u, 2u, color);
+        if (i >= 2u)
+            framebuffer_fill_rect(r.x + r.w - 10u, r.y + r.h - 10u, 2u, 2u, color);
+    }
+}
+
+/* While a window is dragged to a screen edge: a tinted outline of where it
+ * will land when the button is released. */
+static wm_snap_t g_snap_zone;
+
+static void desktop_draw_snap_preview(void)
+{
+    wm_rect_t r;
+    uint32_t tx, ty, tw, th, x0, y0, x1, y1, x, y, edge_color;
+    if (g_snap_zone == WM_SNAP_NONE ||
+        window_manager_snap_rect(g_snap_zone, &r) != 0)
+        return;
+    if (framebuffer_target_rect(&tx, &ty, &tw, &th)) {
+        x0 = r.x > tx ? r.x : tx;
+        y0 = r.y > ty ? r.y : ty;
+        x1 = r.x + r.w < tx + tw ? r.x + r.w : tx + tw;
+        y1 = r.y + r.h < ty + th ? r.y + r.h : ty + th;
+    } else {
+        x0 = r.x; y0 = r.y; x1 = r.x + r.w; y1 = r.y + r.h;
+    }
+    edge_color = framebuffer_rgb(45u, 218u, 255u);
+    for (y = y0; y < y1; ++y)
+        for (x = x0; x < x1; ++x) {
+            int on_edge = x < r.x + 3u || x + 3u >= r.x + r.w ||
+                          y < r.y + 3u || y + 3u >= r.y + r.h;
+            gui_blend_pixel(x, y, edge_color, on_edge ? 200u : 46u);
+        }
+}
+
+/* ---- Alt+Tab switcher -----------------------------------------------------
+ * While Alt is held, a strip in the middle of the screen lists the windows,
+ * most recently used first. Each Tab moves the selection (Shift+Tab goes the
+ * other way); letting go of Alt switches to the selected window, Esc or a
+ * click cancels. */
+#define SWITCH_PAD    14u
+#define SWITCH_GAP    10u
+#define SWITCH_CARD_H 92u
+
+static int g_switch_active;
+static uint32_t g_switch_ids[WINDOW_MANAGER_MAX_WINDOWS];
+static uint32_t g_switch_count, g_switch_sel;
+
+/* the strip's rectangle and the width of one card */
+static void desktop_switch_layout(wm_rect_t *panel, uint32_t *card_w)
+{
+    uint32_t sw = framebuffer_get_width(), sh = framebuffer_get_height();
+    uint32_t n = g_switch_count ? g_switch_count : 1u;
+    uint32_t cw = 150u;
+    uint32_t avail = sw > 40u ? sw - 40u : sw;
+    uint32_t fixed = 2u * SWITCH_PAD + (n - 1u) * SWITCH_GAP;
+    uint32_t total = fixed + n * cw;
+    if (total > avail) {                    /* many windows on a small screen */
+        cw = avail > fixed ? (avail - fixed) / n : 60u;
+        if (cw < 60u) cw = 60u;
+        total = fixed + n * cw;
+    }
+    panel->w = total;
+    panel->h = SWITCH_CARD_H + 2u * SWITCH_PAD;
+    panel->x = sw > total ? (sw - total) / 2u : 0u;
+    panel->y = sh > panel->h ? (sh - panel->h) / 2u : 0u;
+    *card_w = cw;
+}
+
+static int desktop_switch_info(uint32_t id, wm_window_t *out)
+{
+    uint32_t i;
+    for (i = 0u; i < window_manager_count(); ++i)
+        if (window_manager_get_at(i, out) == 0 && out->id == id)
+            return 1;
+    return 0;
+}
+
+static void desktop_draw_switcher(void)
+{
+    wm_rect_t p;
+    uint32_t cw, i;
+    if (!g_switch_active || !g_switch_count)
+        return;
+    desktop_switch_layout(&p, &cw);
+    gui_box(p.x, p.y, p.w, p.h, 12u, C_LINE, gui_color(9u, 11u, 18u));
+    for (i = 0u; i < g_switch_count; ++i) {
+        wm_window_t win;
+        uint32_t x = p.x + SWITCH_PAD + i * (cw + SWITCH_GAP);
+        uint32_t y = p.y + SWITCH_PAD;
+        int selected = i == g_switch_sel;
+        const char *icon;
+        if (!desktop_switch_info(g_switch_ids[i], &win))
+            continue;
+        icon = win.type == WM_WINDOW_FILES ? "files" : "terminal";
+        gui_box(x, y, cw, SWITCH_CARD_H, 9u, selected ? C_ACCENT : C_LINE,
+                selected ? C_SELECT : C_FIELD);
+        if (!icon_draw_named(icon, x + (cw - 36u) / 2u, y + 10u, 36u, 36u))
+            gui_text_centered(x, y + 20u, cw, win.type == WM_WINDOW_FILES ? "F" : "T",
+                              1, selected ? C_TEXT : C_MUTED);
+        gui_text_centered(x + 6u, y + 54u, cw - 12u, win.title, 1,
+                          selected ? C_TEXT : C_MUTED);
+        if (win.minimized)
+            gui_text_centered(x + 6u, y + 72u, cw - 12u, "minimized", 0, C_MUTED);
+    }
+}
+
+static void desktop_draw_windows(void)
+{
+    uint32_t i;
+    wm_window_t window;
+    for (i = 0; i < window_manager_count(); ++i) {
+        if (window_manager_get_at(i, &window) < 0 || window.minimized)
+            continue;
+        if (window.type == WM_WINDOW_FILES && g_file_manager_open) {
+            file_manager_render();
+            desktop_draw_grip(window.id);
+        } else if (window.type == WM_WINDOW_TERMINAL && terminal_app_is_open()) {
+            terminal_app_set_focused(window.id == window_manager_focused_id());
+            terminal_app_draw();
+            desktop_draw_grip(window.id);
+        }
+    }
+    desktop_draw_snap_preview();
+    desktop_draw_switcher();
+}
+
+static void desktop_compose(uint32_t x, uint32_t y, uint32_t w, uint32_t h)
+{
+    uint32_t screen_w = framebuffer_get_width();
+    uint32_t screen_h = framebuffer_get_height();
+    uint32_t by, bx;
+
+    if (!framebuffer_is_available() || x >= screen_w || y >= screen_h ||
+        !w || !h)
+        return;
+    if (x + w > screen_w) w = screen_w - x;
+    if (y + h > screen_h) h = screen_h - y;
+
+    for (by = y; by < y + h; by += COMP_H) {
+        uint32_t bh = y + h - by < COMP_H ? y + h - by : COMP_H;
+        for (bx = x; bx < x + w; bx += COMP_W) {
+            uint32_t bw = x + w - bx < COMP_W ? x + w - bx : COMP_W;
+            uint32_t flags;
+            framebuffer_target_begin(g_comp, bx, by, bw, bh);
+            desktop_draw_backdrop();
+            desktop_draw_windows();
+            /* the cursor sits on the screen: lift it while the strip lands */
+            DESKTOP_IRQ_SAVE(flags);
+            mouse_clear_cursor();
+            framebuffer_target_present();
+            mouse_draw_cursor();
+            DESKTOP_IRQ_RESTORE(flags);
+            framebuffer_target_end();
+        }
+    }
+}
+
+static void desktop_focus_window(uint32_t id);
+
+static void desktop_switch_repaint(void)
+{
+    wm_rect_t p;
+    uint32_t cw;
+    desktop_switch_layout(&p, &cw);
+    desktop_compose(p.x, p.y, p.w, p.h);
+}
+
+/* Tab pressed while Alt is held: open the strip, or move the selection. */
+static void desktop_switch_step(int dir)
+{
+    if (!g_switch_active) {
+        uint32_t n = window_manager_count(), i, k;
+        uint32_t focused = window_manager_focused_id();
+        wm_window_t win;
+        g_switch_count = 0u;
+        /* the focused window first, then the others, most recently used first
+         * (a minimized window can still sit high in the stacking order) */
+        if (focused && window_manager_get_rect(focused, &(wm_rect_t){0}) == 0)
+            g_switch_ids[g_switch_count++] = focused;
+        for (i = n; i > 0u && g_switch_count < WINDOW_MANAGER_MAX_WINDOWS; --i) {
+            if (window_manager_get_at(i - 1u, &win) != 0)
+                continue;
+            for (k = 0u; k < g_switch_count && g_switch_ids[k] != win.id; ++k)
+                ;
+            if (k == g_switch_count)
+                g_switch_ids[g_switch_count++] = win.id;
+        }
+        if (g_switch_count < 2u)
+            return;
+        if (g_switch_ids[0] == focused)     /* start on the previous window */
+            g_switch_sel = dir > 0 ? 1u : g_switch_count - 1u;
+        else                                /* nothing focused: start at the top */
+            g_switch_sel = 0u;
+        g_switch_active = 1;
+    } else if (dir > 0) {
+        g_switch_sel = (g_switch_sel + 1u) % g_switch_count;
+    } else {
+        g_switch_sel = (g_switch_sel + g_switch_count - 1u) % g_switch_count;
+    }
+    desktop_switch_repaint();
+}
+
+/* Alt was released (commit) or the switch was cancelled. */
+static void desktop_switch_end(int commit)
+{
+    uint32_t id = 0u;
+    wm_rect_t unused;
+    if (!g_switch_active)
+        return;
+    if (commit && g_switch_sel < g_switch_count)
+        id = g_switch_ids[g_switch_sel];
+    g_switch_active = 0;
+    desktop_switch_repaint();               /* the strip disappears first */
+    if (id && window_manager_get_rect(id, &unused) == 0 &&
+        (id != window_manager_focused_id() || window_manager_is_minimized(id)))
+        desktop_focus_window(id);
+}
+
+/* the rectangle of a window plus its drop shadow */
+static void desktop_rect_with_shadow(const wm_rect_t *r, uint32_t *x0,
+                                     uint32_t *y0, uint32_t *x1, uint32_t *y1)
+{
+    *x0 = r->x;
+    *y0 = r->y;
+    *x1 = r->x + r->w + WM_SHADOW_W;
+    *y1 = r->y + r->h + WM_SHADOW_H;
+}
+
+/* redraw everything that touches rectangle a (and b, if given) */
+static void desktop_refresh_rects(const wm_rect_t *a, const wm_rect_t *b)
+{
+    uint32_t x0, y0, x1, y1, bx0, by0, bx1, by1;
+    if (!a || !a->w)
+        return;
+    desktop_rect_with_shadow(a, &x0, &y0, &x1, &y1);
+    if (b && b->w) {
+        desktop_rect_with_shadow(b, &bx0, &by0, &bx1, &by1);
+        if (bx0 < x0) x0 = bx0;
+        if (by0 < y0) y0 = by0;
+        if (bx1 > x1) x1 = bx1;
+        if (by1 > y1) y1 = by1;
+    }
+    desktop_compose(x0, y0, x1 - x0, y1 - y0);
+}
+
+/* the tabs in the top bar show which window is focused or minimized */
+static void desktop_refresh_taskbar(void)
+{
+    desktop_compose(0u, 0u, framebuffer_get_width(),
+                    framebuffer_top_bar_height());
+}
+
+static void desktop_redraw_windows(void)
+{
+    if (image_viewer_is_open()) {
+        /* full-screen app: it repaints the whole screen itself */
+        mouse_clear_cursor();
+        image_viewer_draw();
+        mouse_draw_cursor();
+        return;
+    }
+    if (notes_is_open()) {
+        /* full-screen app: it repaints the whole screen itself */
+        mouse_clear_cursor();
+        notes_draw();
+        mouse_draw_cursor();
+        return;
+    }
+    desktop_compose(0u, 0u, framebuffer_get_width(), framebuffer_get_height());
+}
+
 static void file_manager_draw(void)
 {
-    uint32_t x, y, w, h, width, height, top, px, py;
+    uint32_t x, y, w, h;
+    wm_rect_t rect;
 
     if (!framebuffer_is_available() || framebuffer_get_width() < 420u ||
         framebuffer_get_height() < 360u)
         return;
     file_manager_layout(&x, &y, &w, &h);
-    width = w + 6u;     /* include the drop shadow */
-    height = h + 9u;
-    if (x + width > framebuffer_get_width())
-        width = framebuffer_get_width() - x;
-    if (y + height > framebuffer_get_height())
-        height = framebuffer_get_height() - y;
-    if (width > GUI_BAND_W) {
-        file_manager_render();
-        return;
-    }
+    rect.x = x; rect.y = y; rect.w = w; rect.h = h;
+    desktop_refresh_rects(&rect, NULL);
+}
 
-    g_band_x = x;
-    g_band_w = width;
-    for (top = 0u; top < height; top += GUI_BAND_H) {
-        g_band_y = y + top;
-        g_band_h = height - top < GUI_BAND_H ? height - top : GUI_BAND_H;
-        for (py = 0u; py < g_band_h; ++py) {
-            volatile uint32_t *row = gui_screen_pixel(g_band_x, g_band_y + py);
-            for (px = 0u; px < g_band_w; ++px)
-                g_band[py * g_band_w + px] = row[px];
-        }
-        g_band_active = 1;
-        file_manager_render();
-        g_band_active = 0;
-        for (py = 0u; py < g_band_h; ++py) {
-            volatile uint32_t *row = gui_screen_pixel(g_band_x, g_band_y + py);
-            for (px = 0u; px < g_band_w; ++px)
-                row[px] = g_band[py * g_band_w + px];
-        }
-    }
+static void desktop_draw_terminal(void)
+{
+    wm_rect_t rect;
+    if (!framebuffer_is_available() || !terminal_app_is_open())
+        return;
+    terminal_app_get_rect(&rect.x, &rect.y, &rect.w, &rect.h);
+    desktop_refresh_rects(&rect, NULL);
 }
 
 static void file_manager_restore_desktop(void)
 {
-    __asm__ volatile("cli");
-    framebuffer_draw_background();
-    framebuffer_draw_desktop_shell();
-    __asm__ volatile("sti");
+    desktop_redraw_windows();
+}
+
+/* the window under the pointer or any window's own rectangle */
+static int desktop_window_rect(uint32_t id, wm_rect_t *rect)
+{
+    return window_manager_get_rect(id, rect);
+}
+
+/* the file manager has a dialog or editor open that owns its clicks */
+static int desktop_file_manager_modal(void)
+{
+    return g_viewer_open || g_file_manager_create_kind ||
+           g_file_manager_context_open;
+}
+
+static void desktop_focus_window(uint32_t id)
+{
+    wm_rect_t now, before;
+    uint32_t previous = window_manager_focused_id();
+    int have_before = previous && previous != id &&
+                      desktop_window_rect(previous, &before) == 0;
+    if (window_manager_focus(id) != 0)
+        return;
+    if (id != g_file_manager_window_id) {
+        g_file_manager_context_open = 0;      /* a menu belongs to a focused window */
+        g_file_manager_search_active = 0;
+    }
+    if (desktop_window_rect(id, &now) == 0)
+        desktop_refresh_rects(&now, have_before ? &before : NULL);
+    desktop_refresh_taskbar();
+}
+
+static void desktop_minimize_window(uint32_t id)
+{
+    wm_rect_t gone, next;
+    uint32_t focus;
+    if (id == g_file_manager_window_id && desktop_file_manager_modal())
+        return;
+    if (desktop_window_rect(id, &gone) != 0 || window_manager_minimize(id) != 0)
+        return;
+    if (id == g_file_manager_window_id) {
+        g_file_manager_context_open = 0;
+        g_file_manager_search_active = 0;
+    }
+    focus = window_manager_focused_id();
+    desktop_refresh_rects(&gone, focus && desktop_window_rect(focus, &next) == 0
+                                     ? &next : NULL);
+    desktop_refresh_taskbar();
+}
+
+static void desktop_close_window(uint32_t id)
+{
+    wm_rect_t gone, next;
+    uint32_t focus;
+    if (desktop_window_rect(id, &gone) != 0)
+        return;
+    if (id == g_file_manager_window_id && g_file_picker_active)
+        file_picker_finish(NULL);
+    if (id == g_file_manager_window_id) {
+        g_file_manager_open = 0;
+        g_file_manager_context_open = 0;
+        g_file_manager_search_active = 0;
+        g_file_manager_window_id = 0;
+    } else if (id == g_terminal_window_id) {
+        terminal_app_close();
+        g_terminal_window_id = 0;
+    }
+    window_manager_close(id);
+    focus = window_manager_focused_id();
+    desktop_refresh_rects(&gone, focus && desktop_window_rect(focus, &next) == 0
+                                     ? &next : NULL);
+    desktop_refresh_taskbar();
+}
+
+/* the terminal draws itself from its own copy of the rectangle */
+static void desktop_sync_app_rect(uint32_t id, const wm_rect_t *rect)
+{
+    if (id == g_terminal_window_id)
+        terminal_app_set_rect(rect->x, rect->y, rect->w, rect->h);
+}
+
+static uint32_t g_last_title_id, g_last_title_tick, g_last_title_x, g_last_title_y;
+
+/* Left click on a window: returns 1 if the window manager used it. A click
+ * on a window that is not focused only raises it. */
+static int desktop_handle_window_click(uint32_t x, uint32_t y)
+{
+    uint32_t id;
+    wm_hit_t hit = window_manager_hit_test(x, y, &id);
+    if (hit == WM_HIT_NONE)
+        return 0;
+    if (id != window_manager_focused_id()) {
+        desktop_focus_window(id);
+        return 1;
+    }
+    if (id == g_file_manager_window_id && desktop_file_manager_modal())
+        return 0;
+    if (hit == WM_HIT_CLOSE) {
+        desktop_close_window(id);
+        return 1;
+    }
+    if (hit == WM_HIT_MINIMIZE) {
+        desktop_minimize_window(id);
+        return 1;
+    }
+    if (hit == WM_HIT_TITLE) {
+        uint32_t now = pit_get_ticks();
+        /* two clicks on the title bar within 400 ms (the timer runs at
+         * 100 Hz) maximize the window, or bring it back */
+        if (id == g_last_title_id && now - g_last_title_tick <= 40u &&
+            (x > g_last_title_x ? x - g_last_title_x : g_last_title_x - x) <= 6u &&
+            (y > g_last_title_y ? y - g_last_title_y : g_last_title_y - y) <= 6u) {
+            wm_rect_t before, after;
+            g_last_title_id = 0;
+            window_manager_end_drag();
+            if (window_manager_toggle_maximize(id, &before, &after)) {
+                desktop_sync_app_rect(id, &after);
+                desktop_refresh_rects(&before, &after);
+            }
+            return 1;
+        }
+        g_last_title_id = id;
+        g_last_title_tick = now;
+        g_last_title_x = x;
+        g_last_title_y = y;
+        (void)window_manager_begin_drag(id, x, y);
+        return 1;
+    }
+    if (window_manager_hit_is_resize(hit)) {
+        (void)window_manager_begin_resize(id, hit, x, y);
+        return 1;
+    }
+    return 0;
+}
+
+/* One step of a title bar drag: move the window to follow the pointer and
+ * redraw the area it left and the area it covers now. */
+/* The pointer turns into a resize cursor over the edges of the focused
+ * window, and stays one while a resize drag runs. */
+static void desktop_update_cursor_shape(void)
+{
+    int mx, my, shape = FRAMEBUFFER_CURSOR_ARROW;
+    wm_hit_t hit = window_manager_drag_edge();
+    uint32_t id, flags;
+
+    if (hit == WM_HIT_NONE && !window_manager_dragging() &&
+        !notes_is_open() && !image_viewer_is_open()) {
+        mouse_get_position(&mx, &my);
+        if (mx >= 0 && my >= 0) {
+            hit = window_manager_hit_test((uint32_t)mx, (uint32_t)my, &id);
+            if (!window_manager_hit_is_resize(hit))
+                hit = WM_HIT_NONE;
+            else if (id != window_manager_focused_id() ||
+                     (id == g_file_manager_window_id &&
+                      desktop_file_manager_modal()))
+                hit = WM_HIT_NONE;       /* a click there would not resize */
+        }
+    }
+    if (hit == WM_HIT_RESIZE_L || hit == WM_HIT_RESIZE_R)
+        shape = FRAMEBUFFER_CURSOR_RESIZE_H;
+    else if (hit == WM_HIT_RESIZE_T || hit == WM_HIT_RESIZE_B)
+        shape = FRAMEBUFFER_CURSOR_RESIZE_V;
+    else if (hit == WM_HIT_RESIZE_TL || hit == WM_HIT_RESIZE_BR)
+        shape = FRAMEBUFFER_CURSOR_RESIZE_DIAG;
+    else if (hit == WM_HIT_RESIZE_TR || hit == WM_HIT_RESIZE_BL)
+        shape = FRAMEBUFFER_CURSOR_RESIZE_DIAG2;
+    if (shape == framebuffer_get_cursor_shape())
+        return;
+    DESKTOP_IRQ_SAVE(flags);     /* the mouse interrupt draws the cursor too */
+    framebuffer_set_cursor_shape(shape);
+    DESKTOP_IRQ_RESTORE(flags);
+}
+
+/* show or hide the snap preview when the pointer enters/leaves an edge zone */
+static void desktop_update_snap_preview(uint32_t id, uint32_t mx, uint32_t my)
+{
+    wm_snap_t zone = window_manager_snap_zone(id, mx, my);
+    wm_rect_t old_rect, new_rect;
+    int had_old = g_snap_zone != WM_SNAP_NONE &&
+                  window_manager_snap_rect(g_snap_zone, &old_rect) == 0;
+    if (zone == g_snap_zone)
+        return;
+    g_snap_zone = zone;
+    if (had_old) {                      /* repaint what the old preview covered */
+        desktop_compose(old_rect.x, old_rect.y, old_rect.w, old_rect.h);
+    }
+    if (zone != WM_SNAP_NONE && window_manager_snap_rect(zone, &new_rect) == 0)
+        desktop_compose(new_rect.x, new_rect.y, new_rect.w, new_rect.h);
+}
+
+/* the button went up: snap if the preview was showing */
+static void desktop_finish_drag(void)
+{
+    uint32_t id = window_manager_drag_id();
+    wm_snap_t zone = g_snap_zone;
+    wm_rect_t before, after, preview;
+    int showing = zone != WM_SNAP_NONE &&
+                  window_manager_snap_rect(zone, &preview) == 0;
+    g_snap_zone = WM_SNAP_NONE;
+    if (id && showing && window_manager_drag_edge() == WM_HIT_NONE) {
+        window_manager_end_drag();
+        if (window_manager_snap(id, zone, &before, &after)) {
+            desktop_sync_app_rect(id, &after);
+            desktop_refresh_rects(&before, &after);
+        }
+        /* the preview is gone either way */
+        desktop_compose(preview.x, preview.y, preview.w, preview.h);
+        return;
+    }
+    window_manager_end_drag();
+}
+
+static void desktop_drag_step(void)
+{
+    int mx, my;
+    wm_rect_t before, after;
+    uint32_t id = window_manager_drag_id();
+    mouse_get_position(&mx, &my);
+    if (mx < 0) mx = 0;
+    if (my < 0) my = 0;
+    if (window_manager_drag_update((uint32_t)mx, (uint32_t)my, &before, &after)) {
+        desktop_sync_app_rect(id, &after);
+        desktop_refresh_rects(&before, &after);
+    }
+    /* also when the window itself did not move: the pointer may be at the edge */
+    desktop_update_snap_preview(id, (uint32_t)mx, (uint32_t)my);
+}
+
+static void desktop_open_terminal_window(void)
+{
+    if (!g_window_manager_initialized) {
+        window_manager_init();
+        g_window_manager_initialized = 1;
+    }
+    terminal_app_open();
+    g_terminal_window_id = window_manager_open(WM_WINDOW_TERMINAL, "Terminal");
+    {
+        wm_rect_t rect;
+        if (window_manager_get_rect(g_terminal_window_id, &rect) == 0 &&
+            !rect.w) {
+            terminal_app_get_rect(&rect.x, &rect.y, &rect.w, &rect.h);
+            (void)window_manager_set_rect(g_terminal_window_id, rect.x, rect.y,
+                                          rect.w, rect.h);
+            (void)window_manager_set_min_size(g_terminal_window_id, 480u, 300u);
+        }
+    }
+}
+
+static void desktop_open_file_manager_window(void)
+{
+    if (!g_window_manager_initialized) {
+        window_manager_init();
+        g_window_manager_initialized = 1;
+    }
+    g_file_manager_open = 1;
+    g_file_manager_window_id = window_manager_open(WM_WINDOW_FILES, "Files");
+    {
+        wm_rect_t rect;
+        if (window_manager_get_rect(g_file_manager_window_id, &rect) == 0 &&
+            !rect.w) {
+            file_manager_default_layout(&rect.x, &rect.y, &rect.w, &rect.h);
+            (void)window_manager_set_rect(g_file_manager_window_id, rect.x,
+                                          rect.y, rect.w, rect.h);
+            (void)window_manager_set_min_size(g_file_manager_window_id, 640u, 420u);
+        }
+    }
+}
+
+/* the wallpaper changed while the file manager is on screen */
+static void file_manager_redraw_background(void)
+{
+    file_manager_restore_desktop();
+}
+
+static void file_manager_set_wallpaper(const char *path)
+{
+    int rc = wallpaper_set(path);
+    if (rc == WALLPAPER_OK) {
+        (void)wallpaper_save_config();
+        strcpy(g_file_manager_status, "Wallpaper set");
+        file_manager_redraw_background();
+        return;
+    }
+    strcpy(g_file_manager_status,
+           rc == WALLPAPER_ERR_UNSUPP ? "Image type not supported (interlaced?)" :
+           rc == WALLPAPER_ERR_SIZE ? "Image is too large" :
+           rc == WALLPAPER_ERR_OPEN ? "Cannot read the image" :
+                                      "Not a valid image");
+    if (wallpaper_active() == 0)
+        file_manager_redraw_background();   /* the failed decode cleared it */
 }
 
 int desktop_open_file_manager_at(const char *path)
@@ -1769,19 +6518,596 @@ int desktop_open_file_manager_at(const char *path)
     if (!g_file_manager_history_count)
         file_manager_history_reset();
     (void)file_manager_navigate(path, 1);
-    g_file_manager_open = 1;
+    desktop_open_file_manager_window();
     g_file_manager_context_open = 0;
-    terminal_app_close();
     return 0;
+}
+
+int desktop_file_picker_open(const char *start_path,
+                             desktop_file_picker_callback_t callback,
+                             void *context)
+{
+    fs_stat_t stat;
+    const char *directory = start_path ? start_path : "/home";
+    if (!callback || g_file_picker_active || g_viewer_open ||
+        g_file_manager_create_kind || g_file_manager_context_open ||
+        notes_is_open() || image_viewer_is_open())
+        return -1;
+    file_manager_create_defaults();
+    if (fs_stat(directory, &stat) < 0 ||
+        (stat.st_mode & S_IFMT) != S_IFDIR)
+        return -1;
+    if (!g_file_manager_history_count)
+        file_manager_history_reset();
+    if (file_manager_navigate(directory, 1) < 0)
+        return -1;
+    desktop_open_file_manager_window();
+    g_file_manager_context_open = 0;
+    g_file_picker_callback = callback;
+    g_file_picker_context = context;
+    g_file_picker_active = 1;
+    g_file_manager_selected = -1;
+    g_file_manager_search_active = 0;
+    strcpy(g_file_manager_status, "Select a file to continue");
+    desktop_redraw_windows();
+    return 0;
+}
+
+/* Reports on the serial port how deep the boot stack has been used so far
+ * (boot.S paints it with 0xDEADBEEF). Prints again each time it grows by
+ * 2 KB, and only looks every 1024 polls to stay cheap. */
+extern uint8_t boot_stack_bottom[], boot_stack_top[];
+
+static void desktop_stack_watch(void)
+{
+    static uint32_t polls, reported;
+    const volatile uint32_t *p = (const volatile uint32_t *)boot_stack_bottom;
+    const volatile uint32_t *end = (const volatile uint32_t *)boot_stack_top;
+    uint32_t used;
+
+    if ((++polls & 0x3FFu) != 0u)
+        return;
+    while (p < end && *p == 0xDEADBEEFu)
+        ++p;
+    used = (uint32_t)((const uint8_t *)end - (const uint8_t *)p);
+    if (used >= reported + 2048u) {
+        reported = used;
+        serial_write("[stack] peak bytes used: ");
+        serial_write_hex(used);
+        serial_write_line("");
+    }
+}
+
+
+/* click on a grid item (runs on release so a press can become a drag) */
+static void file_manager_item_activate(uint32_t visible_index)
+{
+    fs_dirent_t *entry;
+
+    if (visible_index >= (uint32_t)g_file_manager_visible_count)
+        return;
+    fm_clear_marks();
+    entry = &g_file_manager_entries[g_file_manager_visible[visible_index]];
+    if (entry->type == FS_TYPE_DIR) {
+        file_manager_enter(entry);
+        file_manager_draw();
+    } else {
+        if (g_file_picker_active) {
+            char info[48];
+            g_file_manager_selected = (int)visible_index;
+            gui_format_uint(entry->size, " B selected - press Open", info);
+            strcpy(g_file_manager_status, info);
+        } else if (g_file_manager_selected == (int)visible_index) {
+            file_manager_open_viewer(entry);
+        } else {
+            char info[48];
+            g_file_manager_selected = (int)visible_index;
+            gui_format_uint(entry->size, " B - click again to open", info);
+            strcpy(g_file_manager_status, info);
+        }
+        file_manager_draw();
+    }
+}
+
+static void file_picker_finish(const char *path)
+{
+    desktop_file_picker_callback_t callback = g_file_picker_callback;
+    void *context = g_file_picker_context;
+    g_file_picker_active = 0;
+    g_file_picker_callback = NULL;
+    g_file_picker_context = NULL;
+    if (callback)
+        callback(path, context);
+}
+
+static void file_picker_choose_selected(void)
+{
+    char path[256];
+    fs_dirent_t *entry;
+    if (!g_file_picker_active || g_file_manager_selected < 0 ||
+        g_file_manager_selected >= g_file_manager_visible_count) {
+        strcpy(g_file_manager_status, "Select a file first");
+        file_manager_draw();
+        return;
+    }
+    entry = &g_file_manager_entries[
+        g_file_manager_visible[g_file_manager_selected]];
+    if (entry->type == FS_TYPE_DIR ||
+        app_file_join(g_file_manager_path, entry->name, path, sizeof(path)) < 0) {
+        strcpy(g_file_manager_status, "Choose a file, not a folder");
+        file_manager_draw();
+        return;
+    }
+    file_picker_finish(path);
+    file_manager_draw();
+}
+
+struct device;
+int mouse_dev_read(struct device *dev, void *buffer, unsigned int size);
+void mouse_get_position(int *x, int *y);
+
+static int file_manager_left_down(void)
+{
+    struct { int x; int y; int buttons; } pkt;
+    if (mouse_dev_read((struct device *)0, &pkt, sizeof(pkt)) <= 0)
+        return 0;
+    return (pkt.buttons & 1) != 0;
+}
+
+static void file_manager_parent_of(const char *path, char *out)
+{
+    int length = (int)strlen(path);
+    int index;
+
+    strcpy(out, path);
+    while (length > 1 && out[length - 1] == '/')
+        out[--length] = '\0';
+    for (index = length - 1; index >= 0 && out[index] != '/'; --index)
+        ;
+    if (index <= 0)
+        out[1] = '\0';
+    else
+        out[index] = '\0';
+}
+
+static void file_manager_drag_cancel(void)
+{
+    g_drag_state = 0;
+    g_drag_hover_kind = 0;
+    g_drag_hover_id = -1;
+}
+
+/* 1 when `dest` cannot take the dragged item: inside a ZIP (read only), or the
+ * item is a folder and `dest` is that folder or below it */
+static int fm_drop_blocked(const char *dest)
+{
+    char zf[256], zi[256];
+    uint32_t n = (uint32_t)strlen(g_drag_src);
+
+    if (fm_zip_resolve(dest, zf, zi))
+        return 1;
+    return g_drag_is_dir && n && strncmp(dest, g_drag_src, n) == 0 &&
+           (dest[n] == '/' || dest[n] == '\0');
+}
+
+/* what is under (px,py) that can accept the dragged item */
+static void file_manager_drag_target(int px, int py, int *kind, int *id)
+{
+    uint32_t x, y, w, h;
+    uint32_t ux = (uint32_t)(px < 0 ? 0 : px), uy = (uint32_t)(py < 0 ? 0 : py);
+
+    *kind = 0;
+    *id = -1;
+    file_manager_layout(&x, &y, &w, &h);
+    if (ux < x || ux >= x + w || uy < y || uy >= y + h)
+        return;
+
+    if (uy >= y + 131u && uy < y + h - 52u && ux >= x + 16u &&
+        ux < x + 16u + (w < 680u ? 120u : 142u)) {
+        uint32_t place = (uy - (y + 131u)) / 36u;
+        if (place < file_manager_place_fit(h) &&
+            strcmp(fm_place_path(place), g_file_manager_path) != 0 &&
+            !fm_drop_blocked(fm_place_path(place))) {
+            strcpy(g_drag_dest, fm_place_path(place));
+            *kind = 2;
+            *id = (int)place;
+        }
+        return;
+    }
+
+    {
+        uint32_t sidebar_w, content_x, content_y, content_w, details_x;
+        uint32_t columns, rows, cell_w, cell_h, capacity, content_h;
+        uint32_t grid_top, grid_h, visible_index;
+        int show_details;
+
+        file_manager_content_layout(x, y, w, h, &sidebar_w, &content_x,
+            &content_y, &content_w, &details_x, &show_details);
+        content_h = h - 150u;
+        file_manager_grid_metrics(content_w, content_h - fm_zip_strip_h(), &columns, &rows,
+                                  &cell_w, &cell_h, &capacity);
+        if (capacity > (uint32_t)g_file_manager_visible_count)
+            capacity = (uint32_t)g_file_manager_visible_count;
+        file_manager_clamp_scroll(capacity);
+        {
+            int close = 0;
+            int t = fm_tab_at(ux, uy, content_x, content_y, content_w, &close);
+            if (t >= 0) {
+                if (g_tab_n > 1 && t != g_tab_cur &&
+                    !fm_drop_blocked(g_tab_path[t])) {
+                    strcpy(g_drag_dest, g_tab_path[t]);
+                    *kind = 3;
+                    *id = t;
+                }
+                return;
+            }
+        }
+        grid_top = content_y + 34u + fm_zip_strip_h();
+        grid_h = content_h - 34u - fm_zip_strip_h();
+        if (file_manager_grid_hit(ux, uy, content_x, grid_top, content_w,
+                grid_h, columns, rows, cell_w, cell_h, capacity,
+                &visible_index)) {
+            fs_dirent_t *entry =
+                &g_file_manager_entries[g_file_manager_visible[visible_index]];
+            if (entry->type != FS_TYPE_DIR || strcmp(entry->name, ".") == 0 ||
+                strcmp(entry->name, g_drag_name) == 0 ||
+                (g_drag_multi &&
+                 g_sel[g_file_manager_visible[visible_index]]))
+                return;
+            if (strcmp(entry->name, "..") == 0) {
+                if (strlen(g_file_manager_path) <= 1u)
+                    return;
+                file_manager_parent_of(g_file_manager_path, g_drag_dest);
+            } else if (file_manager_make_child_path(g_file_manager_path,
+                           entry->name, g_drag_dest, sizeof(g_drag_dest)) < 0) {
+                return;
+            }
+            if (fm_drop_blocked(g_drag_dest))
+                return;
+            *kind = 1;
+            *id = (int)visible_index;
+        }
+    }
+}
+
+static void file_manager_drag_status(const char *prefix, const char *name)
+{
+    uint32_t n = 0, i;
+    char *out = g_file_manager_status;
+
+    for (i = 0; prefix[i] && n < sizeof(g_file_manager_status) - 1u; ++i)
+        out[n++] = prefix[i];
+    for (i = 0; name[i] && n < sizeof(g_file_manager_status) - 1u; ++i)
+        out[n++] = name[i];
+    out[n] = '\0';
+}
+
+int kbd_alt_down(void);
+static int g_drop_copy;
+static int g_drop_fb;               /* moves that fell back to a copy */
+
+/* drag out of a ZIP: extract the item into the drop folder */
+static const char *fm_drop_zip_out(const char *src, const char *name)
+{
+    char zf[256], zi[256], dest[256];
+    int kind;
+
+    if (!fm_zip_resolve(src, zf, zi) || !zi[0])
+        return "Item no longer exists";
+    if (fm_zip_open(zf, 0) < 0)
+        return "Cannot open archive";
+    kind = fm_zip_kind(zi);
+    if (!kind)
+        return "Item no longer exists";
+    if (file_manager_free_name_in(g_drag_dest, name, kind == 2, dest,
+                                  sizeof(dest)) < 0)
+        return "Could not choose a name";
+    (void)fm_zip_extract_to(zi, g_drag_dest, fm_base(dest), 0);
+    if (g_zip_bad) {
+        (void)file_manager_remove_tree(dest);
+        return g_zip_err[0] ? g_zip_err : "Extract failed";
+    }
+    fm_undo_add(dest, NULL);
+    return NULL;
+}
+
+static const char *fm_drop_one(const char *name)
+{
+    int copy = g_drop_copy;
+    if (fm_base(name) != name)
+        return "Open the folder first";
+    char source[256], destination[256];
+    fs_stat_t st;
+    uint32_t n;
+
+    if (file_manager_make_child_path(g_file_manager_path, name, source,
+                                     sizeof(source)) < 0 ||
+        file_manager_make_child_path(g_drag_dest, name, destination,
+                                     sizeof(destination)) < 0)
+        return "Path too long";
+    if (g_zip_mode)
+        return fm_drop_zip_out(source, name);
+    n = (uint32_t)strlen(source);
+    if (!copy && file_manager_is_protected(source))
+        return "System folder is protected";
+    if (strlen(g_drag_dest) >= n && memcmp(g_drag_dest, source, n) == 0 &&
+        (g_drag_dest[n] == '/' || g_drag_dest[n] == '\0'))
+        return "Cannot move a folder into itself";
+    if (fs_stat(destination, &st) >= 0)
+        return "Name already exists there";
+    if (copy) {
+        if (file_manager_copy_tree(source, destination, 0) < 0) {
+            (void)file_manager_remove_tree(destination);
+            return "Copy failed: no space left";
+        }
+        fm_undo_add(destination, NULL);
+        return NULL;
+    }
+    if (fs_rename(source, destination) < 0) {
+        /* rename refused: copy instead, the source stays. No undo entry:
+         * undo only renames back, it would not remove this copy. */
+        if (file_manager_copy_tree(source, destination, 0) < 0) {
+            (void)file_manager_remove_tree(destination);
+            return "Move not allowed";
+        }
+        ++g_drop_fb;
+        return NULL;
+    }
+    fm_undo_add(source, destination);
+    return NULL;
+}
+
+static void file_manager_drop_move(void)
+{
+    const char *message = NULL;
+    int k, ok = 0;
+
+    g_drop_copy = kbd_alt_down() || g_zip_mode;   /* out of a ZIP: always a copy */
+    g_drop_fb = 0;
+    fm_undo_begin(g_drop_copy ? 2 : 1);
+
+    fm_collect(g_drag_multi ? NULL : g_drag_name);
+    for (k = 0; k < g_ops_n; ++k) {
+        const char *one = fm_drop_one(g_ops_name[k]);
+        if (one)
+            message = one;
+        else
+            ++ok;
+    }
+    file_manager_refresh();
+    if (message && !ok)
+        strcpy(g_file_manager_status, message);
+    else if (message)
+        fm_status_count((uint32_t)ok, " moved, some failed");
+    else if (g_drop_fb)
+        fm_status_count((uint32_t)g_drop_fb, " copied instead of moved");
+    else if (ok > 1)
+        fm_status_count((uint32_t)ok, g_drop_copy ? " items copied" : " items moved");
+    else
+        strcpy(g_file_manager_status,
+               g_drop_copy ? "Copied" : !disk_fs_is_ready() ? "Moved (RAM only)" :
+               fs_disk_save_ok() ? "Moved" : "Disk save failed");
+}
+
+/* marks every item whose card touches the rubber band; returns 1 if the set
+ * changed */
+static int fm_band_apply(void)
+{
+    uint32_t x, y, w, h, sidebar_w, content_x, content_y, content_w, details_x;
+    uint32_t columns, rows, cell_w, cell_h, capacity, content_h, grid_top, i;
+    int show_details, changed = 0;
+    int bx0 = g_band_x0 < g_band_x1 ? g_band_x0 : g_band_x1;
+    int bx1 = g_band_x0 < g_band_x1 ? g_band_x1 : g_band_x0;
+    int by0 = g_band_y0 < g_band_y1 ? g_band_y0 : g_band_y1;
+    int by1 = g_band_y0 < g_band_y1 ? g_band_y1 : g_band_y0;
+
+    file_manager_layout(&x, &y, &w, &h);
+    file_manager_content_layout(x, y, w, h, &sidebar_w, &content_x, &content_y,
+                                &content_w, &details_x, &show_details);
+    content_h = h - 150u;
+    file_manager_grid_metrics(content_w, content_h - fm_zip_strip_h(), &columns, &rows, &cell_w,
+                              &cell_h, &capacity);
+    if (capacity > (uint32_t)g_file_manager_visible_count)
+        capacity = (uint32_t)g_file_manager_visible_count;
+    grid_top = content_y + 34u + fm_zip_strip_h();
+    for (i = 0; i < capacity; ++i) {
+        uint32_t item = g_file_manager_scroll_offset + i;
+        int e = g_file_manager_visible[item];
+        int cx = (int)(content_x + 4u + (i % columns) * cell_w);
+        int cy = (int)(grid_top + 2u + (i / columns) * cell_h);
+        int hit = bx0 < cx + (int)cell_w - 8 && bx1 > cx &&
+                  by0 < cy + (int)cell_h - 8 && by1 > cy &&
+                  !file_manager_is_dots(g_file_manager_entries[e].name);
+        if (hit != (g_sel[e] != 0)) {
+            g_sel[e] = (uint8_t)hit;
+            g_sel_count += hit ? 1 : -1;
+            changed = 1;
+        }
+    }
+    g_file_manager_selected = -1;
+    return changed;
+}
+
+/* called every poll while a drag may be in progress */
+static void fm_ed_mouse_drag(void)
+{
+    int px, py;
+    uint32_t x, y, w, h, rows, np, tick = pit_get_ticks(), cy;
+    static uint32_t last_scroll;
+    int changed = 0;
+
+    if (!file_manager_left_down()) {
+        g_ed_mdrag = 0;
+        if (g_ed_anchor == g_viewer_cursor)
+            g_ed_anchor = FM_ED_NONE;
+        return;
+    }
+    mouse_get_position(&px, &py);
+    file_manager_viewer_layout(&x, &y, &w, &h);
+    rows = (h - 80u) / 18u;
+    cy = py < (int)(y + 50u) ? y + 50u :
+         (py > (int)(y + h - 36u) ? y + h - 36u : (uint32_t)py);
+    if (tick - last_scroll >= 3u) {
+        if (py < (int)(y + 46u) && g_viewer_scroll) {
+            --g_viewer_scroll;
+            last_scroll = tick;
+            changed = 1;
+        } else if (py > (int)(y + h - 34u) &&
+                   g_viewer_scroll + rows < g_viewer_lines) {
+            ++g_viewer_scroll;
+            last_scroll = tick;
+            changed = 1;
+        }
+    }
+    if (changed)
+        fm_stream_check();
+    np = file_manager_viewer_hit_test(px < (int)(x + 52u) ? x + 52u : (uint32_t)px,
+                                      cy, x, y, w);
+    if (np != g_viewer_cursor) {
+        g_viewer_cursor = np;
+        changed = 1;
+    }
+    if (changed) {
+        mouse_clear_cursor();
+        file_manager_draw();
+        mouse_draw_cursor();
+    }
+}
+
+static void file_manager_drag_update(void)
+{
+    int px, py, kind, id, down, copy, mx, my;
+
+    if (!g_file_manager_open || g_viewer_open || g_file_manager_create_kind ||
+        g_file_manager_context_open) {
+        file_manager_drag_cancel();
+        return;
+    }
+    mouse_get_position(&px, &py);
+    down = file_manager_left_down();
+
+    if (!down) {
+        int had_drop = 0;
+        uint32_t item = g_drag_visible;
+        int was = g_drag_state;
+        if (was == 2) {
+            /* look again at the release point: outside the window = cancel */
+            file_manager_drag_target(px, py, &kind, &id);
+            had_drop = kind != 0;
+        }
+        file_manager_drag_cancel();
+        mouse_clear_cursor();
+        if (was == 3) {
+            fm_clear_marks();
+            g_file_manager_selected = -1;
+            file_manager_set_storage_status();
+            file_manager_draw();
+        } else if (was == 4) {
+            if (g_sel_count)
+                fm_status_count((uint32_t)g_sel_count,
+                                g_sel_count == 1 ? " item selected" : " items selected");
+            else
+                file_manager_set_storage_status();
+            file_manager_draw();
+        } else if (was == 1) {
+            file_manager_item_activate(item);
+        } else if (had_drop) {
+            file_manager_drop_move();
+            file_manager_draw();
+        } else {
+            g_file_manager_status[0] = '\0';
+            file_manager_set_storage_status();
+            file_manager_draw();
+        }
+        mouse_draw_cursor();
+        return;
+    }
+
+    if (g_drag_state == 3 || g_drag_state == 4) {
+        int dx = px - g_drag_x0, dy = py - g_drag_y0;
+        if (g_drag_state == 3) {
+            if (dx * dx + dy * dy < 36)
+                return;
+            g_drag_state = 4;
+            g_band_x0 = g_drag_x0;
+            g_band_y0 = g_drag_y0;
+            g_band_lx = px;
+            g_band_ly = py;
+            fm_clear_marks();
+        } else {
+            int mx = px - g_band_lx, my = py - g_band_ly;
+            if (mx * mx + my * my < 100)
+                return;
+            g_band_lx = px;
+            g_band_ly = py;
+        }
+        g_band_x1 = px;
+        g_band_y1 = py;
+        (void)fm_band_apply();
+        mouse_clear_cursor();
+        file_manager_draw();
+        mouse_draw_cursor();
+        return;
+    }
+
+    if (g_drag_state == 1) {
+        int dx = px - g_drag_x0, dy = py - g_drag_y0;
+        if (dx * dx + dy * dy < 36)
+            return;
+        g_drag_state = 2;
+        g_drag_hover_kind = 0;
+        g_drag_hover_id = -1;
+        g_drag_px = px;
+        g_drag_py = py;
+        g_drag_copy_now = kbd_alt_down() || g_zip_mode;
+        g_file_manager_selected = (int)g_drag_visible;
+        if (g_drag_multi)
+            fm_status_count((uint32_t)g_sel_count, " items - drop on a folder");
+        else
+            file_manager_drag_status(g_drag_copy_now ? "Copying " : "Moving ",
+                                     g_drag_name);
+        mouse_clear_cursor();
+        file_manager_draw();
+        mouse_draw_cursor();
+        return;
+    }
+
+    file_manager_drag_target(px, py, &kind, &id);
+    copy = kbd_alt_down() || g_zip_mode;
+    mx = px - g_drag_px;
+    my = py - g_drag_py;
+    if (kind != g_drag_hover_kind || id != g_drag_hover_id ||
+        copy != g_drag_copy_now || mx * mx + my * my >= 36) {
+        g_drag_hover_kind = kind;
+        g_drag_hover_id = id;
+        g_drag_copy_now = copy;
+        g_drag_px = px;
+        g_drag_py = py;
+        if (kind) {
+            const char *target = g_drag_dest;
+            const char *p;
+            for (p = g_drag_dest; *p; ++p)
+                if (*p == '/' && p[1])
+                    target = p + 1;
+            file_manager_drag_status(copy ? "Copy to " : "Move to ", target);
+        } else if (g_drag_multi) {
+            fm_status_count((uint32_t)g_sel_count, " items - drop on a folder");
+        } else {
+            file_manager_drag_status(copy ? "Copying " : "Moving ", g_drag_name);
+        }
+        mouse_clear_cursor();
+        file_manager_draw();
+        mouse_draw_cursor();
+    }
 }
 
 void desktop_gui_poll(void)
 {
     int click_x, click_y;
     int had_search_focus;
-    uint32_t dock_item;
     uint32_t x, y, w, h;
 
+    desktop_stack_watch();
     mouse_poll();
     mouse_apply_usb_packet();
 
@@ -1789,8 +7115,46 @@ void desktop_gui_poll(void)
         framebuffer_get_height() < 360u)
         return;
 
+    /* the image viewer fills in its thumbnails one at a time while nothing else is going on */
+    if (image_viewer_is_open() && image_viewer_wants_idle()) {
+        mouse_clear_cursor();
+        image_viewer_idle();
+        mouse_draw_cursor();
+    }
+
+    /* the image viewer: dragging the picture with the mouse */
+    if (image_viewer_is_open()) {
+        int vx, vy;
+        mouse_get_position(&vx, &vy);
+        if (image_viewer_pointer(vx < 0 ? 0u : (uint32_t)vx, vy < 0 ? 0u : (uint32_t)vy,
+                                 mouse_left_down())) {
+            mouse_clear_cursor();
+            image_viewer_redraw();
+            mouse_draw_cursor();
+        }
+    }
+
+    /* letting go of Alt picks the window the strip has selected */
+    if (g_switch_active && !kbd_alt_down())
+        desktop_switch_end(1);
+
     /* أنيميشن الترمنال: pit 100Hz => ticks * 10 = ms */
-    if (terminal_app_is_open() &&
+    /* a drag in progress: follow the pointer, nothing else happens meanwhile */
+    if (window_manager_dragging()) {
+        if (mouse_left_down()) {
+            desktop_drag_step();
+            return;
+        }
+        desktop_finish_drag();
+    }
+    desktop_update_cursor_shape();
+
+    /* the terminal animates straight on the screen, so only when it is the
+     * top window (nothing can overlap it) */
+    if (terminal_app_is_open() && g_terminal_window_id && !notes_is_open() &&
+        !image_viewer_is_open() &&
+        !g_switch_active &&
+        window_manager_top_visible() == g_terminal_window_id &&
         terminal_app_tick(pit_get_ticks() * 10u)) {
         mouse_clear_cursor();
         terminal_app_draw_anim();
@@ -1801,15 +7165,26 @@ void desktop_gui_poll(void)
         static int system_dirs_checked;
         if (!system_dirs_checked) {
             system_dirs_checked = 1;
+            if (!g_window_manager_initialized) {
+                window_manager_init();
+                g_window_manager_initialized = 1;
+            }
             nebula_ensure_system_dirs();
+            if (wallpaper_load_config() == 0 && !g_file_manager_open) {
+                mouse_clear_cursor();
+                file_manager_restore_desktop();
+                mouse_draw_cursor();
+            }
         }
     }
 
     {
         static uint32_t last_background_tick;
         uint32_t tick = pit_get_ticks();
-        if (!g_file_manager_open && !g_viewer_open &&
+        if (!g_file_manager_open && !g_viewer_open && !notes_is_open() &&
+            !image_viewer_is_open() &&
             !terminal_app_is_open() && !g_file_manager_create_kind &&
+            !wallpaper_active() &&
             tick - last_background_tick >= 8u) {
             last_background_tick = tick;
             mouse_clear_cursor();
@@ -1818,9 +7193,38 @@ void desktop_gui_poll(void)
         }
     }
 
+    if (g_drag_state)
+        file_manager_drag_update();
+    if (g_viewer_open && g_ed_mdrag)
+        fm_ed_mouse_drag();
+
+    /* background zip extraction: one slice per pass */
+    if (g_job.active && !file_manager_left_down() && !g_drag_state &&
+        fm_job_step() && g_file_manager_open) {
+        mouse_clear_cursor();
+        file_manager_draw();
+        mouse_draw_cursor();
+    }
+
+    /* idle: make one thumbnail for the folder on screen */
+    if (g_file_manager_open && !g_viewer_open && !g_drag_state &&
+        !file_manager_left_down() && thumbnail_work()) {
+        mouse_clear_cursor();
+        file_manager_draw();
+        mouse_draw_cursor();
+    }
+
     if (mouse_take_right_click(&click_x, &click_y)) {
         mouse_clear_cursor();
-        if (g_viewer_open || terminal_app_is_open()) {
+        if (g_viewer_open) {
+            fm_ed_right_click((uint32_t)click_x, (uint32_t)click_y);
+            file_manager_draw();
+            mouse_draw_cursor();
+            return;
+        }
+        if (g_viewer_open || notes_is_open() || image_viewer_is_open() ||
+            (terminal_app_is_open() &&
+             window_manager_focused_type() == WM_WINDOW_TERMINAL)) {
             mouse_draw_cursor();
             return;
         }
@@ -1843,13 +7247,13 @@ void desktop_gui_poll(void)
                 (void)details_x;
                 (void)show_details;
                 content_h = h - 150u;
-                file_manager_grid_metrics(content_w, content_h, &columns,
+                file_manager_grid_metrics(content_w, content_h - fm_zip_strip_h(), &columns,
                     &rows, &cell_w, &cell_h, &capacity);
                 if (capacity > (uint32_t)g_file_manager_visible_count)
                     capacity = (uint32_t)g_file_manager_visible_count;
                 file_manager_clamp_scroll(capacity);
-                grid_top = content_y + 34u;
-                grid_h = content_h - 34u;
+                grid_top = content_y + 34u + fm_zip_strip_h();
+                grid_h = content_h - 34u - fm_zip_strip_h();
                 g_file_manager_context_has_target = 0;
                 {
                     uint32_t visible_index;
@@ -1866,13 +7270,18 @@ void desktop_gui_poll(void)
                                 sizeof(g_file_manager_action_source)) == 0) {
                             g_file_manager_context_target = *entry;
                             g_file_manager_context_has_target = 1;
+                            if (!(g_sel_count > 1 && g_sel[entry_index]))
+                                fm_clear_marks();
                             g_file_manager_selected = (int)visible_index;
                         }
                     }
                 }
                 g_file_manager_context_x = (uint32_t)click_x;
                 g_file_manager_context_y = (uint32_t)click_y;
-                menu_h = g_file_manager_context_has_target ? 180u : 108u;
+                {
+                    int acts[12];
+                    menu_h = (uint32_t)file_manager_menu_actions(acts) * 36u;
+                }
                 if (g_file_manager_context_x + 188u > x + w)
                     g_file_manager_context_x = x + w - 188u;
                 if (g_file_manager_context_y + menu_h + 8u > y + h)
@@ -1893,13 +7302,79 @@ void desktop_gui_poll(void)
     if (!mouse_take_left_click(&click_x, &click_y))
         return;
 
+    if (g_switch_active) {              /* a click dismisses the strip */
+        desktop_switch_end(0);
+        return;
+    }
     mouse_clear_cursor();
-    if (terminal_app_is_open()) {
+    if (image_viewer_is_open()) {
+        /* full screen: the dock and taskbar underneath must not see this click */
+        {
+            int changed = image_viewer_handle_click((uint32_t)click_x, (uint32_t)click_y);
+            if (!image_viewer_is_open())
+                desktop_redraw_windows();
+            else if (changed)
+                image_viewer_draw();    /* a bare click on the picture changes nothing */
+        }
+        mouse_draw_cursor();
+        return;
+    }
+    if (notes_is_open()) {
+        /* full screen: the dock and taskbar underneath must not see this click */
+        notes_handle_click((uint32_t)click_x, (uint32_t)click_y);
+        if (notes_is_open())
+            notes_draw_update();
+        else
+            desktop_redraw_windows();
+        mouse_draw_cursor();
+        return;
+    }
+    {
+        uint32_t window_id, dock_item;
+        if (window_manager_taskbar_hit_test((uint32_t)click_x,
+                (uint32_t)click_y, &window_id)) {
+            /* a tab: raise/restore the window, or minimize it if it is the
+             * one already on top */
+            if (window_id == window_manager_focused_id() &&
+                !window_manager_is_minimized(window_id))
+                desktop_minimize_window(window_id);
+            else
+                desktop_focus_window(window_id);
+            mouse_draw_cursor();
+            return;
+        }
+        if (desktop_handle_window_click((uint32_t)click_x, (uint32_t)click_y)) {
+            mouse_draw_cursor();
+            return;
+        }
+        if (framebuffer_dock_hit_test((uint32_t)click_x,
+                                      (uint32_t)click_y, &dock_item) &&
+            (dock_item == 1u || dock_item == 2u || dock_item == 3u)) {
+            if (dock_item == 3u) {
+                (void)notes_open();
+            } else if (dock_item == 1u) {
+                file_manager_create_defaults();
+                if (!g_file_manager_history_count)
+                    file_manager_history_reset();
+                else
+                    file_manager_refresh();
+                desktop_open_file_manager_window();
+            } else {
+                desktop_open_terminal_window();
+            }
+            desktop_redraw_windows();
+            return;
+        }
+    }
+    if (terminal_app_is_open() &&
+        window_manager_focused_type() == WM_WINDOW_TERMINAL) {
         terminal_app_handle_click((uint32_t)click_x, (uint32_t)click_y);
         if (terminal_app_is_open()) {
-            terminal_app_draw();
+            desktop_draw_terminal();
         } else {
-            file_manager_restore_desktop();
+            window_manager_close(g_terminal_window_id);
+            g_terminal_window_id = 0;
+            desktop_redraw_windows();
         }
         mouse_draw_cursor();
         return;
@@ -1945,7 +7420,8 @@ void desktop_gui_poll(void)
         uint32_t cy = g_file_manager_context_y;
         g_file_manager_context_open = 0;
         {
-            uint32_t rows = g_file_manager_context_has_target ? 5u : 3u;
+            int acts[12];
+            uint32_t rows = (uint32_t)file_manager_menu_actions(acts);
             if ((uint32_t)click_x >= cx && (uint32_t)click_x < cx + 180u &&
                 (uint32_t)click_y >= cy &&
                 (uint32_t)click_y < cy + rows * 36u) {
@@ -1953,7 +7429,78 @@ void desktop_gui_poll(void)
                 g_file_manager_create_length = 0;
                 g_file_manager_create_name[0] = '\0';
                 g_file_manager_create_error[0] = '\0';
-                if (g_file_manager_context_has_target && row == 4u) {
+                switch (acts[row]) {
+                case ACT_OPEN:
+                    if (g_file_manager_context_target.type == FS_TYPE_DIR)
+                        file_manager_enter(&g_file_manager_context_target);
+                    else
+                        file_manager_open_viewer(&g_file_manager_context_target);
+                    break;
+                case ACT_COPY:
+                    fm_clip_set(g_file_manager_context_target.name, 0);
+                    break;
+                case ACT_RESTORE:
+                    fm_restore_items(g_file_manager_context_target.name);
+                    break;
+                case ACT_SELECT_ALL:
+                    fm_select_all();
+                    break;
+                case ACT_SORT:
+                    fm_sort_cycle();
+                    break;
+                case ACT_PROPS:
+                    fm_properties();
+                    break;
+                case ACT_FAV:
+                    fm_fav_toggle_target();
+                    break;
+                case ACT_VIEW:
+                    g_fm_list = !g_fm_list;
+                    g_file_manager_scroll_offset = 0;
+                    break;
+                case ACT_EMPTY_TRASH:
+                    g_file_manager_create_kind = 7;
+                    break;
+                case ACT_RENAME:
+                    if (fm_base(g_file_manager_context_target.name) !=
+                        g_file_manager_context_target.name) {
+                        strcpy(g_file_manager_status, "Open the folder first");
+                        break;
+                    }
+                    g_file_manager_create_kind = 3;
+                    strcpy(g_file_manager_create_name,
+                           g_file_manager_context_target.name);
+                    g_file_manager_create_length =
+                        (uint32_t)strlen(g_file_manager_create_name);
+                    break;
+                case ACT_MOVE:
+                    g_file_manager_create_kind = 4;
+                    break;
+                case ACT_DELETE:
+                    if (fm_in_trash())
+                        g_file_manager_create_kind = 5;
+                    else
+                        fm_trash_items(g_file_manager_context_target.name);
+                    break;
+                case ACT_WALLPAPER:
+                    file_manager_set_wallpaper(g_file_manager_action_source);
+                    break;
+                case ACT_DEFAULT_WALL:
+                    wallpaper_clear();
+                    (void)wallpaper_save_config();
+                    file_manager_redraw_background();
+                    strcpy(g_file_manager_status, "Default wallpaper");
+                    break;
+                case ACT_PASTE:
+                    file_manager_paste();
+                    break;
+                case ACT_NEW_FOLDER:
+                    g_file_manager_create_kind = 1;
+                    break;
+                case ACT_NEW_FILE:
+                    g_file_manager_create_kind = 2;
+                    break;
+                case ACT_TERMINAL: {
                     char terminal_path[256];
                     if (g_file_manager_context_target.type == FS_TYPE_DIR) {
                         if (file_manager_make_child_path(g_file_manager_path,
@@ -1966,60 +7513,28 @@ void desktop_gui_poll(void)
                     if (terminal_path[0] &&
                         shell_set_current_dir(terminal_path) == 0) {
                         (void)file_manager_navigate(terminal_path, 1);
-                        g_file_manager_open = 0;
-                        file_manager_restore_desktop();
-                        terminal_app_open();
-                        terminal_app_draw();
+                        desktop_open_terminal_window();
+                        desktop_redraw_windows();
                     } else {
                         strcpy(g_file_manager_status, "Cannot open terminal here");
                     }
-                } else if (g_file_manager_context_has_target && row == 1u) {
-                    strcpy(g_file_manager_clipboard,
-                           g_file_manager_action_source);
-                    strcpy(g_file_manager_status, "Copied");
-                } else if (g_file_manager_context_has_target) {
-                    g_file_manager_create_kind = row == 0u ? 3 :
-                                                 row == 2u ? 4 : 5;
-                    if (row == 0u) {
-                        strcpy(g_file_manager_create_name,
-                               g_file_manager_context_target.name);
-                        g_file_manager_create_length =
-                            (uint32_t)strlen(g_file_manager_create_name);
-                    }
-                } else if (row == 2u) {
-                    file_manager_paste();
-                } else {
-                    g_file_manager_create_kind = row == 0u ? 1 : 2;
+                    break; }
                 }
             }
         }
-        if (g_file_manager_open)
-            file_manager_draw();
-        else if (terminal_app_is_open())
-            terminal_app_draw();
+        if (g_file_manager_open || terminal_app_is_open())
+            desktop_redraw_windows();
     } else if (!g_file_manager_open) {
-        if (framebuffer_dock_hit_test((uint32_t)click_x, (uint32_t)click_y,
-                                      &dock_item)) {
-            if (dock_item == 1u) {
-                g_file_manager_open = 1;
-                file_manager_create_defaults();
-                if (!g_file_manager_history_count)
-                    file_manager_history_reset();
-                else
-                    file_manager_refresh();
-                file_manager_draw();
-            } else if (dock_item == 2u) {
-                terminal_app_open();
-                terminal_app_draw();
-            }
-        }
+        /* Dock launches are handled before routing clicks to a focused app. */
     } else {
         file_manager_layout(&x, &y, &w, &h);
         if ((uint32_t)click_x >= x + w - 40u && (uint32_t)click_x < x + w &&
             (uint32_t)click_y >= y && (uint32_t)click_y < y + 40u) {
             g_file_manager_open = 0;
+            window_manager_close(g_file_manager_window_id);
+            g_file_manager_window_id = 0;
             g_file_manager_context_open = 0;
-            file_manager_restore_desktop();
+            desktop_redraw_windows();
         } else if ((uint32_t)click_y >= y + 54u &&
                    (uint32_t)click_y < y + 84u &&
                    (uint32_t)click_x >= x + 16u &&
@@ -2042,6 +7557,20 @@ void desktop_gui_poll(void)
                        (uint32_t)click_x < x + 68u) {
                 (void)file_manager_history_move(1);
                 file_manager_draw();
+            } else if (g_file_picker_active &&
+                       (uint32_t)click_x >= x + w - 244u &&
+                       (uint32_t)click_x < x + w - 198u) {
+                file_picker_choose_selected();
+            } else if ((uint32_t)click_x >= x + 72u &&
+                       (uint32_t)click_x < x + w - (g_file_picker_active ? 252u : 200u) &&
+                       fm_crumb_hit(x + 80u, w - (g_file_picker_active ? 350u : 298u),
+                                    (uint32_t)click_x, g_crumb_target)) {
+                if (strcmp(g_crumb_target, g_file_manager_path) != 0) {
+                    g_file_manager_search_length = 0;
+                    g_file_manager_search[0] = '\0';
+                    (void)file_manager_navigate(g_crumb_target, 1);
+                }
+                file_manager_draw();
             } else if ((uint32_t)click_x >= x + 72u) {
                 g_file_manager_create_kind = 6;
                 g_file_manager_create_length = 0;
@@ -2058,7 +7587,7 @@ void desktop_gui_poll(void)
                 place = ((uint32_t)click_y - (y + 131u)) / 36u;
                 if (place < file_manager_place_fit(h)) {
                     (void)file_manager_navigate(
-                        g_file_manager_place_paths[place], 1);
+                        fm_place_path(place), 1);
                     file_manager_draw();
                 }
             }
@@ -2073,14 +7602,21 @@ void desktop_gui_poll(void)
             (void)details_x;
             (void)show_details;
             content_h = h - 150u;
-            file_manager_grid_metrics(content_w, content_h, &columns, &rows,
+            file_manager_grid_metrics(content_w, content_h - fm_zip_strip_h(), &columns, &rows,
                 &cell_w, &cell_h, &capacity);
             if (capacity > (uint32_t)g_file_manager_visible_count)
                 capacity = (uint32_t)g_file_manager_visible_count;
             file_manager_clamp_scroll(capacity);
-            grid_top = content_y + 34u;
-            grid_h = content_h - 34u;
-            if (file_manager_scroll_max(capacity) &&
+            grid_top = content_y + 34u + fm_zip_strip_h();
+            grid_h = content_h - 34u - fm_zip_strip_h();
+            if (fm_job_click(click_x, click_y, x, y, w, h)) {
+                file_manager_draw();
+            } else if (fm_tab_click(click_x, click_y, content_x, content_y, content_w)) {
+                file_manager_draw();
+            } else if (fm_zip_strip_click(click_x, click_y, content_x,
+                                          content_y + 34u, content_w)) {
+                file_manager_draw();
+            } else if (file_manager_scroll_max(capacity) &&
                 (uint32_t)click_x >= content_x + content_w - 16u &&
                 file_manager_scrollbar_click((uint32_t)click_y, grid_top,
                                              grid_h, capacity)) {
@@ -2093,21 +7629,32 @@ void desktop_gui_poll(void)
                         &visible_index)) {
                     int entry_index = g_file_manager_visible[visible_index];
                     fs_dirent_t *entry = &g_file_manager_entries[entry_index];
-                    if (entry->type == FS_TYPE_DIR) {
-                        file_manager_enter(entry);
-                        file_manager_draw();
+                    if (strcmp(entry->name, "..") == 0 ||
+                        strcmp(entry->name, ".") == 0 ||
+                        file_manager_make_child_path(g_file_manager_path,
+                            entry->name, g_drag_src, sizeof(g_drag_src)) < 0) {
+                        file_manager_item_activate(visible_index);
                     } else {
-                        if (g_file_manager_selected == (int)visible_index) {
-                            file_manager_open_viewer(entry);
-                        } else {
-                            char info[48];
-                            g_file_manager_selected = (int)visible_index;
-                            gui_format_uint(entry->size,
-                                " B - click again to open", info);
-                            strcpy(g_file_manager_status, info);
-                        }
-                        file_manager_draw();
+                        /* decided on release: click, or drag and drop */
+                        strcpy(g_drag_name, entry->name);
+                        g_drag_is_dir = entry->type == FS_TYPE_DIR;
+                        g_drag_visible = visible_index;
+                        g_drag_multi = g_sel_count > 1 && g_sel[entry_index];
+                        g_drag_x0 = click_x;
+                        g_drag_y0 = click_y;
+                        g_drag_hover_kind = 0;
+                        g_drag_hover_id = -1;
+                        g_drag_state = 1;
                     }
+                } else if ((uint32_t)click_x >= content_x + 4u &&
+                           (uint32_t)click_x < content_x + content_w - 16u &&
+                           (uint32_t)click_y >= grid_top &&
+                           (uint32_t)click_y < grid_top + grid_h) {
+                    /* empty space: a click clears the selection, a drag
+                     * draws a rubber band */
+                    g_drag_x0 = click_x;
+                    g_drag_y0 = click_y;
+                    g_drag_state = 3;
                 }
             }
         }
@@ -2119,18 +7666,27 @@ void desktop_gui_poll(void)
 /* اختصار الكيبورد (T): يرجع 1 كان فتح الترمنال */
 int desktop_gui_open_terminal(void)
 {
-    if (!framebuffer_is_available() || terminal_app_is_open())
+    if (!framebuffer_is_available())
         return 0;
     mouse_clear_cursor();
-    terminal_app_open();
-    terminal_app_draw();
+    desktop_open_terminal_window();
+    desktop_redraw_windows();
     mouse_draw_cursor();
     return 1;
 }
 
 int desktop_gui_wants_keyboard(void)
 {
-    return terminal_app_is_open() || g_viewer_open || g_file_manager_search_active ||
+    /* with two or more windows the GUI also takes the keys, for Alt+Tab */
+    if (window_manager_count() >= 2u)
+        return 1;
+    return (terminal_app_is_open() &&
+            !window_manager_is_minimized(g_terminal_window_id)) ||
+           (g_file_manager_open && g_file_manager_window_id &&
+            window_manager_focused_id() == g_file_manager_window_id &&
+            !window_manager_is_minimized(g_file_manager_window_id)) ||
+           g_viewer_open || notes_is_open() || image_viewer_is_open() ||
+           g_file_manager_search_active ||
            (g_file_manager_create_kind >= 1 && g_file_manager_create_kind <= 4) ||
            g_file_manager_create_kind == 6;
 }
@@ -2139,72 +7695,152 @@ void desktop_gui_handle_key(char key)
 {
     int accepted = 0;
     uint32_t input_limit;
-    if (terminal_app_is_open()) {
+    if (g_switch_active) {
+        /* the strip is up: Tab moves the selection, Esc cancels, nothing
+         * else reaches the windows */
+        if (key == KBD_KEY_ALT_TAB)
+            desktop_switch_step(1);
+        else if (key == KBD_KEY_ALT_SHIFT_TAB)
+            desktop_switch_step(-1);
+        else if (key == 0x1B)
+            desktop_switch_end(0);
+        return;
+    }
+    if (key == 0x1B && (g_drag_state == 1 || g_drag_state == 2)) {
+        /* Esc during a drag: nothing moves, nothing opens */
+        file_manager_drag_cancel();
+        g_file_manager_status[0] = '\0';
+        mouse_clear_cursor();
+        file_manager_set_storage_status();
+        file_manager_draw();
+        mouse_draw_cursor();
+        return;
+    }
+    if (key == KBD_KEY_ALT_TAB || key == KBD_KEY_ALT_SHIFT_TAB) {
+        /* Alt+Tab opens the window strip. A minimized window is restored
+         * when it is picked. */
+        if (notes_is_open() || image_viewer_is_open() ||
+            window_manager_count() < 2u)
+            return;
+        desktop_switch_step(key == KBD_KEY_ALT_TAB ? 1 : -1);
+        return;
+    }
+    if (image_viewer_is_open()) {
+        mouse_clear_cursor();
+        image_viewer_handle_key(key);
+        if (image_viewer_is_open())
+            image_viewer_draw();
+        else
+            desktop_redraw_windows();
+        mouse_draw_cursor();
+        return;
+    }
+    if (notes_is_open()) {
+        mouse_clear_cursor();
+        notes_handle_key(key);
+        if (notes_is_open())
+            notes_draw_update();
+        else
+            desktop_redraw_windows();
+        mouse_draw_cursor();
+        return;
+    }
+    if (terminal_app_is_open() &&
+        window_manager_focused_type() == WM_WINDOW_TERMINAL) {
         mouse_clear_cursor();
         terminal_app_handle_key(key);
-        if (terminal_app_is_open())
-            terminal_app_draw();
-        else if (g_file_manager_open) {
-            file_manager_restore_desktop();
-            file_manager_draw();
-        } else {
-            file_manager_restore_desktop();
+        if (terminal_app_is_open() &&
+            window_manager_focused_type() == WM_WINDOW_TERMINAL)
+            desktop_draw_terminal();
+        else if (terminal_app_is_open())
+            desktop_redraw_windows();
+        else {
+            window_manager_close(g_terminal_window_id);
+            g_terminal_window_id = 0;
+            desktop_redraw_windows();
         }
         mouse_draw_cursor();
         return;
     }
     if (g_viewer_open) {
+        if (key == 0x15 || key == 0x04) {
+            /* mouse wheel (the drivers send these) and PageUp/PageDown */
+            uint32_t vx, vy, vw, vh, rows, maximum;
+            file_manager_viewer_layout(&vx, &vy, &vw, &vh);
+            rows = (vh - 80u) / 18u;
+            maximum = g_viewer_lines > rows ? g_viewer_lines - rows : 0u;
+            if (key == 0x15)
+                g_viewer_scroll = g_viewer_scroll > 3u ? g_viewer_scroll - 3u : 0u;
+            else
+                g_viewer_scroll = g_viewer_scroll + 3u < maximum
+                                      ? g_viewer_scroll + 3u : maximum;
+            fm_stream_check();
+            mouse_clear_cursor();
+            file_manager_draw();
+            mouse_draw_cursor();
+            return;
+        }
+        if (g_ed_menu_open) {
+            g_ed_menu_open = 0;
+            if (key == 0x1B) {
+                mouse_clear_cursor();
+                file_manager_draw();
+                mouse_draw_cursor();
+                return;
+            }
+        }
+        if ((key == 0x07 || key == 0x12 || key == 0x0B) && !g_ed_find_on) {
+            fm_ed_open_bar(key == 0x07 ? 0 : key == 0x12 ? 1 : 2);
+            mouse_clear_cursor();
+            file_manager_draw();
+            mouse_draw_cursor();
+            return;
+        }
+        if (g_ed_find_on) {
+            mouse_clear_cursor();
+            (void)fm_ed_find_key(key);
+            file_manager_draw();
+            mouse_draw_cursor();
+            return;
+        }
         if (key == 0x1B) {
             mouse_clear_cursor();
             if (g_viewer_editing) {
-                int fd = fs_open(g_viewer_path);
-                int length = fd < 0 ? -1 : fs_read(fd, g_viewer_text,
-                    FILE_MANAGER_CONTENT_MAX - 1);
+                uint32_t length = 0;
+                int rc = app_file_load_text(g_viewer_path, g_viewer_text,
+                    sizeof(g_viewer_text), &length);
                 g_viewer_editing = 0;
                 g_viewer_dirty = 0;
-                if (length >= 0)
-                    g_viewer_text[length] = '\0';
-                g_viewer_cursor = length >= 0 ? (uint32_t)length : 0u;
+                g_viewer_cursor = rc >= 0 ? length : 0u;
+                fm_ed_reset();
             } else if (!g_viewer_dirty) {
                 g_viewer_open = 0;
             }
             file_manager_draw();
             mouse_draw_cursor();
-        } else if (g_viewer_editing) {
-            uint32_t length = strlen(g_viewer_text);
+        } else {
             mouse_clear_cursor();
-            if (key == 0x13) {
-                file_manager_viewer_save();
-            } else if ((key == '\b' || key == 0x7F) && g_viewer_cursor) {
-                memmove(g_viewer_text + g_viewer_cursor - 1u,
-                        g_viewer_text + g_viewer_cursor,
-                        length - g_viewer_cursor + 1u);
-                --g_viewer_cursor;
-                g_viewer_dirty = 1;
-            } else if (key == 0x04 && g_viewer_cursor < length) {
-                memmove(g_viewer_text + g_viewer_cursor,
-                        g_viewer_text + g_viewer_cursor + 1u,
-                        length - g_viewer_cursor);
-                g_viewer_dirty = 1;
-            } else if ((key == '\n' || key == '\r') &&
-                       length < FILE_MANAGER_CONTENT_MAX - 1u) {
-                memmove(g_viewer_text + g_viewer_cursor + 1u,
-                        g_viewer_text + g_viewer_cursor,
-                        length - g_viewer_cursor + 1u);
-                g_viewer_text[g_viewer_cursor++] = '\n';
-                g_viewer_dirty = 1;
-            } else if (key >= 0x20 && key <= 0x7E &&
-                       length < FILE_MANAGER_CONTENT_MAX - 1u) {
-                memmove(g_viewer_text + g_viewer_cursor + 1u,
-                        g_viewer_text + g_viewer_cursor,
-                        length - g_viewer_cursor + 1u);
-                g_viewer_text[g_viewer_cursor++] = key;
-                g_viewer_dirty = 1;
-            }
+            fm_ed_key(key);
             file_manager_viewer_keep_cursor_visible();
             file_manager_draw();
             mouse_draw_cursor();
         }
+        return;
+    }
+    if ((key == 0x15 || key == 0x04) && g_file_manager_open &&
+        !g_file_manager_create_kind) {
+        /* wheel: one row of the grid per notch */
+        uint32_t step = g_fm_columns ? g_fm_columns : 1u;
+        if (key == 0x15)
+            g_file_manager_scroll_offset =
+                g_file_manager_scroll_offset > step
+                    ? g_file_manager_scroll_offset - step : 0u;
+        else
+            g_file_manager_scroll_offset += step;
+        file_manager_clamp_scroll(g_fm_capacity);
+        mouse_clear_cursor();
+        file_manager_draw();
+        mouse_draw_cursor();
         return;
     }
     if (g_file_manager_search_active) {
@@ -2231,8 +7867,118 @@ void desktop_gui_handle_key(char key)
         mouse_draw_cursor();
         return;
     }
-    if (!g_file_manager_create_kind)
+    if (!g_file_manager_create_kind) {
+        if (!g_file_manager_open ||
+            window_manager_focused_type() != WM_WINDOW_FILES)
+            return;
+        if (key == 0x1B && g_file_picker_active) {
+            mouse_clear_cursor();
+            file_picker_finish(NULL);
+            file_manager_draw();
+            mouse_draw_cursor();
+            return;
+        }
+        if (!g_file_picker_active &&
+            (key == 0x01 || key == 0x03 || key == 0x18 || key == 0x16 ||
+             key == 0x7F || key == 0x1A || key == 0x07 || key == 0x12 ||
+             key == 0x1C || key == 0x13 || key == 0x14 || key == 0x17)) {
+            mouse_clear_cursor();
+            if (key == 0x01) {
+                fm_select_all();
+            } else if (key == 0x03 || key == 0x18) {
+                fm_clip_set(NULL, key == 0x18);
+            } else if (key == 0x16) {
+                if (g_clip_n)
+                    file_manager_paste();
+            } else if (key == 0x1A) {
+                fm_undo();
+            } else if (key == 0x07) {
+                g_fm_list = !g_fm_list;
+                g_file_manager_scroll_offset = 0;
+            } else if (key == 0x13) {
+                fm_sort_cycle();
+            } else if (key == 0x14) {
+                fm_tab_new();
+            } else if (key == 0x17) {
+                fm_tab_close(g_tab_cur);
+            } else if (key == 0x12 || key == 0x1C) {
+                fm_begin_rename();
+            } else if (fm_in_trash()) {
+                if (g_file_manager_selected >= 0 &&
+                    g_file_manager_selected < g_file_manager_visible_count) {
+                    g_file_manager_context_target = g_file_manager_entries[
+                        g_file_manager_visible[g_file_manager_selected]];
+                    if (file_manager_make_child_path(g_file_manager_path,
+                            g_file_manager_context_target.name,
+                            g_file_manager_action_source,
+                            sizeof(g_file_manager_action_source)) == 0) {
+                        g_file_manager_create_length = 0;
+                        g_file_manager_create_name[0] = '\0';
+                        g_file_manager_create_error[0] = '\0';
+                        g_file_manager_create_kind = 5;
+                    }
+                }
+            } else {
+                fm_trash_items(NULL);
+            }
+            file_manager_draw();
+            mouse_draw_cursor();
+            return;
+        }
+        if (key == 0x0C) { /* Ctrl+L: navigate to a typed path */
+            g_file_manager_create_kind = 6;
+            g_file_manager_create_length = 0;
+            g_file_manager_create_name[0] = '\0';
+            g_file_manager_create_error[0] = '\0';
+            file_manager_draw();
+            return;
+        }
+        if ((key == '\n' || key == '\r') && g_file_picker_active &&
+            g_file_manager_selected >= 0 &&
+            g_file_manager_selected < g_file_manager_visible_count) {
+            fs_dirent_t *selected = &g_file_manager_entries[
+                g_file_manager_visible[g_file_manager_selected]];
+            if (selected->type == FS_TYPE_DIR)
+                file_manager_item_activate((uint32_t)g_file_manager_selected);
+            else
+                file_picker_choose_selected();
+            return;
+        }
+        if (key == 0x0F && g_file_picker_active) {
+            file_picker_choose_selected();
+            return;
+        }
+        if (key == 0x10 || key == 0x0E || key == 0x02 || key == 0x06) {
+            int next = g_file_manager_selected;
+            int step = key == 0x10 ? -(int)(g_fm_columns ? g_fm_columns : 1u) :
+                       key == 0x0E ?  (int)(g_fm_columns ? g_fm_columns : 1u) :
+                       key == 0x02 ? -1 : 1;
+            if (next < 0) next = 0;
+            else next += step;
+            if (next < 0) next = 0;
+            if (next >= g_file_manager_visible_count)
+                next = g_file_manager_visible_count - 1;
+            if (next >= 0) {
+                fm_clear_marks();
+                g_file_manager_selected = next;
+                if ((uint32_t)next < g_file_manager_scroll_offset)
+                    g_file_manager_scroll_offset = (uint32_t)next;
+                else if (g_fm_capacity &&
+                         (uint32_t)next >= g_file_manager_scroll_offset + g_fm_capacity)
+                    g_file_manager_scroll_offset = (uint32_t)next - g_fm_capacity + 1u;
+                mouse_clear_cursor();
+                file_manager_draw();
+                mouse_draw_cursor();
+            }
+            return;
+        }
+        if (key == '\n' || key == '\r') {
+            if (g_file_manager_selected >= 0)
+                file_manager_item_activate((uint32_t)g_file_manager_selected);
+            return;
+        }
         return;
+    }
     input_limit = (g_file_manager_create_kind == 4 ||
                    g_file_manager_create_kind == 6)
                       ? FILE_MANAGER_INPUT_MAX - 1u : FS_NAME_MAX - 1u;

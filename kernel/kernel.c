@@ -23,6 +23,7 @@
 #include "../include/disk_fs.h"
 #include "../include/multiboot.h"
 #include "../include/framebuffer.h"
+#include "../include/vmm.h"
 #include "../include/xhci.h"
 
 /* External: System Integration */
@@ -311,6 +312,12 @@ void kernel_main(void)
     dbg("S5: memory_init");
     memory_init();
     serial_write_line("[nebula] memory ready");
+
+    dbg("S5.1: vmm_init");
+    if (vmm_init() == 0)
+        serial_write_line("[nebula] physical page allocator ready");
+    else
+        serial_write_line("[nebula] physical page allocator unavailable");
 
     /* 5. CPU discovery and system core feature setup */
     dbg("S6: cpu_init");

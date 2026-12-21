@@ -92,6 +92,8 @@ static unsigned char scancode_to_ascii[256] = {
    ============================================================ */
 static bool shift_pressed = false;
 static bool ctrl_pressed = false;
+static bool alt_pressed = false;
+static bool usb_alt_down = false;       /* set by the USB keyboard driver */
 static bool caps_lock = false;
 static char g_kbd_buffer[128];
 static uint32_t g_kbd_head = 0;
@@ -107,6 +109,16 @@ static void kbd_buffer_push(char c)
 
     g_kbd_buffer[g_kbd_head] = c;
     g_kbd_head = next;
+}
+
+int kbd_alt_down(void)
+{
+    return alt_pressed || usb_alt_down;
+}
+
+void kbd_set_usb_alt(int down)
+{
+    usb_alt_down = down != 0;
 }
 
 /* باش drivers أخرى (الماوس) تنجم تبعث أزرار */
@@ -165,6 +177,7 @@ int kbd_handle_scancode(uint8_t scancode)
     if (scancode & 0x80) {
         scancode &= 0x7F;
         if (scancode == 0x1D) ctrl_pressed = false;
+        if (scancode == 0x38) alt_pressed = false;     /* left or right Alt */
         if (!was_extended && (scancode == 0x2A || scancode == 0x36))
             shift_pressed = false;
         return 0;
@@ -172,8 +185,13 @@ int kbd_handle_scancode(uint8_t scancode)
 
     if (was_extended) {
         switch (scancode) {
+        case 0x47: kbd_buffer_push(0x01); return 0; /* Home */
         case 0x49: kbd_buffer_push(0x15); return 0; /* PageUp   = Ctrl+U */
+        case 0x4B: kbd_buffer_push(0x02); return 0; /* Left     = Ctrl+B */
+        case 0x4D: kbd_buffer_push(0x06); return 0; /* Right    = Ctrl+F */
+        case 0x4F: kbd_buffer_push(0x05); return 0; /* End */
         case 0x51: kbd_buffer_push(0x04); return 0; /* PageDown = Ctrl+D */
+        case 0x53: kbd_buffer_push(0x7F); return 0; /* Delete */
         case 0x48: kbd_buffer_push(0x10); return 0; /* Up       = Ctrl+P */
         case 0x50: kbd_buffer_push(0x0E); return 0; /* Down     = Ctrl+N */
         case 0x2A: case 0x36: return 0;             /* fake shift */
@@ -183,6 +201,13 @@ int kbd_handle_scancode(uint8_t scancode)
     /* Caps Lock قبل فحص المدى، خاطر 0x3A > 0x39 */
     if (scancode == 0x3A) { caps_lock = !caps_lock; return 0; }
 
+    /* Alt+Tab / Alt+Shift+Tab: the window manager switches windows. They are
+     * sent as their own codes so a plain Tab keeps working. */
+    if (alt_pressed && !was_extended && scancode == 0x0F) {
+        kbd_buffer_push(shift_pressed ? KBD_KEY_ALT_SHIFT_TAB : KBD_KEY_ALT_TAB);
+        return 0;
+    }
+
     /* key press - تحويل scancode إلى حرف */
     if (scancode > 0x39)
         return 0;
@@ -191,6 +216,7 @@ int kbd_handle_scancode(uint8_t scancode)
     if (c == 0) {
         /* modifier keys */
         if (scancode == 0x1D) { ctrl_pressed = true; return 0; }
+        if (scancode == 0x38) { alt_pressed = true; return 0; }
         if (scancode == 0x2A || scancode == 0x36) { shift_pressed = true; return 0; }
         return 0;
     }
@@ -229,6 +255,8 @@ int kbd_init(void)
 {
     shift_pressed = false;
     ctrl_pressed = false;
+    alt_pressed = false;
+    usb_alt_down = false;
     caps_lock = false;
     extended = false;
     g_kbd_head = 0;

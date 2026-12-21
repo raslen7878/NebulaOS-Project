@@ -316,6 +316,7 @@ typedef struct {
     uint32_t slot, dci, mps, kind;       /* kind: 1 keyboard, 2 mouse */
     uint32_t ep0_idx, int_idx, int_cycle;
     uint32_t pending;                    /* عنوان الـ TRB اللي نستناو */
+    uint32_t deq;                        /* index متاع الـ TRB الجاي في الـ completion */
     uint32_t port;                       /* رقم الـ port (1-based) */
     hidmap_t map;
     uint8_t last[8];                     /* آخر report متاع keyboard */
@@ -331,7 +332,8 @@ static void draw_status(void);
 static uint8_t g_out_ctx[MAX_DEV][4096] __attribute__((aligned(4096)));
 static trb_t g_ep0_ring[MAX_DEV][RING_TRBS] __attribute__((aligned(4096)));
 static trb_t g_int_ring[MAX_DEV][RING_TRBS] __attribute__((aligned(4096)));
-static uint8_t g_report[MAX_DEV][64] __attribute__((aligned(4096)));
+#define INT_DEPTH 4u     /* قداش TRB جاهز في نفس الوقت لكل جهاز */
+static uint8_t g_report[MAX_DEV][RING_TRBS][64] __attribute__((aligned(4096)));
 static uint32_t g_cmd_idx, g_evt_idx, g_db, g_rt;
 
 /* يستنى event من نوع معين، ويتعدى على الباقي (port change...) */
@@ -472,8 +474,7 @@ static int control_xfer(uint32_t setup, uint32_t len)   /* len>0: قراية */
 static void int_queue(void)    /* نطلبو report جديد من الماوس */
 {
     trb_t *t = &g_int_ring[IDX][d->int_idx];
-    d->pending = (uint32_t)t;
-    t->d[0] = (uint32_t)g_report[IDX];
+    t->d[0] = (uint32_t)g_report[IDX][d->int_idx];
     t->d[1] = 0u;
     t->d[2] = d->mps;
     t->d[3] = (1u << 10) | (1u << 5) | (1u << 2) | d->int_cycle;
@@ -522,7 +523,7 @@ static int mouse_setup(uint32_t speed, uint32_t ctx)
             break;
         }
     }
-    if (!ep || !mps || mps > sizeof(g_report[IDX])) {
+    if (!ep || !mps || mps > sizeof(g_report[IDX][0])) {
         serial_write("[xhci]  no HID interrupt endpoint, config bytes ");
         serial_write_dec(total);
         serial_write_line("");
@@ -575,6 +576,7 @@ static int mouse_setup(uint32_t speed, uint32_t ctx)
     }
     d->kind = kind;
     d->mps = mps;
+    d->deq = 0u;
     d->dci = dci;
     d->int_idx = 0u;
     d->int_cycle = 1u;
@@ -632,9 +634,10 @@ static void keyboard_report(const uint8_t *r)
 /* يتعيطلها من mouse_poll */
 int xhci_poll(void)
 {
-    uint32_t d2, d3, code;
+    uint32_t d2, d3, code, n;
     int got = 0;
 
+    (void)n;
     if ((++g_draw_tick & 0x3Fu) == 0u)
         draw_status();
     if (!g_ndev)
@@ -650,6 +653,7 @@ int xhci_poll(void)
             continue;
         /* Intel يبعث event ثاني "spurious" لنفس الـ TRB: نتجاهلوه */
         ++g_n_ev;
+        d->pending = (uint32_t)&g_int_ring[IDX][d->deq];
         if (g_ev_ptr != d->pending) {
             ++g_n_ign;
             continue;
@@ -664,10 +668,14 @@ int xhci_poll(void)
                 (void)cmd_ep(16u, (uint32_t)&g_int_ring[IDX][d->int_idx] |
                                   d->int_cycle, d->dci);
             }
-            int_queue();
+            d->deq = d->int_idx;
+            for (n = 0; n < INT_DEPTH; ++n)
+                int_queue();
             continue;
         }
-        r = g_report[IDX];
+        r = g_report[IDX][d->deq];
+        if (++d->deq == RING_TRBS - 1u)
+            d->deq = 0u;
         if (d->kind == 1u) {
             keyboard_report(r);
         } else {
@@ -967,8 +975,11 @@ static int xhci_start(uint32_t base)
         }
     }
     /* الطلبات بعد ما نكملو الكل، باش ما يتخلطوش الـ events */
-    for (d = g_dev; d < g_dev + g_ndev; ++d)
-        int_queue();
+    for (d = g_dev; d < g_dev + g_ndev; ++d) {
+        uint32_t n;
+        for (n = 0; n < INT_DEPTH; ++n)
+            int_queue();
+    }
     return 0;
 }
 

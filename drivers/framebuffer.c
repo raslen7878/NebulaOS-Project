@@ -21,9 +21,9 @@ typedef struct {
 } framebuffer_state_t;
 
 static framebuffer_state_t g_framebuffer = { 0 };
-static uint32_t g_cursor_saved[16][12];
-static uint32_t g_cursor_x;
-static uint32_t g_cursor_y;
+static uint32_t g_cursor_saved[16][16];
+static uint32_t g_cursor_px;
+static uint32_t g_cursor_py;
 static int g_cursor_drawn;
 
 static const uint16_t g_cursor_shape[16] = {
@@ -110,7 +110,15 @@ static const framebuffer_glyph_t g_desktop_font[] = {
     { '.', { 0x00, 0x60, 0x60, 0x00, 0x00 } },
     { '/', { 0x20, 0x10, 0x08, 0x04, 0x02 } },
     { '-', { 0x08, 0x08, 0x08, 0x08, 0x08 } },
-    { '_', { 0x40, 0x40, 0x40, 0x40, 0x40 } }
+    { '_', { 0x40, 0x40, 0x40, 0x40, 0x40 } },
+    { '+', { 0x08, 0x08, 0x3E, 0x08, 0x08 } },
+    { '%', { 0x23, 0x13, 0x08, 0x64, 0x62 } },
+    { '|', { 0x00, 0x00, 0x7F, 0x00, 0x00 } },
+    { ':', { 0x00, 0x36, 0x36, 0x00, 0x00 } },
+    { 'J', { 0x20, 0x40, 0x41, 0x3F, 0x01 } },
+    { 'Q', { 0x3E, 0x41, 0x51, 0x21, 0x5E } },
+    { 'V', { 0x1F, 0x20, 0x40, 0x20, 0x1F } },
+    { 'Z', { 0x61, 0x51, 0x49, 0x45, 0x43 } }
 };
 
 void framebuffer_draw_text(uint32_t x, uint32_t y,
@@ -259,6 +267,94 @@ uint32_t framebuffer_get_type(void)
     return g_framebuffer.type;
 }
 
+
+/* ---- render target -------------------------------------------------------
+ * While a target is set, every drawing call (put_pixel, fill_rect, text,
+ * icons, wallpaper...) goes into a RAM buffer that covers one rectangle of
+ * the screen instead of the screen itself. The window manager uses this to
+ * compose a strip of the desktop in RAM and copy it to the screen in one go.
+ * The mouse cursor always draws straight to the screen. */
+static uint32_t *g_target;
+static uint32_t g_target_x, g_target_y, g_target_w, g_target_h;
+
+void framebuffer_target_begin(uint32_t *buffer, uint32_t x, uint32_t y,
+                              uint32_t width, uint32_t height)
+{
+    g_target = buffer;
+    g_target_x = x;
+    g_target_y = y;
+    g_target_w = width;
+    g_target_h = height;
+}
+
+void framebuffer_target_end(void)
+{
+    g_target = 0;
+}
+
+int framebuffer_target_rect(uint32_t *x, uint32_t *y,
+                            uint32_t *width, uint32_t *height)
+{
+    if (!g_target)
+        return 0;
+    if (x) *x = g_target_x;
+    if (y) *y = g_target_y;
+    if (width) *width = g_target_w;
+    if (height) *height = g_target_h;
+    return 1;
+}
+
+/* Copy the target buffer to the screen (rows are clipped to the screen). */
+void framebuffer_target_present(void)
+{
+    uint32_t row, col, w, h;
+    if (!g_target || !g_framebuffer.available || g_framebuffer.bpp != 32u)
+        return;
+    if (g_target_x >= g_framebuffer.width || g_target_y >= g_framebuffer.height)
+        return;
+    w = g_target_w;
+    h = g_target_h;
+    if (g_target_x + w > g_framebuffer.width)
+        w = g_framebuffer.width - g_target_x;
+    if (g_target_y + h > g_framebuffer.height)
+        h = g_framebuffer.height - g_target_y;
+    for (row = 0u; row < h; ++row) {
+        volatile uint32_t *line = (volatile uint32_t *)(size_t)
+            (g_framebuffer.address + (g_target_y + row) * g_framebuffer.pitch +
+             g_target_x * 4u);
+        const uint32_t *src = g_target + row * g_target_w;
+        for (col = 0u; col < w; ++col)
+            line[col] = src[col];
+    }
+}
+
+/* Read a pixel from the target if one is set, otherwise from the screen. */
+uint32_t framebuffer_get_pixel(uint32_t x, uint32_t y)
+{
+    if (!g_framebuffer.available || x >= g_framebuffer.width ||
+        y >= g_framebuffer.height || g_framebuffer.bpp != 32u)
+        return 0u;
+    if (g_target) {
+        if (x < g_target_x || y < g_target_y ||
+            x >= g_target_x + g_target_w || y >= g_target_y + g_target_h)
+            return 0u;
+        return g_target[(y - g_target_y) * g_target_w + (x - g_target_x)];
+    }
+    return *(volatile uint32_t *)(size_t)
+        (g_framebuffer.address + y * g_framebuffer.pitch + x * 4u);
+}
+
+/* Always the real screen: used by the cursor and the wallpaper twinkle. */
+static void framebuffer_raw_put(uint32_t x, uint32_t y, uint32_t color)
+{
+    if (!g_framebuffer.available || x >= g_framebuffer.width ||
+        y >= g_framebuffer.height || g_framebuffer.bpp != 32u ||
+        g_framebuffer.pitch == 0u)
+        return;
+    *(volatile uint32_t *)(size_t)
+        (g_framebuffer.address + y * g_framebuffer.pitch + x * 4u) = color;
+}
+
 void framebuffer_put_pixel(uint32_t x, uint32_t y, uint32_t color)
 {
     uint8_t *pixel_addr;
@@ -272,6 +368,14 @@ void framebuffer_put_pixel(uint32_t x, uint32_t y, uint32_t color)
     }
 
     if (g_framebuffer.bpp != 32u || g_framebuffer.pitch == 0u) {
+        return;
+    }
+
+    if (g_target) {
+        if (x < g_target_x || y < g_target_y ||
+            x >= g_target_x + g_target_w || y >= g_target_y + g_target_h)
+            return;
+        g_target[(y - g_target_y) * g_target_w + (x - g_target_x)] = color;
         return;
     }
 
@@ -308,11 +412,96 @@ void framebuffer_fill_rect(uint32_t x, uint32_t y,
         height = g_framebuffer.height - y;
     }
 
+    /* The rectangle is clipped above, so write whole rows directly instead
+     * of paying a function call and bounds checks for every pixel. */
+    if (g_framebuffer.bpp != 32u || g_framebuffer.pitch == 0u) {
+        return;
+    }
+    if (g_target) {
+        uint32_t left = x > g_target_x ? x : g_target_x;
+        uint32_t top = y > g_target_y ? y : g_target_y;
+        uint32_t right = x + width < g_target_x + g_target_w
+                             ? x + width : g_target_x + g_target_w;
+        uint32_t bottom = y + height < g_target_y + g_target_h
+                              ? y + height : g_target_y + g_target_h;
+        for (yy = top; yy < bottom; ++yy) {
+            uint32_t *row = g_target + (yy - g_target_y) * g_target_w +
+                            (left - g_target_x);
+            for (xx = left; xx < right; ++xx)
+                *row++ = color;
+        }
+        return;
+    }
     for (yy = 0; yy < height; ++yy) {
+        volatile uint32_t *row = (volatile uint32_t *)
+            (g_framebuffer.address + (y + yy) * g_framebuffer.pitch + x * 4u);
         for (xx = 0; xx < width; ++xx) {
-            framebuffer_put_pixel(x + xx, y + yy, color);
+            row[xx] = color;
         }
     }
+}
+
+/* ---- mouse cursor ---------------------------------------------------------
+ * The sprite is 12x16 with a hotspot: the tip of the arrow, or the middle of a
+ * resize cursor. The pixels under it are saved so it can be erased. */
+static int g_cursor_shape_id;
+static int32_t g_cursor_ox, g_cursor_oy;       /* top-left of the drawn sprite */
+static uint16_t g_shape_masks[FRAMEBUFFER_CURSOR_COUNT][16];
+static int g_shape_ready;
+
+static void cursor_build_shapes(void)
+{
+    uint32_t r, c, i;
+    /* the horizontal double arrow, 14 x 7; the vertical one is the same
+     * turned on its side */
+    static const char *horizontal[7] = {
+        "   #      #   ",
+        "  ##      ##  ",
+        " ############ ",
+        "##############",
+        " ############ ",
+        "  ##      ##  ",
+        "   #      #   "
+    };
+    uint16_t *h = g_shape_masks[FRAMEBUFFER_CURSOR_RESIZE_H];
+    uint16_t *v = g_shape_masks[FRAMEBUFFER_CURSOR_RESIZE_V];
+    uint16_t *d = g_shape_masks[FRAMEBUFFER_CURSOR_RESIZE_DIAG];
+    uint16_t *d2 = g_shape_masks[FRAMEBUFFER_CURSOR_RESIZE_DIAG2];
+
+    for (r = 0u; r < 16u; ++r) {
+        g_shape_masks[FRAMEBUFFER_CURSOR_ARROW][r] = g_cursor_shape[r];
+        h[r] = v[r] = d[r] = d2[r] = 0u;
+    }
+    /* 16x16 box with the hotspot at (8, 8) and a free pixel all round */
+    for (r = 0u; r < 7u; ++r)
+        for (c = 0u; c < 14u; ++c)
+            if (horizontal[r][c] == '#') {
+                h[5u + r] |= (uint16_t)(1u << (1u + c));
+                v[1u + c] |= (uint16_t)(1u << (5u + r));
+            }
+    /* diagonal: a 3 px wide shaft and a triangle at each end */
+    for (i = 0u; i < 14u; ++i) {
+        d[1u + i] |= (uint16_t)(1u << (1u + i));
+        if (i > 0u) d[1u + i] |= (uint16_t)(1u << i);
+        if (i < 13u) d[1u + i] |= (uint16_t)(1u << (2u + i));
+    }
+    for (r = 0u; r < 6u; ++r)
+        for (c = 0u; c < 6u - r; ++c) {
+            d[1u + r] |= (uint16_t)(1u << (1u + c));
+            d[14u - r] |= (uint16_t)(1u << (14u - c));
+        }
+    /* the other diagonal is the same picture mirrored left to right */
+    for (r = 0u; r < 16u; ++r)
+        for (c = 0u; c < 16u; ++c)
+            if ((d[r] >> c) & 1u)
+                d2[r] |= (uint16_t)(1u << (15u - c));
+    g_shape_ready = 1;
+}
+
+static void cursor_hotspot(int shape, int32_t *hx, int32_t *hy)
+{
+    *hx = shape == FRAMEBUFFER_CURSOR_ARROW ? 0 : 8;
+    *hy = shape == FRAMEBUFFER_CURSOR_ARROW ? 0 : 8;
 }
 
 void framebuffer_erase_cursor(void)
@@ -323,11 +512,12 @@ void framebuffer_erase_cursor(void)
         return;
 
     for (row = 0; row < 16u; ++row) {
-        for (col = 0; col < 12u; ++col) {
-            uint32_t px = g_cursor_x + col;
-            uint32_t py = g_cursor_y + row;
-            if (px < g_framebuffer.width && py < g_framebuffer.height)
-                framebuffer_put_pixel(px, py, g_cursor_saved[row][col]);
+        for (col = 0; col < 16u; ++col) {
+            int32_t px = g_cursor_ox + (int32_t)col;
+            int32_t py = g_cursor_oy + (int32_t)row;
+            if (px >= 0 && py >= 0)
+                framebuffer_raw_put((uint32_t)px, (uint32_t)py,
+                                    g_cursor_saved[row][col]);
         }
     }
     g_cursor_drawn = 0;
@@ -337,21 +527,30 @@ void framebuffer_draw_cursor(uint32_t x, uint32_t y)
 {
     uint32_t row, col;
     uint32_t outline, fill, accent;
+    const uint16_t *mask;
+    int32_t hx, hy;
 
     if (!g_framebuffer.available)
         return;
+    if (!g_shape_ready)
+        cursor_build_shapes();
 
     framebuffer_erase_cursor();
-    g_cursor_x = x;
-    g_cursor_y = y;
+    cursor_hotspot(g_cursor_shape_id, &hx, &hy);
+    g_cursor_px = x;
+    g_cursor_py = y;
+    g_cursor_ox = (int32_t)x - hx;
+    g_cursor_oy = (int32_t)y - hy;
+    mask = g_shape_masks[g_cursor_shape_id];
 
     for (row = 0; row < 16u; ++row) {
-        for (col = 0; col < 12u; ++col) {
-            uint32_t px = x + col;
-            uint32_t py = y + row;
-            if (px < g_framebuffer.width && py < g_framebuffer.height)
+        for (col = 0; col < 16u; ++col) {
+            int32_t px = g_cursor_ox + (int32_t)col;
+            int32_t py = g_cursor_oy + (int32_t)row;
+            if (px >= 0 && py >= 0 && (uint32_t)px < g_framebuffer.width &&
+                (uint32_t)py < g_framebuffer.height)
                 g_cursor_saved[row][col] = *(volatile uint32_t *)
-                    ((uint8_t *)g_framebuffer.address +
+                    ((uint8_t *)(size_t)g_framebuffer.address +
                      (size_t)py * (size_t)g_framebuffer.pitch + (size_t)px * 4u);
             else
                 g_cursor_saved[row][col] = 0u;
@@ -362,12 +561,43 @@ void framebuffer_draw_cursor(uint32_t x, uint32_t y)
     fill = framebuffer_color(242u, 248u, 255u);
     accent = framebuffer_color(45u, 218u, 255u);
 
+    if (g_cursor_shape_id != FRAMEBUFFER_CURSOR_ARROW) {
+        /* resize cursors: white shape with a dark outline all around it */
+        for (row = 0; row < 16u; ++row) {
+            for (col = 0; col < 16u; ++col) {
+                int32_t px = g_cursor_ox + (int32_t)col;
+                int32_t py = g_cursor_oy + (int32_t)row;
+                int inside = (mask[row] >> col) & 1u;
+                int near = 0;
+                int dr, dc;
+                if (px < 0 || py < 0)
+                    continue;
+                if (!inside)
+                    for (dr = -1; dr <= 1 && !near; ++dr)
+                        for (dc = -1; dc <= 1 && !near; ++dc) {
+                            int rr = (int)row + dr, cc = (int)col + dc;
+                            if (rr >= 0 && rr < 16 && cc >= 0 && cc < 16 &&
+                                ((mask[rr] >> cc) & 1u))
+                                near = 1;
+                        }
+                if (inside)
+                    framebuffer_raw_put((uint32_t)px, (uint32_t)py, fill);
+                else if (near)
+                    framebuffer_raw_put((uint32_t)px, (uint32_t)py, outline);
+            }
+        }
+        g_cursor_drawn = 1;
+        return;
+    }
+
     for (row = 0; row < 16u; ++row) {
         for (col = 0; col < 12u; ++col) {
-            uint16_t here = g_cursor_shape[row];
-            uint16_t above = row == 0u ? 0u : g_cursor_shape[row - 1u];
-            uint16_t below = row == 15u ? 0u : g_cursor_shape[row + 1u];
+            uint16_t here = mask[row];
+            uint16_t above = row == 0u ? 0u : mask[row - 1u];
+            uint16_t below = row == 15u ? 0u : mask[row + 1u];
             uint16_t bit = (uint16_t)(1u << col);
+            int32_t px = g_cursor_ox + (int32_t)col;
+            int32_t py = g_cursor_oy + (int32_t)row;
             int edge;
 
             if ((here & bit) == 0u)
@@ -378,12 +608,33 @@ void framebuffer_draw_cursor(uint32_t x, uint32_t y)
                    (col == 11u || (here & (uint16_t)(1u << (col + 1u))) == 0u) ||
                    (above & bit) == 0u || (below & bit) == 0u;
 
-            if (x + col < g_framebuffer.width && y + row < g_framebuffer.height)
-                framebuffer_put_pixel(x + col, y + row,
-                                      edge ? outline : (row > 10u ? accent : fill));
+            if (px >= 0 && py >= 0)
+                framebuffer_raw_put((uint32_t)px, (uint32_t)py,
+                                    edge ? outline
+                                         : (g_cursor_shape_id == FRAMEBUFFER_CURSOR_ARROW &&
+                                            row > 10u ? accent : fill));
         }
     }
     g_cursor_drawn = 1;
+}
+
+/* Change the cursor's look. If it is on screen it is redrawn in place. */
+void framebuffer_set_cursor_shape(int shape)
+{
+    if (shape < 0 || shape >= FRAMEBUFFER_CURSOR_COUNT || shape == g_cursor_shape_id)
+        return;
+    if (g_cursor_drawn) {
+        framebuffer_erase_cursor();
+        g_cursor_shape_id = shape;
+        framebuffer_draw_cursor(g_cursor_px, g_cursor_py);
+    } else {
+        g_cursor_shape_id = shape;
+    }
+}
+
+int framebuffer_get_cursor_shape(void)
+{
+    return g_cursor_shape_id;
 }
 
 void framebuffer_clear(uint32_t color)
@@ -439,7 +690,7 @@ static void framebuffer_animate_pixel(uint32_t x, uint32_t y,
     pixel->x = x;
     pixel->y = y;
     pixel->under = framebuffer_read_pixel(x, y);
-    framebuffer_put_pixel(x, y,
+    framebuffer_raw_put(x, y,
         framebuffer_blend_color(pixel->under, color, alpha));
 }
 
@@ -466,8 +717,8 @@ int framebuffer_animate_background(uint32_t ticks)
     g_animation_last_tick = ticks;
 
     for (i = 0u; i < g_animation_pixel_count; ++i)
-        framebuffer_put_pixel(g_animation_pixels[i].x, g_animation_pixels[i].y,
-                              g_animation_pixels[i].under);
+        framebuffer_raw_put(g_animation_pixels[i].x, g_animation_pixels[i].y,
+                            g_animation_pixels[i].under);
     g_animation_pixel_count = 0u;
 
     width = g_framebuffer.width;
@@ -533,43 +784,59 @@ void framebuffer_draw_background(void)
     if (max_glow_distance == 0u)
         max_glow_distance = 1u;
 
-    for (y = 0; y < height; ++y) {
-        for (x = 0; x < width; ++x) {
-            uint32_t dx_a = x > glow_a_x ? x - glow_a_x : glow_a_x - x;
+    /* With a render target only its rectangle is computed, so repainting a
+     * small area of the wallpaper is cheap. Every pixel is a pure function of
+     * (x, y), so a partial paint matches the full paint exactly. */
+    {
+        uint32_t x0 = 0u, y0 = 0u, x1 = width, y1 = height;
+        uint32_t radius_sq = planet_r * planet_r;
+        if (g_target) {
+            x0 = g_target_x;
+            y0 = g_target_y;
+            x1 = g_target_x + g_target_w < width ? g_target_x + g_target_w : width;
+            y1 = g_target_y + g_target_h < height ? g_target_y + g_target_h : height;
+        }
+        for (y = y0; y < y1; ++y) {
             uint32_t dy_a = y > glow_a_y ? y - glow_a_y : glow_a_y - y;
-            uint32_t dx_b = x > glow_b_x ? x - glow_b_x : glow_b_x - x;
             uint32_t dy_b = y > glow_b_y ? y - glow_b_y : glow_b_y - y;
-            uint32_t dist_a = dx_a + dy_a / 2u;
-            uint32_t dist_b = dx_b + dy_b / 2u;
-            uint32_t glow_a = dist_a < max_glow_distance
-                ? ((max_glow_distance - dist_a) * 30u) / max_glow_distance : 0u;
-            uint32_t glow_b = dist_b < max_glow_distance
-                ? ((max_glow_distance - dist_b) * 24u) / max_glow_distance : 0u;
-            uint8_t red = (uint8_t)(5u + (x * 7u) / width + glow_b);
-            uint8_t green = (uint8_t)(8u + (y * 5u) / height + glow_a / 2u);
-            uint8_t blue = (uint8_t)(24u + ((height - y) * 18u) / height + glow_a + glow_b / 2u);
-            uint32_t planet_dx = x > planet_x ? x - planet_x : planet_x - x;
+            uint32_t half_a = dy_a / 2u;
+            uint32_t half_b = dy_b / 2u;
+            uint32_t green_row = 8u + (y * 5u) / height;
+            uint32_t blue_row = 24u + ((height - y) * 18u) / height;
             uint32_t planet_dy = y > planet_y ? y - planet_y : planet_y - y;
-            uint32_t radius_sq = planet_r * planet_r;
-            uint32_t dist_sq = radius_sq;
+            for (x = x0; x < x1; ++x) {
+                uint32_t dx_a = x > glow_a_x ? x - glow_a_x : glow_a_x - x;
+                uint32_t dx_b = x > glow_b_x ? x - glow_b_x : glow_b_x - x;
+                uint32_t dist_a = dx_a + half_a;
+                uint32_t dist_b = dx_b + half_b;
+                uint32_t glow_a = dist_a < max_glow_distance
+                    ? ((max_glow_distance - dist_a) * 30u) / max_glow_distance : 0u;
+                uint32_t glow_b = dist_b < max_glow_distance
+                    ? ((max_glow_distance - dist_b) * 24u) / max_glow_distance : 0u;
+                uint8_t red = (uint8_t)(5u + (x * 7u) / width + glow_b);
+                uint8_t green = (uint8_t)(green_row + glow_a / 2u);
+                uint8_t blue = (uint8_t)(blue_row + glow_a + glow_b / 2u);
+                uint32_t planet_dx = x > planet_x ? x - planet_x : planet_x - x;
+                uint32_t dist_sq = radius_sq;
 
-            /* Keep the squared-distance calculation in 32-bit range. */
-            if (planet_dx < planet_r && planet_dy < planet_r)
-                dist_sq = planet_dx * planet_dx + planet_dy * planet_dy;
+                /* Keep the squared-distance calculation in 32-bit range. */
+                if (planet_dx < planet_r && planet_dy < planet_r)
+                    dist_sq = planet_dx * planet_dx + planet_dy * planet_dy;
 
-            if (dist_sq < radius_sq) {
-                uint32_t edge = radius_sq - dist_sq;
-                red = (uint8_t)(8u + edge / (radius_sq / 22u));
-                green = (uint8_t)(15u + edge / (radius_sq / 30u));
-                blue = (uint8_t)(42u + edge / (radius_sq / 60u));
-                if (dist_sq > radius_sq - (planet_r * 3u)) {
-                    red = 25u;
-                    green = 76u;
-                    blue = 118u;
+                if (dist_sq < radius_sq) {
+                    uint32_t edge = radius_sq - dist_sq;
+                    red = (uint8_t)(8u + edge / (radius_sq / 22u));
+                    green = (uint8_t)(15u + edge / (radius_sq / 30u));
+                    blue = (uint8_t)(42u + edge / (radius_sq / 60u));
+                    if (dist_sq > radius_sq - (planet_r * 3u)) {
+                        red = 25u;
+                        green = 76u;
+                        blue = 118u;
+                    }
                 }
-            }
 
-            framebuffer_put_pixel(x, y, framebuffer_color(red, green, blue));
+                framebuffer_put_pixel(x, y, framebuffer_color(red, green, blue));
+            }
         }
     }
 
@@ -597,13 +864,13 @@ void framebuffer_draw_desktop_shell(void)
     uint32_t width, height, bar_h, dock_h, dock_w, dock_x, dock_y, status_w;
     uint32_t scale, tile, gap, i;
     uint32_t panel, border, cyan, magenta, white, muted;
-    static const char dock_marks[] = { 'H', 'F', 'T', 'S', 'P' };
+    static const char dock_marks[] = { 'H', 'F', 'T', 'N', 'S', 'P' };
     static const char *dock_icon_names[] = {
-        "home", "files", "terminal", "settings", "power"
+        "home", "files", "terminal", "notes", "settings", "power"
     };
     static const uint32_t dock_colors_rgb[][3] = {
         { 45u, 218u, 255u }, { 221u, 75u, 245u }, { 89u, 168u, 255u },
-        { 73u, 230u, 188u }, { 255u, 122u, 203u }
+        { 255u, 196u, 61u }, { 73u, 230u, 188u }, { 255u, 122u, 203u }
     };
 
     if (!g_framebuffer.available)
@@ -687,16 +954,16 @@ void framebuffer_draw_desktop_shell(void)
 
     tile = dock_h > 55u ? 34u : 26u;
     gap = 14u;
-    if (5u * tile + 4u * gap > dock_w - 20u) {
+    if (6u * tile + 5u * gap > dock_w - 20u) {
         gap = 2u;
-        if (5u * tile + 4u * gap > dock_w - 20u)
-            tile = (dock_w - 28u) / 5u;
+        if (6u * tile + 5u * gap > dock_w - 20u)
+            tile = (dock_w - 28u) / 6u;
     }
     {
-        uint32_t group_w = 5u * tile + 4u * gap;
+        uint32_t group_w = 6u * tile + 5u * gap;
         uint32_t x = dock_x + (dock_w - group_w) / 2u;
         uint32_t y = dock_y + (dock_h - tile) / 2u - 1u;
-        for (i = 0; i < 5u; ++i) {
+        for (i = 0; i < 6u; ++i) {
             uint32_t accent = framebuffer_color((uint8_t)dock_colors_rgb[i][0],
                                                 (uint8_t)dock_colors_rgb[i][1],
                                                 (uint8_t)dock_colors_rgb[i][2]);
@@ -714,6 +981,32 @@ void framebuffer_draw_desktop_shell(void)
                                   4u, 2u, accent);
         }
     }
+}
+
+uint32_t framebuffer_top_bar_height(void)
+{
+    uint32_t bar_h;
+    if (!g_framebuffer.available)
+        return 0u;
+    bar_h = g_framebuffer.height / 18u;
+    if (bar_h < 30u) bar_h = 30u;
+    if (bar_h > 50u) bar_h = 50u;
+    return bar_h;
+}
+
+/* y of the top edge of the dock, so maximized windows can leave it free */
+uint32_t framebuffer_dock_top(void)
+{
+    uint32_t dock_h, bar_h;
+    if (!g_framebuffer.available || g_framebuffer.height < 100u)
+        return 0u;
+    bar_h = framebuffer_top_bar_height();
+    dock_h = g_framebuffer.height / 11u;
+    if (dock_h < 44u) dock_h = 44u;
+    if (dock_h > 76u) dock_h = 76u;
+    if (dock_h > g_framebuffer.height - bar_h - 8u)
+        dock_h = g_framebuffer.height - bar_h - 8u;
+    return g_framebuffer.height - dock_h - 8u;
 }
 
 int framebuffer_dock_hit_test(uint32_t px, uint32_t py, uint32_t *item_index)
@@ -747,19 +1040,19 @@ int framebuffer_dock_hit_test(uint32_t px, uint32_t py, uint32_t *item_index)
 
     tile = dock_h > 55u ? 34u : 26u;
     gap = 14u;
-    if (5u * tile + 4u * gap > dock_w - 20u) {
+    if (6u * tile + 5u * gap > dock_w - 20u) {
         gap = 2u;
-        if (5u * tile + 4u * gap > dock_w - 20u)
-            tile = (dock_w - 28u) / 5u;
+        if (6u * tile + 5u * gap > dock_w - 20u)
+            tile = (dock_w - 28u) / 6u;
     }
-    group_w = 5u * tile + 4u * gap;
+    group_w = 6u * tile + 5u * gap;
     group_x = dock_x + (dock_w - group_w) / 2u;
     tile_y = dock_y + (dock_h - tile) / 2u - 1u;
 
     if (py < tile_y || py >= tile_y + tile || px < group_x)
         return 0;
     index = (px - group_x) / (tile + gap);
-    if (index >= 5u || (px - group_x) % (tile + gap) >= tile)
+    if (index >= 6u || (px - group_x) % (tile + gap) >= tile)
         return 0;
     if (item_index)
         *item_index = index;

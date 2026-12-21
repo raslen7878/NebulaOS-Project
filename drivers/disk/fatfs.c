@@ -35,7 +35,9 @@ static uint32_t g_hint = 2;
 
 /* write-through caches */
 static uint8_t  g_fat[512];  static uint32_t g_fat_lba = 0xFFFFFFFFu;
-#define CACHE_SLOTS 128u       /* 64 KB of directory/metadata sectors */
+static int      g_fat_dirty;      /* g_fat changed, not on disk yet */
+static int fat_sync(void);
+#define CACHE_SLOTS 1024u      /* 512 KB of directory/metadata sectors */
 static uint8_t  g_cache[CACHE_SLOTS][512];
 static uint32_t g_tag[CACHE_SLOTS];
 static uint8_t *g_buf = g_cache[0];       /* the sector buf_load() last gave */
@@ -47,6 +49,7 @@ static const uint8_t g_zero[512];
 #define RAM_SECTORS 8192u
 static uint8_t  g_ram[RAM_SECTORS * 512u];
 static int      g_use_ram;
+static uint32_t g_total;            /* sectors in the volume (read-ahead limit) */
 
 static int raw_read(uint32_t lba, uint8_t *b)
 {
@@ -68,14 +71,55 @@ static int raw_write(uint32_t lba, const uint8_t *b)
     }
     return ata_write_sector(0, g_vol + lba, b);
 }
+/* many sectors in one disk command (at most 128) */
+static int raw_read_n(uint32_t lba, uint32_t n, uint8_t *b)
+{
+    if (g_use_ram) {
+        if (lba + n > RAM_SECTORS)
+            return -1;
+        memcpy(b, g_ram + lba * 512u, n * 512u);
+        return 0;
+    }
+    return ata_read_sectors(0, g_vol + lba, n, b);
+}
+static int raw_write_n(uint32_t lba, uint32_t n, const uint8_t *b)
+{
+    if (g_use_ram) {
+        if (lba + n > RAM_SECTORS)
+            return -1;
+        memcpy(g_ram + lba * 512u, b, n * 512u);
+        return 0;
+    }
+    return ata_write_sectors(0, g_vol + lba, n, b);
+}
+
+#define RA_SECS 8u              /* read-ahead window: 4 KB, aligned */
+static uint8_t g_ra[RA_SECS * 512u];
+
 static int buf_load(uint32_t lba)
 {
     uint32_t slot = lba % CACHE_SLOTS;
+    uint8_t *prev = g_buf;
     g_buf = g_cache[slot];
     g_buf_lba = lba;
     if (g_tag[slot] == lba)
         return 0;
     g_tag[slot] = 0xFFFFFFFFu;
+    {
+        uint32_t base = lba & ~(RA_SECS - 1u), n = RA_SECS, k;
+        if (base + n > g_total)
+            n = g_total > base ? g_total - base : 0u;
+        if (n > 1u && lba - base < n && raw_read_n(base, n, g_ra) == 0) {
+            for (k = 0; k < n; ++k) {
+                uint32_t l = base + k, sl = l % CACHE_SLOTS;
+                if (l != lba && (g_tag[sl] == l || g_cache[sl] == prev))
+                    continue;       /* cached already, or still in use */
+                memcpy(g_cache[sl], g_ra + k * 512u, 512);
+                g_tag[sl] = l;
+            }
+            return 0;
+        }
+    }
     if (raw_read(lba, g_buf) < 0) {
         g_buf_lba = 0xFFFFFFFFu;
         return -1;
@@ -85,6 +129,8 @@ static int buf_load(uint32_t lba)
 }
 static int buf_store(void)
 {
+    if (fat_sync() < 0)         /* allocations reach the disk before entries */
+        return -1;
     return raw_write(g_buf_lba, g_buf);
 }
 /* write a whole sector without going stale in the cache */
@@ -116,10 +162,25 @@ static int fat_load(uint32_t lba)
 {
     if (g_fat_lba == lba)
         return 0;
+    if (fat_sync() < 0)
+        return -1;
     g_fat_lba = 0xFFFFFFFFu;
     if (raw_read(lba, g_fat) < 0)
         return -1;
     g_fat_lba = lba;
+    return 0;
+}
+
+/* write the changed FAT sector to every FAT copy (fat_set only marks it) */
+static int fat_sync(void)
+{
+    uint32_t i;
+    if (!g_fat_dirty)
+        return 0;
+    g_fat_dirty = 0;
+    for (i = 0; i < g_fat_count; ++i)
+        if (raw_write(g_fat_lba + i * g_fat_size, g_fat) < 0)
+            return -1;
     return 0;
 }
 
@@ -136,15 +197,13 @@ static uint32_t fat_get(uint32_t c)
 
 static int fat_set(uint32_t c, uint32_t value)
 {
-    uint32_t v, i;
+    uint32_t v;
     if (c < 2 || c > g_max_cluster || fat_load(g_fat_start + c / 128u) < 0)
         return -1;
     memcpy(&v, g_fat + (c % 128u) * 4u, 4);
     v = (v & 0xF0000000u) | (value & 0x0FFFFFFFu);
     memcpy(g_fat + (c % 128u) * 4u, &v, 4);
-    for (i = 0; i < g_fat_count; ++i)
-        if (raw_write(g_fat_start + i * g_fat_size + c / 128u, g_fat) < 0)
-            return -1;
+    g_fat_dirty = 1;
     return 0;
 }
 
@@ -208,6 +267,7 @@ int fatfs_init(void)
 
     uint32_t t;
     g_ok = 0; g_use_ram = 0; g_vol = 0; g_fat_lba = g_buf_lba = 0xFFFFFFFFu;
+    g_fat_dirty = 0;
     g_hint = 2;
     for (t = 0; t < CACHE_SLOTS; ++t)
         g_tag[t] = 0xFFFFFFFFu;
@@ -235,6 +295,7 @@ int fatfs_init(void)
         !b.fat_size || !b.total32 || b.reserved_sectors >= b.total32 ||
         !(b.type[3] == '3' || b.type[4] == '3'))
         return FATFS_EINVAL;
+    g_total = b.total32;
     g_spc = b.sectors_per_cluster;
     g_fat_start = b.reserved_sectors;
     g_fat_size = b.fat_size;
@@ -273,7 +334,9 @@ int fatfs_on_ram(void) { return g_use_ram; }
 int fatfs_init_ram(void)
 {
     uint32_t t, clusters, v;
+    g_total = RAM_SECTORS;
     g_ok = 0; g_use_ram = 1; g_vol = 0; g_fat_lba = g_buf_lba = 0xFFFFFFFFu;
+    g_fat_dirty = 0;
     g_hint = 2;
     for (t = 0; t < CACHE_SLOTS; ++t)
         g_tag[t] = 0xFFFFFFFFu;
@@ -955,7 +1018,7 @@ int fatfs_open(const char *path, fatfs_file_t *f)
     return FATFS_OK;
 }
 
-int fatfs_create(const char *path, fatfs_file_t *f)
+static int fatfs_create_impl(const char *path, fatfs_file_t *f)
 {
     node_t parent;
     char leaf[FATFS_NAME_MAX + 1];
@@ -1014,6 +1077,31 @@ int fatfs_read(fatfs_file_t *f, uint32_t offset, void *vbuf, int count)
         chunk = 512u - so;
         if (chunk > (uint32_t)count - done)
             chunk = (uint32_t)count - done;
+        if (so == 0 && (uint32_t)count - done >= 1024u) {
+            /* aligned bulk: up to 128 sectors, across contiguous clusters,
+             * in one disk command (the cache is write-through, so the disk
+             * is always current) */
+            uint32_t want = ((uint32_t)count - done) / 512u, avail, cur = c;
+            uint32_t sv_idx = f->c_idx, sv_cur = f->c_cur, ci = pos / cb, nsec;
+            if (want > 128u)
+                want = 128u;
+            avail = g_spc - in / 512u;
+            while (avail < want) {
+                uint32_t nc = file_cluster(f, ci + 1u);
+                if (nc != cur + 1u)
+                    break;
+                cur = nc;
+                ++ci;
+                avail += g_spc;
+            }
+            f->c_idx = sv_idx;
+            f->c_cur = sv_cur;
+            nsec = avail < want ? avail : want;
+            if (raw_read_n(lba, nsec, buf + done) < 0)
+                return FATFS_EIO;
+            done += nsec * 512u;
+            continue;
+        }
         if (chunk == 512u) {
             if (sec_read(lba, buf + done) < 0)
                 return FATFS_EIO;
@@ -1027,7 +1115,7 @@ int fatfs_read(fatfs_file_t *f, uint32_t offset, void *vbuf, int count)
     return (int)done;
 }
 
-int fatfs_write(fatfs_file_t *f, uint32_t offset, const void *vbuf, int count)
+static int fatfs_write_impl(fatfs_file_t *f, uint32_t offset, const void *vbuf, int count)
 {
     const uint8_t *buf = (const uint8_t *)vbuf;
     uint32_t cb = g_spc * 512u, done = 0, old_start = f->start;
@@ -1059,6 +1147,36 @@ int fatfs_write(fatfs_file_t *f, uint32_t offset, const void *vbuf, int count)
         chunk = 512u - so;
         if (chunk > (uint32_t)count - done)
             chunk = (uint32_t)count - done;
+        if (so == 0 && (uint32_t)count - done >= 1024u) {
+            /* aligned bulk write; grows the file by contiguous clusters */
+            uint32_t want = ((uint32_t)count - done) / 512u, avail, cur = c;
+            uint32_t sv_idx = f->c_idx, sv_cur = f->c_cur, ci = idx, nsec, k;
+            if (want > 128u)
+                want = 128u;
+            avail = g_spc - in / 512u;
+            while (avail < want) {
+                uint32_t nc = file_cluster(f, ci + 1u);
+                if (!nc)
+                    nc = cl_alloc(cur);
+                if (nc != cur + 1u)
+                    break;
+                cur = nc;
+                ++ci;
+                avail += g_spc;
+            }
+            f->c_idx = sv_idx;
+            f->c_cur = sv_cur;
+            nsec = avail < want ? avail : want;
+            if (raw_write_n(lba, nsec, buf + done) < 0)
+                return FATFS_EIO;
+            for (k = 0; k < nsec; ++k) {
+                uint32_t sl = (lba + k) % CACHE_SLOTS;
+                if (g_tag[sl] == lba + k)
+                    memcpy(g_cache[sl], buf + done + k * 512u, 512);
+            }
+            done += nsec * 512u;
+            continue;
+        }
         if (chunk == 512u) {
             if (sec_write(lba, buf + done) < 0)
                 return FATFS_EIO;
@@ -1081,7 +1199,7 @@ int fatfs_write(fatfs_file_t *f, uint32_t offset, const void *vbuf, int count)
     return (int)done;
 }
 
-int fatfs_truncate(fatfs_file_t *f, uint32_t new_size)
+static int fatfs_truncate_impl(fatfs_file_t *f, uint32_t new_size)
 {
     uint32_t cb = g_spc * 512u, keep, rest = 0, last;
     if (new_size > f->size)
@@ -1111,7 +1229,7 @@ int fatfs_truncate(fatfs_file_t *f, uint32_t new_size)
     return FATFS_OK;
 }
 
-int fatfs_put(const char *path, const void *data, int count)
+static int fatfs_put_impl(const char *path, const void *data, int count)
 {
     node_t n, parent;
     fatfs_file_t tmp;
@@ -1163,7 +1281,7 @@ int fatfs_put(const char *path, const void *data, int count)
 }
 
 /* ---------- folders ---------- */
-int fatfs_mkdir(const char *path)
+static int fatfs_mkdir_impl(const char *path)
 {
     node_t parent;
     char leaf[FATFS_NAME_MAX + 1];
@@ -1209,7 +1327,7 @@ static int dir_empty(uint32_t dir)
     return scan_next(&it, &e, 0) == 0;
 }
 
-int fatfs_remove(const char *path)
+static int fatfs_remove_impl(const char *path)
 {
     node_t n;
     int rc = walk(path, 0, &n, 0);
@@ -1227,7 +1345,7 @@ int fatfs_remove(const char *path)
     return FATFS_OK;
 }
 
-int fatfs_rename(const char *from, const char *to)
+static int fatfs_rename_impl(const char *from, const char *to)
 {
     node_t src, dst_parent, probe;
     char leaf[FATFS_NAME_MAX + 1];
@@ -1289,3 +1407,61 @@ int fatfs_set_readonly(const char *path, int readonly)
         g_buf[n.ent.off[n.ent.n - 1] + 11] &= (uint8_t)~ATTR_RO;
     return buf_store() < 0 ? FATFS_EIO : FATFS_OK;
 }
+
+/* public API: the FAT is flushed before every call returns */
+int fatfs_create(const char *path, fatfs_file_t *f)
+{
+    int r = fatfs_create_impl(path, f);
+    if (fat_sync() < 0 && r >= 0)
+        r = FATFS_EIO;
+    return r;
+}
+
+int fatfs_write(fatfs_file_t *f, uint32_t offset, const void *vbuf, int count)
+{
+    int r = fatfs_write_impl(f, offset, vbuf, count);
+    if (fat_sync() < 0 && r >= 0)
+        r = FATFS_EIO;
+    return r;
+}
+
+int fatfs_truncate(fatfs_file_t *f, uint32_t new_size)
+{
+    int r = fatfs_truncate_impl(f, new_size);
+    if (fat_sync() < 0 && r >= 0)
+        r = FATFS_EIO;
+    return r;
+}
+
+int fatfs_put(const char *path, const void *data, int count)
+{
+    int r = fatfs_put_impl(path, data, count);
+    if (fat_sync() < 0 && r >= 0)
+        r = FATFS_EIO;
+    return r;
+}
+
+int fatfs_mkdir(const char *path)
+{
+    int r = fatfs_mkdir_impl(path);
+    if (fat_sync() < 0 && r >= 0)
+        r = FATFS_EIO;
+    return r;
+}
+
+int fatfs_remove(const char *path)
+{
+    int r = fatfs_remove_impl(path);
+    if (fat_sync() < 0 && r >= 0)
+        r = FATFS_EIO;
+    return r;
+}
+
+int fatfs_rename(const char *from, const char *to)
+{
+    int r = fatfs_rename_impl(from, to);
+    if (fat_sync() < 0 && r >= 0)
+        r = FATFS_EIO;
+    return r;
+}
+

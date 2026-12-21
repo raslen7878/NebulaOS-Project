@@ -14,6 +14,8 @@
 #define MULTIBOOT_INFO_FLAG_MEM     0x00000001U
 #define MULTIBOOT_INFO_FLAG_DEVICE  0x00000002U
 #define MULTIBOOT_INFO_FLAG_CMDLINE 0x00000004U
+#define MULTIBOOT_INFO_FLAG_MODULES 0x00000008U
+#define MULTIBOOT_INFO_FLAG_MMAP    0x00000040U
 #define MULTIBOOT_INFO_FLAG_FRAMEBUFFER 0x00001000U
 
 #define MULTIBOOT_FRAMEBUFFER_TYPE_INDEXED 0U
@@ -59,6 +61,13 @@ typedef struct multiboot_info {
     uint8_t blue_field_position;
     uint8_t blue_mask_size;
 } __attribute__((packed)) multiboot_info_t;
+
+typedef struct multiboot_module {
+    uint32_t mod_start;
+    uint32_t mod_end;
+    uint32_t string;
+    uint32_t reserved;
+} __attribute__((packed)) multiboot_module_t;
 
 extern uint32_t multiboot_magic_value;
 extern uint32_t multiboot_info_ptr;

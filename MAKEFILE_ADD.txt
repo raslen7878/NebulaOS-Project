@@ -1,0 +1,10 @@
+# 1) in the object list (next to wallpaper.o):
+CORE_OBJS += $(BUILD_DIR)/image.o
+
+# 2) new rule (the first -I is needed: it replaces <stdlib.h>/<limits.h> for stb):
+$(BUILD_DIR)/image.o: core/image.c include/image.h include/third_party/stb_image.h | $(BUILD_DIR)
+	$(CC) -Iinclude/third_party/shim $(CFLAGS) -c $< -o $@
+
+# 3) wallpaper.o now also depends on image.h:
+$(BUILD_DIR)/wallpaper.o: core/wallpaper.c include/wallpaper.h include/image.h | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@

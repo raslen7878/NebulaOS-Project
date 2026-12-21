@@ -22,5 +22,9 @@ void desktop_gui_poll(void);
 int desktop_gui_wants_keyboard(void);
 void desktop_gui_handle_key(char key);
 int desktop_open_file_manager_at(const char *path);
+typedef void (*desktop_file_picker_callback_t)(const char *path, void *context);
+int desktop_file_picker_open(const char *start_path,
+                             desktop_file_picker_callback_t callback,
+                             void *context);
 
 #endif /* NEBULA_DESKTOP_H */

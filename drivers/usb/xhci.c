@@ -827,11 +827,14 @@ static void intel_route_ports(void)
     serial_write_line("[xhci] Intel ports routed to xHCI");
 }
 
+/* 1 يرجّع مربعات التشخيص متاع USB فوق على اليسار */
+#define XHCI_DEBUG_OVERLAY 0
+
 /* مربعات في الركن: أخضر = نجح، أحمر = لا */
 static void draw_status(void)
 {
     uint32_t i;
-    if (!framebuffer_is_available())
+    if (!XHCI_DEBUG_OVERLAY || !framebuffer_is_available())
         return;
     for (i = 0; i < 6u; ++i)
         framebuffer_fill_rect(4u + i * 14u, 4u, 10u, 10u,

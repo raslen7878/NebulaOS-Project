@@ -26,7 +26,7 @@ ICON_ASSETS = $(wildcard assets/icons/apps/*.bmp)
 KERNEL_SRCS = kernel/kernel.c kernel/vt.c
 KERNEL_SRCS += kernel/sched/scheduler.c kernel/sched/scheduler_test.c
 DRIVER_SRCS = drivers/vgacon.c drivers/keyboard.c
-DRIVER_SRCS += drivers/serial.c drivers/framebuffer.c
+DRIVER_SRCS += drivers/serial.c drivers/framebuffer.c drivers/rtc.c
 DRIVER_SRCS += drivers/driver_manager.c drivers/driver_stub.c
 DRIVER_SRCS += drivers/network_driver.c
 DRIVER_SRCS += drivers/cpu.c
@@ -62,7 +62,7 @@ LOADER_SRCS = loader/elf.c
 KERNEL_OBJS = $(BUILD_DIR)/kernel.o $(BUILD_DIR)/vt.o $(BUILD_DIR)/page_fault.o $(BUILD_DIR)/process.o
 KERNEL_OBJS += $(BUILD_DIR)/scheduler.o $(BUILD_DIR)/scheduler_test.o
 DRIVER_OBJS = $(BUILD_DIR)/vgacon.o $(BUILD_DIR)/keyboard.o
-DRIVER_OBJS += $(BUILD_DIR)/serial.o $(BUILD_DIR)/framebuffer.o
+DRIVER_OBJS += $(BUILD_DIR)/serial.o $(BUILD_DIR)/framebuffer.o $(BUILD_DIR)/rtc.o
 DRIVER_OBJS += $(BUILD_DIR)/driver_manager.o $(BUILD_DIR)/driver_stub.o
 DRIVER_OBJS += $(BUILD_DIR)/network_driver.o $(BUILD_DIR)/nvidia_fb.o $(BUILD_DIR)/cpu.o
 DRIVER_OBJS += $(BUILD_DIR)/ata.o $(BUILD_DIR)/fat32.o
@@ -144,6 +144,10 @@ $(BUILD_DIR)/serial.o: drivers/serial.c | $(BUILD_DIR)
 	@echo "  [CC]    $< -> $@"
 
 $(BUILD_DIR)/framebuffer.o: drivers/framebuffer.c | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+	@echo "  [CC]    $< -> $@"
+
+$(BUILD_DIR)/rtc.o: drivers/rtc.c include/rtc.h include/io.h | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 	@echo "  [CC]    $< -> $@"
 

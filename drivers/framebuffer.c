@@ -3,6 +3,7 @@
 #include "../include/serial.h"
 #include "../include/string.h"
 #include "../include/icon_loader.h"
+#include "../include/rtc.h"
 
 typedef struct {
     int available;
@@ -1052,6 +1053,24 @@ static void th_icon(uint32_t id, uint32_t x, uint32_t y, uint32_t s)
     }
 }
 
+/* "DD/MM  HH:MM", 12 characters: the window tabs leave exactly that room. */
+static const char *th_clock_text(void)
+{
+    static char text[13] = "00/00  00:00";
+    rtc_time_t t;
+    uint32_t i;
+    static const uint8_t pos[4] = { 0, 3, 7, 10 };
+    uint8_t v[4];
+
+    rtc_read(&t);
+    v[0] = t.day; v[1] = t.month; v[2] = t.hour; v[3] = t.minute;
+    for (i = 0; i < 4u; ++i) {
+        text[pos[i]] = (char)('0' + v[i] / 10u % 10u);
+        text[pos[i] + 1u] = (char)('0' + v[i] % 10u);
+    }
+    return text;
+}
+
 /* Top bar and floating dock. */
 void framebuffer_draw_desktop_shell(void)
 {
@@ -1094,7 +1113,7 @@ void framebuffer_draw_desktop_shell(void)
     status_w = 12u * 6u * scale + 8u;
     framebuffer_draw_text(width > status_w ? width - status_w : 4u,
                           (bar_h - 7u * scale) / 2u,
-                          "SYSTEM READY", scale, muted);
+                          th_clock_text(), scale, white);
     if (width > status_w + 16u)
         th_round(width - status_w - 16u, bar_h / 2u - 4u, 8u, 8u, 4u, green, 255u);
 

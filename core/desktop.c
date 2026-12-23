@@ -18,6 +18,7 @@
 #include "../include/shell.h"
 #include "../include/pit.h"
 #include "../include/wallpaper.h"
+#include "../include/rtc.h"
 #include "../include/image.h"
 #include "../include/thumbnail.h"
 #include "../include/serial.h"
@@ -7148,6 +7149,24 @@ void desktop_gui_poll(void)
         desktop_finish_drag();
     }
     desktop_update_cursor_shape();
+
+    /* the clock: look once a second, repaint the top bar when the minute
+     * changes (full-screen apps cover it, so leave them alone) */
+    {
+        static uint32_t clock_checked;
+        static int shown_minute = -1;
+        uint32_t now = pit_get_ticks();
+        if (now - clock_checked >= 100u && !g_switch_active &&
+            !notes_is_open() && !image_viewer_is_open() && !mouse_left_down()) {
+            rtc_time_t t;
+            clock_checked = now;
+            rtc_read(&t);
+            if ((int)t.minute != shown_minute) {
+                shown_minute = (int)t.minute;
+                desktop_refresh_taskbar();
+            }
+        }
+    }
 
     /* the terminal animates straight on the screen, so only when it is the
      * top window (nothing can overlap it) */

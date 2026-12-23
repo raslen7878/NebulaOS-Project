@@ -70,8 +70,20 @@ static int icon_draw_bmp(const uint8_t *data, uint32_t size,
             uint8_t blue = pixel[0];
             uint8_t green = pixel[1];
             uint8_t red = pixel[2];
-            if (bits_per_pixel == 32u && has_alpha && pixel[3] < 128u)
+            if (bits_per_pixel == 32u && has_alpha && pixel[3] < 255u) {
+                /* soft edges: mix with what is already under the icon */
+                uint32_t a = pixel[3], under, fg, mixed = 0u, shift;
+                if (a == 0u)
+                    continue;
+                under = framebuffer_get_pixel(x + col, y + row);
+                fg = framebuffer_rgb(red, green, blue);
+                for (shift = 0u; shift < 24u; shift += 8u)
+                    mixed |= ((((fg >> shift) & 0xFFu) * a +
+                               ((under >> shift) & 0xFFu) * (255u - a)) / 255u)
+                             << shift;
+                framebuffer_put_pixel(x + col, y + row, mixed);
                 continue;
+            }
             framebuffer_put_pixel(x + col, y + row,
                                   framebuffer_rgb(red, green, blue));
         }

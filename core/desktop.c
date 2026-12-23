@@ -7349,10 +7349,14 @@ void desktop_gui_poll(void)
         }
         if (framebuffer_dock_hit_test((uint32_t)click_x,
                                       (uint32_t)click_y, &dock_item) &&
-            (dock_item == 1u || dock_item == 2u || dock_item == 3u)) {
-            if (dock_item == 3u) {
+            dock_item < 4u) {
+            if (dock_item == 2u) {
                 (void)notes_open();
-            } else if (dock_item == 1u) {
+            } else if (dock_item == 3u) {
+                /* Images: the Pictures folder, a click opens the viewer */
+                file_manager_create_defaults();
+                (void)desktop_open_file_manager_at("/home/Pictures");
+            } else if (dock_item == 0u) {
                 file_manager_create_defaults();
                 if (!g_file_manager_history_count)
                     file_manager_history_reset();

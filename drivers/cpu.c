@@ -89,7 +89,7 @@ static void cpu_enable_fpu(void)
     asm volatile (
         "fninit\n\t"
         "mov %%cr0, %%eax\n\t"
-        "and $0xFFFB, %%eax\n\t"
+        "and $0xFFFFFFFB, %%eax\n\t"
         "or $0x0002, %%eax\n\t"
         "mov %%eax, %%cr0\n\t"
         :

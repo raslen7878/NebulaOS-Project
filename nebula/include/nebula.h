@@ -1,13 +1,25 @@
 #ifndef NEBULA_H
 #define NEBULA_H
 
+/* Public umbrella header: include this once to expose every Nebula API. */
 #include "nebula/types.h"
+#include "nebula/color.h"
 #include "nebula/file.h"
 #include "nebula/directory.h"
 #include "nebula/path.h"
 #include "nebula/screen.h"
-#include "nebula/color.h"
 #include "nebula/keyboard.h"
 #include "nebula/mouse.h"
+#include "nebula/window.h"
+#include "nebula/event.h"
+#include "nebula/ui/button.h"
+#include "nebula/ui/label.h"
+#include "nebula/ui/input.h"
+#include "nebula/ui/panel.h"
+#include "nebula/ui/checkbox.h"
+#include "nebula/ui/switch.h"
+#include "nebula/ui/slider.h"
+#include "nebula/ui/progress.h"
+#include "nebula/ui/image.h"
 
 #endif

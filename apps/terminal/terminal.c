@@ -7,6 +7,12 @@
 #include "../../include/ui_font.h"
 #include "../../include/vgacon.h"
 #include "../../include/desktop.h"
+#include "../../include/process.h"
+#include "../../include/process_ext.h"
+#include "../../include/user_console.h"
+
+/* core/shell.c: starts a program without waiting for it (1 started, 0 not a program, -1 failed) */
+extern int shell_start_program(shell_cmd_t *cmd, int *pid_out);
 
 #define TERM_INPUT_MAX  SHELL_MAX_CMD_LEN
 #define TERM_OUTPUT_MAX 16384u
@@ -37,6 +43,20 @@ static shell_cmd_t g_command;
 static char g_history[TERM_HISTORY_MAX][TERM_INPUT_MAX];
 static uint32_t g_history_count;
 static uint32_t g_history_position;
+
+/* المستطيل اللي يحدّدو الـ window manager (نفس النسخة اللي يرسم بيها الـ desktop).
+ * كان g_rect_custom = 0 نستعملو الحساب الافتراضي متاع term_default_rect. */
+static int g_rect_custom;
+static uint32_t g_rect_x, g_rect_y, g_rect_w, g_rect_h;
+static int g_focused = 1;
+
+/* a user program started from this terminal (0 = none). It runs in the
+   background: its output arrives through the console ring and is drained by
+   terminal_app_tick(), so the desktop keeps running. */
+static int g_job_pid;
+
+#define TERM_MIN_W 480u
+#define TERM_MIN_H 300u
 
 static uint32_t term_glyph_index(char ch)
 {
@@ -236,6 +256,80 @@ static void term_remember_command(void)
     g_history_position = g_history_count;
 }
 
+/* Moves what the program printed into the scrollback. Returns 1 if there was something. */
+static int term_drain_job_output(void)
+{
+    char chunk[257];
+    uint32_t n, total = 0u;
+
+    while ((n = uconsole_read(chunk, 256u)) > 0u) {
+        uint32_t i, w = 0u;
+        for (i = 0u; i < n; ++i) {          /* keep printable text, tabs and newlines */
+            char ch = chunk[i];
+            if (ch == '\r')
+                continue;
+            if (ch == '\t')
+                ch = ' ';
+            if (ch == '\n' || (ch >= 32 && ch <= 126))
+                chunk[w++] = ch;
+        }
+        chunk[w] = '\0';
+        term_append(chunk);
+        total += n;
+        if (total > 4096u)
+            break;                          /* the rest comes next frame */
+    }
+    return total > 0u;
+}
+
+static void term_job_finished(int status)
+{
+    char text[40];
+    uint32_t used = 0u, value;
+    const char *prefix;
+    char digits[12];
+    int count = 0;
+
+    if (g_output_length && g_output[g_output_length - 1u] != '\n')
+        term_append("\n");
+    if (status == 0)
+        return;
+    if (status >= 128 && status < 160) {
+        prefix = "[killed by exception ";
+        value = (uint32_t)(status - 128);
+    } else {
+        prefix = "[exit ";
+        value = (uint32_t)status;
+    }
+    while (*prefix)
+        text[used++] = *prefix++;
+    if (!value)
+        digits[count++] = '0';
+    while (value) {
+        digits[count++] = (char)('0' + value % 10u);
+        value /= 10u;
+    }
+    while (count)
+        text[used++] = digits[--count];
+    text[used++] = ']';
+    text[used++] = '\n';
+    text[used] = '\0';
+    term_append(text);
+}
+
+static void term_stop_job(void)
+{
+    int status = 0;
+
+    if (!g_job_pid)
+        return;
+    process_kill(g_job_pid, 9);
+    (void)process_wait_status(g_job_pid, &status, 0);
+    g_job_pid = 0;
+    (void)term_drain_job_output();
+    uconsole_flush();
+}
+
 static void term_run_command(void)
 {
     int result, captured;
@@ -286,6 +380,23 @@ static void term_run_command(void)
                 }
             }
         } else {
+            int started, pid = 0;
+            vgacon_capture_begin(g_capture, sizeof(g_capture));
+            started = shell_start_program(&g_command, &pid);
+            captured = vgacon_capture_end();
+            if (started != 0) {                 /* program (or its error message) */
+                if (captured > 0) {
+                    g_capture[captured] = '\0';
+                    term_append(g_capture);
+                }
+                if (started > 0) {
+                    uconsole_flush();
+                    g_job_pid = pid;
+                }
+                g_input_length = 0u;
+                g_input[0] = '\0';
+                return;
+            }
             vgacon_capture_begin(g_capture, sizeof(g_capture));
             result = shell_execute(&g_command);
             captured = vgacon_capture_end();
@@ -309,6 +420,7 @@ void terminal_app_open(void)
 {
     if (!g_open) {
         g_open = 1;
+        g_focused = 1;
         g_input_length = 0u;
         g_input[0] = '\0';
         g_history_position = g_history_count;
@@ -320,7 +432,9 @@ void terminal_app_open(void)
 
 void terminal_app_close(void)
 {
+    term_stop_job();
     g_open = 0;
+    g_rect_custom = 0;   /* الفتحة الجاية تبدا بالمستطيل الافتراضي */
 }
 
 int terminal_app_is_open(void)
@@ -330,8 +444,23 @@ int terminal_app_is_open(void)
 
 int terminal_app_tick(uint32_t now_ms)
 {
+    int redraw = 0;
+
+    if (g_open && g_job_pid) {
+        int status = 0;
+        if (term_drain_job_output())
+            redraw = 1;
+        if (process_wait_status(g_job_pid, &status, WNOHANG) == g_job_pid) {
+            (void)term_drain_job_output();
+            g_job_pid = 0;
+            term_job_finished(status);
+            redraw = 1;
+        }
+        if (redraw)
+            g_scroll = 0u;
+    }
     if (!g_open || now_ms - g_last_ms < 100u)
-        return 0;
+        return redraw;
     g_last_ms = now_ms;
     ++g_frame;
     return 1; /* لازم تعاود ترسم */
@@ -341,6 +470,14 @@ void terminal_app_handle_key(char key)
 {
     if (!g_open)
         return;
+    if (g_job_pid && key == 0x03) {     /* Ctrl+C stops the running program */
+        term_stop_job();
+        term_append("^C\n");
+        g_scroll = 0u;
+        return;
+    }
+    if (g_job_pid && key != 0x15 && key != 0x04 && key != 0x1B && key != 0x0C)
+        return;                         /* no input to programs yet: keys wait */
     if (key == 0x15) {            /* Ctrl+U: للفوق */
         g_scroll += 8u;
         return;
@@ -492,8 +629,8 @@ static void term_draw_output(uint32_t x, uint32_t y, uint32_t max_width,
                                 visible_rows, x, y, max_width);
 }
 
-static void term_window_rect(uint32_t *x, uint32_t *y,
-                             uint32_t *w, uint32_t *h)
+static void term_default_rect(uint32_t *x, uint32_t *y,
+                              uint32_t *w, uint32_t *h)
 {
     uint32_t screen_w = framebuffer_get_width();
     uint32_t screen_h = framebuffer_get_height();
@@ -504,6 +641,41 @@ static void term_window_rect(uint32_t *x, uint32_t *y,
     *x = (screen_w - *w) / 2u;
     *y = 50u + (screen_h > *h + 140u ?
                 (screen_h - *h - 140u) / 2u : 0u);
+}
+
+static void term_window_rect(uint32_t *x, uint32_t *y,
+                             uint32_t *w, uint32_t *h)
+{
+    if (g_rect_custom) {
+        *x = g_rect_x; *y = g_rect_y; *w = g_rect_w; *h = g_rect_h;
+        return;
+    }
+    term_default_rect(x, y, w, h);
+}
+
+void terminal_app_get_rect(uint32_t *x, uint32_t *y, uint32_t *w, uint32_t *h)
+{
+    uint32_t rx, ry, rw, rh;
+    term_window_rect(&rx, &ry, &rw, &rh);
+    if (x) *x = rx;
+    if (y) *y = ry;
+    if (w) *w = rw;
+    if (h) *h = rh;
+}
+
+void terminal_app_set_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h)
+{
+    if (w < TERM_MIN_W) w = TERM_MIN_W;
+    if (h < TERM_MIN_H) h = TERM_MIN_H;
+    g_rect_x = x; g_rect_y = y; g_rect_w = w; g_rect_h = h;
+    g_rect_custom = 1;
+    /* الـ cursor يتحسب من جديد في أول terminal_app_draw */
+    g_win_w = 0u;
+}
+
+void terminal_app_set_focused(int focused)
+{
+    g_focused = focused != 0;
 }
 
 void terminal_app_handle_click(uint32_t px, uint32_t py)
@@ -520,7 +692,7 @@ void terminal_app_handle_click(uint32_t px, uint32_t py)
 static void term_draw_cursor_blink(void)
 {
     framebuffer_fill_rect(g_cur_x, g_cur_y, 8u, 15u,
-                          g_frame % 10u < 6u ? TERM_GREEN : TERM_BG);
+                          g_focused && g_frame % 10u < 6u ? TERM_GREEN : TERM_BG);
 }
 
 void terminal_app_draw_anim(void)
@@ -545,7 +717,7 @@ void terminal_app_draw(void)
     term_window_rect(&x, &y, &w, &h);
     framebuffer_fill_rect(x + 5u, y + 8u, w, h, framebuffer_rgb(0u, 0u, 0u));
     framebuffer_fill_rect(x, y, w, h, TERM_PANEL);
-    term_draw_outline(x, y, w, h, TERM_LINE);
+    term_draw_outline(x, y, w, h, g_focused ? TERM_CYAN : TERM_LINE);
     framebuffer_fill_rect(x + 1u, y + 1u, w - 2u, 38u, TERM_TITLE);
     term_gradient_line(x, y, w, 3u);
     term_gradient_line(x, y + h - 2u, w, 2u);
@@ -560,7 +732,8 @@ void terminal_app_draw(void)
                                   2u, 2u, TERM_MAGENTA);
         }
     }
-    term_draw_text(x + 18u, y + 12u, "Nebula Terminal", w - 300u, TERM_TEXT);
+    term_draw_text(x + 18u, y + 12u, "Nebula Terminal", w > 300u ? w - 300u : 0u,
+                   g_focused ? TERM_TEXT : TERM_MUTED);
     if (w > 600u)
         term_draw_text(x + w - 270u, y + 12u, shell_get_current_dir(),
                        220u, TERM_MUTED);
@@ -619,6 +792,8 @@ void terminal_app_draw(void)
     term_draw_cursor_blink();
     framebuffer_fill_rect(x + 1u, y + h - 28u, w - 2u, 27u, TERM_TITLE);
     term_draw_text(x + 18u, y + h - 22u,
-                   "Enter Run   Ctrl+P/N History   Ctrl+U/D Scroll   Ctrl+L Clear   Esc Close",
+                   g_job_pid
+                       ? "Program running   Ctrl+C Stop   Ctrl+U/D Scroll   Esc Close (stops it)"
+                       : "Enter Run   Ctrl+P/N History   Ctrl+U/D Scroll   Ctrl+L Clear   Esc Close",
                    w - 36u, TERM_MUTED);
 }

@@ -4,6 +4,7 @@
 #include "../../include/cpu.h"
 #include "../../include/process.h"
 #include "../../include/pit.h"
+#include "../../include/process_ext.h"
 
 static int g_scheduler_initialized;
 
@@ -24,6 +25,7 @@ int task_create(void (*entry)(void), uint32_t stack_size, int priority)
     pid = process_create(entry, stack_size);
     if (pid < 0)
         return pid;
+    process_set_autoreap(pid, 1);   /* tasks are never wait()ed for: free them when they exit */
     for (i = 0; i < MAX_PROCESSES; ++i) {
         if (g_processes[i].pid == pid && g_processes[i].state != PROCESS_UNUSED) {
             g_processes[i].priority = priority < 0 ? 0 : priority;

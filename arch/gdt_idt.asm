@@ -15,6 +15,7 @@
 .global irq_handler_12
 .global irq_handler_32
 .global isr_syscall
+.global user_return_from_frame
 .global double_fault_task_entry
 .global exception_stub_table
 .global irq_stub_table
@@ -170,6 +171,23 @@ unhandled_stubs:
     .long unhandled_common_stub - (. + 4)
     .set vec, vec + 1
 .endr
+
+/* ============================================================
+   void user_return_from_frame(registers_t *frame)
+   Leaves the kernel exactly like the common stubs do: esp = frame, restore
+   ds/es/fs/gs, popa, drop int_no/err_code, iret. Used to start a (forked)
+   user process with a prepared register set. Never returns.
+   ============================================================ */
+user_return_from_frame:
+    mov 4(%esp), %esp
+    pop %eax
+    mov %eax, %ds
+    mov %eax, %es
+    mov %eax, %fs
+    mov %eax, %gs
+    popa
+    add $8, %esp
+    iret
 
 /* ============================================================
    Double fault: runs as a separate hardware task on its own stack

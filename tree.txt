@@ -20,7 +20,12 @@
 │   └── neural_net.c
 ├── apply_put_icon_fix.py
 ├── apply_put_icon_mount.py
+├── apply_step6b_makefile.sh
+├── apply_step6_makefile.sh
 ├── apps
+│   ├── doc_viewer
+│   │   ├── doc_viewer.c
+│   │   └── doc_viewer.h
 │   ├── image_viewer
 │   │   ├── image_viewer.c
 │   │   └── image_viewer.h
@@ -30,6 +35,7 @@
 │   └── terminal
 │       ├── terminal.c
 │       ├── terminal.c.bak
+│       ├── terminal.c.orig
 │       └── terminal.h
 ├── arch
 │   ├── gdt.c
@@ -296,6 +302,9 @@
 │   ├── timer.c
 │   ├── ultra_fast_data_bridge.c
 │   ├── user.c
+│   ├── user_console.c
+│   ├── user_exec.c
+│   ├── user_files.c
 │   ├── user_space.c
 │   ├── vmm.c
 │   ├── wallpaper.c
@@ -308,30 +317,18 @@
 │   │           │   └── renderer
 │   │           │       └── entity
 │   │           │           └── state
-│   │           │               ├── HumanoidRenderState.java
-│   │           │               └── LivingEntityRenderState.java
 │   │           └── network
 │   │               └── protocol
 │   │                   └── game
-│   │                       └── ClientboundHurtAnimationPacket.java
 │   └── CandleLight
-├── disk.backup.img
+├── diffs
+│   ├── context_switch.asm.diff
+│   ├── process.c.diff
+│   ├── scheduler.c.diff
+│   ├── syscall.c.diff
+│   └── user_space.c.diff
 ├── disk.img
 ├── disk.img.bak
-├── disk.img.bak.20261214-100302
-├── disk.img.bak.20261215-080449
-├── disk.img.bak.20261215-080928
-├── disk.img.bak.20261218-184509
-├── disk.img.bak.20261219-130519
-├── disk.img.bak.20261220-135825
-├── disk.img.bak.20261220-164340
-├── disk.img.bak.20261220-164351
-├── disk.img.bak.20261220-164400
-├── disk.img.bak.20261220-164408
-├── disk.img.bak.20261220-164633
-├── disk.img.bak.20261220-164640
-├── disk.img.bak.20261220-164645
-├── disk.img.bak.20261220-164651
 ├── disk.vdi
 ├── docs
 │   ├── ai_firmware.md
@@ -751,11 +748,13 @@
 │   ├── null_loader.h
 │   ├── null_net_thread.h
 │   ├── nvidia_fb.h
+│   ├── paging.h
 │   ├── panic.h
 │   ├── pit.h
 │   ├── power_monitor.h
 │   ├── power_predictor_lstm.h
 │   ├── process_energy_tracker.h
+│   ├── process_ext.h
 │   ├── process.h
 │   ├── ramdisk.h
 │   ├── runtime_integrity.h
@@ -792,7 +791,11 @@
 │   ├── ui_font.h
 │   ├── ultra_fast_data_bridge.h
 │   ├── usb_mouse.h
+│   ├── user_console.h
+│   ├── user_exec.h
+│   ├── user_files.h
 │   ├── user.h
+│   ├── user_proc.h
 │   ├── user_space.h
 │   ├── vgacon.h
 │   ├── vmm.h
@@ -811,12 +814,14 @@
 ├── kernel
 │   ├── kernel.c
 │   ├── kernel.c.bak
+│   ├── kernel.c.rej
 │   ├── page_fault.c
 │   ├── sched
 │   │   ├── context_switch.asm
 │   │   ├── scheduler.c
 │   │   └── scheduler_test.c
 │   └── vt.c
+├── kernel.patch
 ├── lib
 │   ├── compiler_helpers.c
 │   ├── file_explorer.c
@@ -836,13 +841,444 @@
 ├── MAKEFILE_ADD.txt
 ├── Makefile.ai
 ├── Makefile.bak
+├── Makefile.bak.step6
+├── Makefile.bak.step6b
 ├── Makefile.independent
+├── Makefile.orig
+├── Makefile-paging.patch
+├── Makefile.patch
+├── Makefile.rej
 ├── make_iso.sh
 ├── mm
-│   └── memory.c
+│   ├── core
+│   │   ├── process.c
+│   │   ├── user_space.c
+│   │   └── vmm.c
+│   ├── memory.c
+│   └── paging.c
 ├── mouse.pipe
+├── nebula
+│   ├── backend
+│   │   └── project
+│   │       ├── drivers
+│   │       │   ├── keyboard.c
+│   │       │   └── mouse.c
+│   │       └── include
+│   │           ├── device_manager.h
+│   │           ├── framebuffer.h
+│   │           ├── fs.h
+│   │           ├── image.h
+│   │           ├── io.h
+│   │           ├── keyboard.h
+│   │           ├── loader
+│   │           │   └── elf.h
+│   │           ├── mouse.h
+│   │           ├── sched
+│   │           │   └── scheduler.h
+│   │           ├── serial.h
+│   │           ├── sys
+│   │           │   └── syscall.h
+│   │           ├── system.h
+│   │           ├── types.h
+│   │           ├── usb_mouse.h
+│   │           ├── vgacon.h
+│   │           ├── vt.h
+│   │           └── window_manager.h
+│   ├── examples
+│   │   ├── all_api_demo.cpp
+│   │   ├── api_showcase.cpp
+│   │   ├── audio_settings.cpp
+│   │   ├── button.cpp
+│   │   ├── color_system.cpp
+│   │   ├── control_panel.cpp
+│   │   ├── directory_backup.cpp
+│   │   ├── display_settings.cpp
+│   │   ├── event_loop.cpp
+│   │   ├── file_api.cpp
+│   │   ├── file_explorer.cpp
+│   │   ├── image_viewer.cpp
+│   │   ├── installer.cpp
+│   │   ├── keyboard_editor.cpp
+│   │   ├── login_app.cpp
+│   │   ├── mouse_control_center.cpp
+│   │   ├── mouse_paint.cpp
+│   │   ├── path_scan_apps.cpp
+│   │   ├── screen_ui.cpp
+│   │   ├── system_settings.cpp
+│   │   ├── welcome_app.cpp
+│   │   └── window_api.cpp
+│   ├── include
+│   │   ├── nebula
+│   │   │   ├── color.h
+│   │   │   ├── directory.h
+│   │   │   ├── event.h
+│   │   │   ├── file.h
+│   │   │   ├── keyboard.h
+│   │   │   ├── mouse.h
+│   │   │   ├── path.h
+│   │   │   ├── screen.h
+│   │   │   ├── types.h
+│   │   │   ├── ui
+│   │   │   │   ├── button.h
+│   │   │   │   ├── checkbox.h
+│   │   │   │   ├── image.h
+│   │   │   │   ├── input.h
+│   │   │   │   ├── label.h
+│   │   │   │   ├── panel.h
+│   │   │   │   ├── progress.h
+│   │   │   │   ├── slider.h
+│   │   │   │   └── switch.h
+│   │   │   └── window.h
+│   │   └── nebula.h
+│   ├── Makefile
+│   ├── README.md
+│   ├── src
+│   │   └── c
+│   │       ├── color.c
+│   │       ├── directory.c
+│   │       ├── event.c
+│   │       ├── file.c
+│   │       ├── keyboard.c
+│   │       ├── mouse.c
+│   │       ├── path.c
+│   │       ├── screen.c
+│   │       ├── ui
+│   │       │   ├── button.c
+│   │       │   ├── button_internal.h
+│   │       │   ├── checkbox.c
+│   │       │   ├── checkbox_internal.h
+│   │       │   ├── element_internal.h
+│   │       │   ├── image.c
+│   │       │   ├── image_internal.h
+│   │       │   ├── input.c
+│   │       │   ├── input_internal.h
+│   │       │   ├── label.c
+│   │       │   ├── panel.c
+│   │       │   ├── progress.c
+│   │       │   ├── slider.c
+│   │       │   ├── slider_internal.h
+│   │       │   ├── switch.c
+│   │       │   └── switch_internal.h
+│   │       └── window.c
+│   ├── system
+│   │   ├── ai
+│   │   │   ├── include
+│   │   │   │   ├── anti_brick.h
+│   │   │   │   ├── anti_tamper.h
+│   │   │   │   ├── behavior_detect.h
+│   │   │   │   ├── camouflage.h
+│   │   │   │   ├── cpu_ram_bridge.h
+│   │   │   │   ├── data_bridge.h
+│   │   │   │   ├── decoy_fs.h
+│   │   │   │   ├── hwtbl_ai.h
+│   │   │   │   ├── hyperboot.h
+│   │   │   │   ├── net_firewall.h
+│   │   │   │   ├── runtime_integrity.h
+│   │   │   │   └── self_healing.h
+│   │   │   └── neural_net.c
+│   │   ├── apps
+│   │   │   ├── doc_viewer
+│   │   │   │   ├── doc_viewer.c
+│   │   │   │   └── doc_viewer.h
+│   │   │   ├── image_viewer
+│   │   │   │   ├── image_viewer.c
+│   │   │   │   └── image_viewer.h
+│   │   │   ├── notes
+│   │   │   │   ├── notes.c
+│   │   │   │   └── notes.h
+│   │   │   └── terminal
+│   │   │       ├── terminal.c
+│   │   │       ├── terminal.c.bak
+│   │   │       ├── terminal.c.orig
+│   │   │       └── terminal.h
+│   │   ├── arch
+│   │   │   ├── gdt.c
+│   │   │   ├── gdt_idt.asm
+│   │   │   ├── idt.c
+│   │   │   ├── irq.c
+│   │   │   ├── panic.c
+│   │   │   └── pic.c
+│   │   ├── assets
+│   │   │   └── icons
+│   │   │       └── apps
+│   │   │           └── README.md
+│   │   ├── boot
+│   │   │   ├── boot.S
+│   │   │   └── multiboot.c
+│   │   ├── core
+│   │   │   ├── access_predictor.c
+│   │   │   ├── access_predictor.h
+│   │   │   ├── acpi_driver.c
+│   │   │   ├── ai_core.c
+│   │   │   ├── ai_math_coprocessor.c
+│   │   │   ├── ai_model_bridge.c
+│   │   │   ├── ai_model_bridge.h
+│   │   │   ├── app_files.c
+│   │   │   ├── app_manager.c
+│   │   │   ├── app_manager.c.bak
+│   │   │   ├── cpu_ram_bridge.c
+│   │   │   ├── data_bridge.c
+│   │   │   ├── desktop.c
+│   │   │   ├── desktop.c.orig
+│   │   │   ├── device_manager.c
+│   │   │   ├── disk_fs.c
+│   │   │   ├── dynamic_memory_manager.c
+│   │   │   ├── formal_verification.c
+│   │   │   ├── formal_verification.h
+│   │   │   ├── hibernation_manager.c
+│   │   │   ├── hw_detect.c
+│   │   │   ├── icon_loader.c
+│   │   │   ├── image.c
+│   │   │   ├── ipc.c
+│   │   │   ├── logging.c
+│   │   │   ├── logging.c.bak
+│   │   │   ├── memory_protection.c
+│   │   │   ├── multicore_ai_scheduler.c
+│   │   │   ├── nebula_api_compat.c
+│   │   │   ├── paging_compat.c
+│   │   │   ├── power_monitor.c
+│   │   │   ├── power_predictor_lstm.c
+│   │   │   ├── process.c
+│   │   │   ├── process_energy_tracker.c
+│   │   │   ├── ramdisk.c
+│   │   │   ├── ram_monitor.c
+│   │   │   ├── ram_monitor.h
+│   │   │   ├── security_attestation.c
+│   │   │   ├── shell.c
+│   │   │   ├── smart_memory_optimizations.c
+│   │   │   ├── smart_memory_optimizations.h
+│   │   │   ├── smart_memory_system.c
+│   │   │   ├── smart_memory_system.h
+│   │   │   ├── smart_power_manager.c
+│   │   │   ├── spinlock.c
+│   │   │   ├── storage.c
+│   │   │   ├── system_info.c
+│   │   │   ├── system_integration.c
+│   │   │   ├── thermal_monitor.c
+│   │   │   ├── thumbnail.c
+│   │   │   ├── timer.c
+│   │   │   ├── ultra_fast_data_bridge.c
+│   │   │   ├── user.c
+│   │   │   ├── user_space.c
+│   │   │   ├── vmm.c
+│   │   │   ├── wallpaper.c
+│   │   │   └── window_manager.c
+│   │   ├── drivers
+│   │   │   ├── ar9485.c
+│   │   │   ├── bios.c
+│   │   │   ├── cpu.c
+│   │   │   ├── disk
+│   │   │   │   ├── ata.c
+│   │   │   │   ├── fat32.c
+│   │   │   │   └── fatfs.c
+│   │   │   ├── driver_manager.c
+│   │   │   ├── driver_stub.c
+│   │   │   ├── framebuffer.c
+│   │   │   ├── keyboard.c
+│   │   │   ├── motherboard.c
+│   │   │   ├── mouse.c
+│   │   │   ├── network.c
+│   │   │   ├── network_driver.c
+│   │   │   ├── nvidia_fb.c
+│   │   │   ├── pit.c
+│   │   │   ├── README.md
+│   │   │   ├── serial.c
+│   │   │   ├── usb
+│   │   │   │   └── xhci.c
+│   │   │   ├── usb_mouse.c
+│   │   │   ├── vgacon.c
+│   │   │   ├── vgacon.c.bak
+│   │   │   └── xhci.c
+│   │   ├── fs
+│   │   │   └── ext2.c
+│   │   ├── include
+│   │   │   ├── acpi_driver.h
+│   │   │   ├── aes.h
+│   │   │   ├── ai_math_coprocessor.h
+│   │   │   ├── anti_brick.h
+│   │   │   ├── anti_tamper.h
+│   │   │   ├── app_files.h
+│   │   │   ├── app_manager.h
+│   │   │   ├── ar9485.h
+│   │   │   ├── behavior_detect.h
+│   │   │   ├── bios.h
+│   │   │   ├── camouflage.h
+│   │   │   ├── cpu.h
+│   │   │   ├── cpu_ram_bridge.h
+│   │   │   ├── data_bridge.h
+│   │   │   ├── decoy_fs.h
+│   │   │   ├── desktop.h
+│   │   │   ├── device_manager.h
+│   │   │   ├── disk
+│   │   │   │   └── ata.h
+│   │   │   ├── disk_fs.h
+│   │   │   ├── driver.h
+│   │   │   ├── dynamic_memory_manager.h
+│   │   │   ├── error_recovery.h
+│   │   │   ├── ethernet.h
+│   │   │   ├── ext2.h
+│   │   │   ├── fatfs.h
+│   │   │   ├── framebuffer.h
+│   │   │   ├── fs_fat32.h
+│   │   │   ├── fs.h
+│   │   │   ├── gdt.h
+│   │   │   ├── hibernation_manager.h
+│   │   │   ├── hwtbl_ai.h
+│   │   │   ├── hyperboot.h
+│   │   │   ├── icon_loader.h
+│   │   │   ├── image.h
+│   │   │   ├── io.h
+│   │   │   ├── ipc.h
+│   │   │   ├── ip.h
+│   │   │   ├── kernel_debugger.h
+│   │   │   ├── keyboard.h
+│   │   │   ├── loader
+│   │   │   │   └── elf.h
+│   │   │   ├── logging.h
+│   │   │   ├── memory_protection.h
+│   │   │   ├── motherboard.h
+│   │   │   ├── mouse.h
+│   │   │   ├── multiboot.h
+│   │   │   ├── multicore_ai_scheduler.h
+│   │   │   ├── nebula
+│   │   │   │   └── sys
+│   │   │   │       ├── common.hpp
+│   │   │   │       ├── devices.hpp
+│   │   │   │       ├── filesystem.hpp
+│   │   │   │       ├── input.hpp
+│   │   │   │       ├── memory.hpp
+│   │   │   │       ├── process.hpp
+│   │   │   │       ├── system.hpp
+│   │   │   │       ├── terminal.hpp
+│   │   │   │       └── time.hpp
+│   │   │   ├── nebula_paths.h
+│   │   │   ├── net_firewall.h
+│   │   │   ├── net.h
+│   │   │   ├── network.h
+│   │   │   ├── neural_net.h
+│   │   │   ├── null_cache.h
+│   │   │   ├── null_error.h
+│   │   │   ├── null_loader.h
+│   │   │   ├── null_net_thread.h
+│   │   │   ├── nvidia_fb.h
+│   │   │   ├── paging.h
+│   │   │   ├── panic.h
+│   │   │   ├── pit.h
+│   │   │   ├── power_monitor.h
+│   │   │   ├── power_predictor_lstm.h
+│   │   │   ├── process_energy_tracker.h
+│   │   │   ├── process_ext.h
+│   │   │   ├── process.h
+│   │   │   ├── ramdisk.h
+│   │   │   ├── runtime_integrity.h
+│   │   │   ├── sched
+│   │   │   │   ├── scheduler.h
+│   │   │   │   └── scheduler_test.h
+│   │   │   ├── security_attestation.h
+│   │   │   ├── self_healing.h
+│   │   │   ├── serial.h
+│   │   │   ├── shell.h
+│   │   │   ├── smart_power_manager.h
+│   │   │   ├── spinlock.h
+│   │   │   ├── stdio.h
+│   │   │   ├── storage.h
+│   │   │   ├── string.h
+│   │   │   ├── sys
+│   │   │   │   └── syscall.h
+│   │   │   ├── syscalls_complete.h
+│   │   │   ├── system.h
+│   │   │   ├── system_info.h
+│   │   │   ├── tcp.h
+│   │   │   ├── test.h
+│   │   │   ├── thermal_monitor.h
+│   │   │   ├── third_party
+│   │   │   │   ├── shim
+│   │   │   │   │   ├── limits.h
+│   │   │   │   │   ├── stdlib.h
+│   │   │   │   │   └── string.h
+│   │   │   │   └── stb_image.h
+│   │   │   ├── thumbnail.h
+│   │   │   ├── timer.h
+│   │   │   ├── trapframe.h
+│   │   │   ├── types.h
+│   │   │   ├── ui_font.h
+│   │   │   ├── ultra_fast_data_bridge.h
+│   │   │   ├── usb_mouse.h
+│   │   │   ├── user.h
+│   │   │   ├── user_proc.h
+│   │   │   ├── user_space.h
+│   │   │   ├── vgacon.h
+│   │   │   ├── vmm.h
+│   │   │   ├── vt.h
+│   │   │   ├── wallpaper.h
+│   │   │   ├── window_manager.h
+│   │   │   └── xhci.h
+│   │   ├── iso
+│   │   │   └── boot
+│   │   │       ├── grub
+│   │   │       │   └── grub.cfg
+│   │   │       ├── nebula.bin
+│   │   │       └── nebula.elf
+│   │   ├── kernel
+│   │   │   ├── kernel.c
+│   │   │   ├── kernel.c.bak
+│   │   │   ├── page_fault.c
+│   │   │   ├── sched
+│   │   │   │   ├── context_switch.asm
+│   │   │   │   ├── scheduler.c
+│   │   │   │   └── scheduler_test.c
+│   │   │   └── vt.c
+│   │   ├── lib
+│   │   │   ├── compiler_helpers.c
+│   │   │   ├── file_explorer.c
+│   │   │   ├── fs.c
+│   │   │   └── stdio.c
+│   │   ├── linker.ld
+│   │   ├── loader
+│   │   │   ├── elf.c
+│   │   │   ├── null_cache.c
+│   │   │   ├── null_decrypt.c
+│   │   │   ├── null_error.c
+│   │   │   ├── null_loader.c
+│   │   │   └── null_net_thread.c
+│   │   ├── Makefile
+│   │   ├── mm
+│   │   │   └── memory.c
+│   │   ├── nebula.iso
+│   │   ├── network
+│   │   │   ├── ethernet.c
+│   │   │   ├── ip.c
+│   │   │   ├── net_stack.c
+│   │   │   └── tcp.c
+│   │   ├── security
+│   │   │   ├── aes.c
+│   │   │   ├── safety_monitor.adb
+│   │   │   ├── safety_monitor.ads
+│   │   │   ├── secure_boot.rs
+│   │   │   └── security_stubs.c
+│   │   ├── sys
+│   │   │   ├── syscall.c
+│   │   │   └── tty
+│   │   │       ├── serial.h
+│   │   │       ├── tty_driver.h
+│   │   │       ├── tty.h
+│   │   │       └── tty_ldisc.h
+│   │   ├── tests
+│   │   │   ├── fixtures
+│   │   │   │   └── test_output.hwtbl
+│   │   │   ├── ref_bg.c
+│   │   │   ├── test.c
+│   │   │   └── unit_tests.c
+│   │   └── tools
+│   │       ├── add_early_dbg.py
+│   │       ├── embed_app_icons.py
+│   │       ├── fix_app_manager.py
+│   │       └── makefile_remove.py
+│   └── tests
+├── nebula_base.tar.gz
 ├── nebula.iso
 ├── NebulaOS-step12.zip
+├── NebulaOS-step4.zip
 ├── NebulaOS_window_manager_v2.zip
 ├── NebulaOS_window_manager.zip
 ├── nebula_test.bmp
@@ -865,6 +1301,7 @@
 ├── __pycache__
 │   └── test.cpython-312.pyc
 ├── README.md
+├── README.txt
 ├── README_WM.txt
 ├── run.log
 ├── safety_monitor.ali
@@ -901,7 +1338,32 @@
 │   ├── add_early_dbg.py
 │   ├── embed_app_icons.py
 │   ├── fix_app_manager.py
-│   └── makefile_remove.py
+│   ├── makefile_remove.py
+│   └── NebulaOS-testprogs
+│       ├── args.c
+│       ├── count.c
+│       ├── crash.c
+│       ├── forever.c
+│       ├── hello.c
+│       ├── out
+│       │   ├── args.elf
+│       │   ├── args.o
+│       │   ├── count.elf
+│       │   ├── count.o
+│       │   ├── crash.elf
+│       │   ├── crash.o
+│       │   ├── forever.elf
+│       │   ├── forever.o
+│       │   ├── hello.elf
+│       │   ├── hello.o
+│       │   ├── showfile.elf
+│       │   ├── showfile.o
+│       │   ├── spy.elf
+│       │   └── spy.o
+│       ├── README.txt
+│       ├── showfile.c
+│       ├── spy.c
+│       └── ulib.h
 ├── tree.txt
 ├── usb.log
 ├── verification
@@ -914,4 +1376,4 @@
 │       └── formal_system.v
 └── xfwm4-source.tar.gz
 
-181 directories, 734 files
+244 directories, 1133 files

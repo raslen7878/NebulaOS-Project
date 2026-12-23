@@ -30,8 +30,11 @@ context_switch:
     mov 8(%ebp), %eax   /* old_sp address */
     mov %esp, (%eax)    /* *old_sp = current esp */
 
-    /* تحميل esp الجديد */
-    mov 12(%ebp), %esp  /* new_sp */
+    /* تحميل esp الجديد: new_sp is a POINTER to the saved esp (the old code
+       loaded the pointer itself into esp, so the first switch "returned"
+       into the process table) */
+    mov 12(%ebp), %eax  /* &new->esp */
+    mov (%eax), %esp    /* esp = new->esp */
 
     /* استعادة السياق الجديد */
     pop %ebp

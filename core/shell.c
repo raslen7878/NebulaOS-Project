@@ -13,6 +13,9 @@
 #include "../include/pit.h"
 #include "../include/sched/scheduler_test.h"
 #include "../include/desktop.h"
+#include "../include/process.h"
+#include "../include/process_ext.h"
+#include "../include/user_exec.h"
 
 static char g_current_dir[256] = "/";
 
@@ -203,6 +206,7 @@ int cmd_help(int argc, char **argv)
     (void)argc;
     (void)argv;
     vgacon_print("help clear ls cd pwd cat echo mkdir touch write rm cp mv ping diskinfo diskls uptime schedtest\n");
+    vgacon_print("run <file.elf> [args]   (or just the file name)  start a program, Ctrl+C stops it\n");
     vgacon_print("redirect output with:  command > file   or   command >> file\n");
     vgacon_print("whoami id login logout su useradd groupadd groups\n");
     return 0;
@@ -611,6 +615,161 @@ static int shell_write_file(const char *path, const char *data, int append)
 }
 /* --- redirection support: end --- */
 
+/* --- run: start an ELF program in ring 3 --- */
+#define SHELL_ETX 0x03
+#define SHELL_ESC 0x1B
+
+static const char *const g_builtin_names[] = {
+    "echo", "help", "clear", "ls", "cd", "pwd", "cat", "mkdir", "touch", "write",
+    "rm", "cp", "mv", "whoami", "id", "login", "logout", "su", "useradd",
+    "groupadd", "groups", "ping", "diskinfo", "diskls", "uptime", "usb",
+    "schedtest", 0
+};
+
+static int shell_is_builtin(const char *name)
+{
+    int index;
+
+    for (index = 0; g_builtin_names[index]; index++)
+        if (strcmp(name, g_builtin_names[index]) == 0)
+            return 1;
+    return 0;
+}
+
+static int shell_is_file(const char *path)
+{
+    fs_stat_t stat;
+
+    return fs_stat(path, &stat) == 0 && !(stat.st_mode & S_IFDIR);
+}
+
+/* Decides whether the command line names a program.
+   1  = yes: *path is its absolute path, the program's arguments start at args[*first_arg]
+   0  = no (built-in or unknown command)
+   -1 = it was `run` and failed (the message was already printed) */
+static int shell_find_program(shell_cmd_t *cmd, char *path, int size, int *first_arg)
+{
+    char alt[256];
+
+    if (strcmp(cmd->cmd, "run") == 0) {
+        if (cmd->argc < 2) {
+            vgacon_print("Usage: run <program.elf> [arguments]\n");
+            return -1;
+        }
+        shell_path(cmd->args[1], path, size);
+        if (!shell_is_file(path)) {
+            vgacon_print("run: file not found\n");
+            return -1;
+        }
+        *first_arg = 2;
+        return 1;
+    }
+    if (shell_is_builtin(cmd->cmd))
+        return 0;
+    shell_path(cmd->cmd, path, size);
+    if (!shell_is_file(path)) {
+        if (cmd->cmd[0] == '/' || strlen(cmd->cmd) + 6 > sizeof(alt))
+            return 0;
+        strcpy(alt, "/bin/");
+        strcpy(alt + 5, cmd->cmd);
+        if (!shell_is_file(alt))
+            return 0;
+        strncpy(path, alt, size - 1);
+        path[size - 1] = '\0';
+    }
+    *first_arg = 1;
+    return 1;
+}
+
+/* Creates the process. console = 1: its output goes to the GUI terminal's ring. */
+static int shell_spawn(const char *path, shell_cmd_t *cmd, int first_arg, int console)
+{
+    char *av[SHELL_MAX_ARGS + 1];
+    char pwd[sizeof(g_current_dir) + 8];
+    char *envp[3];
+    int ac = 0, index, pid;
+
+    av[ac++] = (char *)path;
+    for (index = first_arg; index < cmd->argc && ac < SHELL_MAX_ARGS; index++)
+        av[ac++] = cmd->args[index];
+    av[ac] = 0;
+
+    strcpy(pwd, "PWD=");
+    strncpy(pwd + 4, g_current_dir, sizeof(pwd) - 5);
+    pwd[sizeof(pwd) - 1] = '\0';
+    envp[0] = pwd;
+    envp[1] = "HOME=/";
+    envp[2] = 0;
+
+    pid = console ? user_process_create_elf_console(path, av, envp)
+                  : user_process_create_elf(path, av, envp);
+    if (pid < 0) {
+        vgacon_print("run: cannot start ");
+        vgacon_print(path);
+        vgacon_print(" (not a valid ELF32 i386 program, or no memory)\n");
+    }
+    return pid;
+}
+
+/* Starts the program and waits for it (serial console, `cmd > file`).
+   Ctrl+C or Esc kills it. */
+static int shell_run_program(const char *path, shell_cmd_t *cmd, int first_arg)
+{
+    int pid, status = 0, waited;
+    char ch;
+
+    pid = shell_spawn(path, cmd, first_arg, 0);
+    if (pid < 0)
+        return -1;
+
+    for (;;) {
+        waited = process_wait_status(pid, &status, WNOHANG);
+        if (waited != 0)
+            break;
+        if (shell_read_char(&ch) && (ch == SHELL_ETX || ch == SHELL_ESC)) {
+            process_kill(pid, 9);
+            vgacon_print("^C\n");
+            waited = process_wait_status(pid, &status, 0);
+            break;
+        }
+        __asm__ volatile("sti; hlt");
+    }
+    if (waited != pid)
+        return -1;
+    if (status >= 128 && status < 128 + 32) {
+        vgacon_print("[killed by exception ");
+        vgacon_print_int(status - 128);
+        vgacon_print("]\n");
+        return -1;
+    }
+    if (status != 0) {
+        vgacon_print("[exit ");
+        vgacon_print_int(status);
+        vgacon_print("]\n");
+    }
+    return status == 0 ? 0 : -1;
+}
+
+/* For the GUI terminal: start a program WITHOUT waiting for it.
+   Returns 1 and the pid when it started, 0 when the command is not a program
+   (or uses > redirection: use shell_execute), -1 when it failed (the message
+   was printed with vgacon_print). The program's output arrives through
+   uconsole_read() (include/user_console.h). */
+int shell_start_program(shell_cmd_t *cmd, int *pid_out)
+{
+    char path[256];
+    int index, first_arg = 1, found;
+
+    for (index = 1; index < cmd->argc; index++)
+        if (strcmp(cmd->args[index], ">") == 0 || strcmp(cmd->args[index], ">>") == 0)
+            return 0;
+    found = shell_find_program(cmd, path, sizeof(path), &first_arg);
+    if (found <= 0)
+        return found;
+    *pid_out = shell_spawn(path, cmd, first_arg, 1);
+    return *pid_out < 0 ? -1 : 1;
+}
+
 static int shell_dispatch(shell_cmd_t *cmd)
 {
     if (strcmp(cmd->cmd, "echo") == 0) return cmd_echo(cmd->argc, cmd->args);
@@ -640,6 +799,14 @@ static int shell_dispatch(shell_cmd_t *cmd)
     if (strcmp(cmd->cmd, "uptime") == 0) return cmd_uptime(cmd->argc, cmd->args);
     if (strcmp(cmd->cmd, "usb") == 0) { extern const char *xhci_get_log(void); vgacon_print(xhci_get_log()); return 0; }
     if (strcmp(cmd->cmd, "schedtest") == 0) return cmd_schedtest(cmd->argc, cmd->args);
+    {
+        char path[256];
+        int first_arg = 1, found = shell_find_program(cmd, path, sizeof(path), &first_arg);
+        if (found < 0)
+            return -1;
+        if (found > 0)
+            return shell_run_program(path, cmd, first_arg);
+    }
     vgacon_print("Command not found: ");
     vgacon_print(cmd->cmd);
     vgacon_print("\n");

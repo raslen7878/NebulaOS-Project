@@ -13,6 +13,8 @@
 
 extern void pic_send_eoi(uint8_t irq);
 extern void syscall_handler(uint32_t *regs);   /* sys/syscall.c */
+/* core/process.c (weak: the early test kernels do not link it) */
+extern void process_set_syscall_frame(registers_t *frame) __attribute__((weak));
 
 /* ============================================================
    IRQ handlers
@@ -105,7 +107,11 @@ void syscall_dispatch(registers_t *regs)
 
     /* Interrupts stay disabled (interrupt gate): the kernel has no locking
        yet, so a syscall must not be preempted by the scheduler. */
+    if (process_set_syscall_frame)
+        process_set_syscall_frame(regs);     /* fork() clones this frame */
     syscall_handler(args);
+    if (process_set_syscall_frame)
+        process_set_syscall_frame(0);
 
     regs->eax = args[0];
 }

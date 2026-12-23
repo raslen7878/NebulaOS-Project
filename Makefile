@@ -49,10 +49,12 @@ CORE_SRCS += core/ram_monitor.c core/access_predictor.c core/ai_model_bridge.c c
 CORE_SRCS += core/process_energy_tracker.c core/hibernation_manager.c core/acpi_driver.c
 CORE_SRCS += core/power_predictor_lstm.c core/thermal_monitor.c core/security_attestation.c
 CORE_SRCS += core/user_space.c core/memory_protection.c
+CORE_SRCS += core/user_files.c core/user_exec.c
+CORE_SRCS += core/user_console.c
 ARCH_SRCS = arch/gdt.c arch/idt.c arch/pic.c arch/irq.c arch/panic.c
 ARCH_ASM = arch/gdt_idt.asm
 BOOT_ASM = boot/boot.S
-MM_SRCS = mm/memory.c
+MM_SRCS = mm/memory.c mm/paging.c
 SYS_SRCS = sys/syscall.c
 LOADER_SRCS = loader/elf.c
 
@@ -86,11 +88,13 @@ CORE_OBJS += $(BUILD_DIR)/ram_monitor.o $(BUILD_DIR)/access_predictor.o $(BUILD_
 CORE_OBJS += $(BUILD_DIR)/process_energy_tracker.o $(BUILD_DIR)/hibernation_manager.o $(BUILD_DIR)/acpi_driver.o
 CORE_OBJS += $(BUILD_DIR)/power_predictor_lstm.o $(BUILD_DIR)/thermal_monitor.o $(BUILD_DIR)/security_attestation.o
 CORE_OBJS += $(BUILD_DIR)/user_space.o $(BUILD_DIR)/memory_protection.o
+CORE_OBJS += $(BUILD_DIR)/user_files.o $(BUILD_DIR)/user_exec.o
+CORE_OBJS += $(BUILD_DIR)/user_console.o
 ARCH_OBJS = $(BUILD_DIR)/gdt.o $(BUILD_DIR)/idt.o $(BUILD_DIR)/pic.o $(BUILD_DIR)/irq.o $(BUILD_DIR)/panic.o $(BUILD_DIR)/timer.o
 ARCH_ASM_OBJS = $(BUILD_DIR)/gdt_idt.o $(BUILD_DIR)/context_switch.o
 BOOT_ASM_OBJS = $(BUILD_DIR)/boot.o
 BOOT_C_OBJS = $(BUILD_DIR)/multiboot.o
-MM_OBJS = $(BUILD_DIR)/memory.o
+MM_OBJS = $(BUILD_DIR)/memory.o $(BUILD_DIR)/paging.o
 SYS_OBJS = $(BUILD_DIR)/syscall.o $(BUILD_DIR)/ipc.o
 SECURITY_OBJS = $(BUILD_DIR)/security_stubs.o
 TEST_OBJS = $(BUILD_DIR)/unit_tests.o
@@ -386,6 +390,18 @@ $(BUILD_DIR)/memory_protection.o: core/memory_protection.c | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 	@echo "  [CC]    $< -> $@"
 
+$(BUILD_DIR)/user_files.o: core/user_files.c | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+	@echo "  [CC]    $< -> $@"
+
+$(BUILD_DIR)/user_exec.o: core/user_exec.c | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+	@echo "  [CC]    $< -> $@"
+
+$(BUILD_DIR)/user_console.o: core/user_console.c | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+	@echo "  [CC]    $< -> $@"
+
 $(BUILD_DIR)/thumbnail.o: core/thumbnail.c include/thumbnail.h include/image.h | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
@@ -455,6 +471,10 @@ $(BUILD_DIR)/gdt_idt.o: arch/gdt_idt.asm | $(BUILD_DIR)
 	@echo "  [ASM]   $< -> $@"
 
 # Compile memory management
+$(BUILD_DIR)/paging.o: mm/paging.c include/paging.h include/vmm.h | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+	@echo "  [CC]    $< -> $@"
+
 $(BUILD_DIR)/memory.o: mm/memory.c | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 	@echo "  [CC]    $< -> $@"

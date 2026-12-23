@@ -11,6 +11,60 @@
 #include "storage.h"
 #include "loader/elf.h"
 #include "vmm.h"
+#include "paging.h"
+#include "user_files.h"
+#include "gdt.h"
+#include "trapframe.h"
+#include "process_ext.h"
+
+/* core/user_space.c */
+extern void user_switch_to_user_mode(process_t *proc);
+
+/* Release the user address space of a process (user pages, page tables,
+   directory). Safe to call on the running process: the CPU is moved to the
+   kernel directory first. */
+static void process_free_address_space(process_t *proc)
+{
+    void *dir = proc->page_directory;
+
+    if (!proc->is_user_process || !dir)
+        return;
+    if (paging_enabled() && vmm_get_current_page_directory() == dir)
+        vmm_switch_page_directory(NULL);
+    vmm_destroy_page_directory((page_directory_t *)dir);
+    proc->page_directory = NULL;
+}
+
+
+/* ============================================================
+   Interrupt-safe critical sections (single CPU)
+   The timer IRQ calls process_schedule(), so every update of the process
+   table must not be interrupted half way.
+   ============================================================ */
+static inline uint32_t irq_save(void)
+{
+    uint32_t flags;
+    __asm__ volatile("pushfl; popl %0; cli" : "=r"(flags) :: "memory");
+    return flags;
+}
+
+static inline void irq_restore(uint32_t flags)
+{
+    if (flags & 0x200u)
+        __asm__ volatile("sti" ::: "memory");
+}
+
+/* Per-slot extras (kept out of process_t so its layout is unchanged) */
+static registers_t g_start_frame[MAX_PROCESSES];     /* ring 3 context a new process starts with */
+static uint8_t g_has_start_frame[MAX_PROCESSES];
+static registers_t *g_syscall_frame[MAX_PROCESSES];  /* trap frame of the syscall in progress */
+static uint8_t g_autoreap[MAX_PROCESSES];            /* nobody will wait(): free it when it dies */
+
+#define SLOT_OF(p) ((int)((p) - g_processes))
+
+static void process_reap_slot(process_t *child);
+static void process_kill_internal(process_t *proc, int code);
+static void process_free_address_space(process_t *proc);
 
 static void process_idle_entry(void)
 {
@@ -110,6 +164,8 @@ static void process_bootstrap(void)
     if (g_current_process < 0 || g_current_process >= MAX_PROCESSES)
         for (;;) __asm__ volatile("cli; hlt");
     proc = &g_processes[g_current_process];
+    if (proc->is_user_process)
+        user_switch_to_user_mode(proc);     /* iret to ring 3, never returns */
     entry = (void (*)(void))proc->eip;
     if (entry)
         entry();
@@ -147,23 +203,36 @@ int process_create(void (*entry)(void), uint32_t stack_size)
     int slot, pid;
     process_t *proc;
     void *stack_mem;
+    uint32_t flags;
+
+    process_reap_zombies();
+
+    flags = irq_save();
 
     /* إيجاد مكان فارغ */
     slot = process_find_free_slot();
-    if (slot < 0)
+    if (slot < 0) {
+        irq_restore(flags);
         return -1; /* لا توجد أماكن متاحة */
+    }
+
+    /* تخصيص ذاكرة للstack */
+    stack_mem = kmalloc(stack_size);
+    if (!stack_mem) {
+        irq_restore(flags);
+        return -2; /* فشل في تخصيص الذاكرة */
+    }
 
     /* تخصيص PID */
     pid = process_allocate_pid();
 
-    /* تخصيص ذاكرة للstack */
-    stack_mem = kmalloc(stack_size);
-    if (!stack_mem)
-        return -2; /* فشل في تخصيص الذاكرة */
-
     /* إعداد العملية */
     proc = &g_processes[slot];
     memset(proc, 0, sizeof(process_t));
+    g_has_start_frame[slot] = 0;
+    g_syscall_frame[slot] = NULL;
+    g_autoreap[slot] = 0;
+    ufile_clear(slot);
 
     proc->pid = pid;
     proc->ppid = (g_current_process >= 0) ? g_processes[g_current_process].pid : 0;
@@ -210,7 +279,120 @@ int process_create(void (*entry)(void), uint32_t stack_size)
 
     g_process_count++;
 
+    irq_restore(flags);
     return pid;
+}
+
+/* Hooks used by the user mode code (core/user_space.c, arch/irq.c) */
+registers_t *process_get_syscall_frame(void)
+{
+    if (g_current_process < 0 || g_current_process >= MAX_PROCESSES)
+        return NULL;
+    return g_syscall_frame[g_current_process];
+}
+
+void process_set_syscall_frame(registers_t *frame)
+{
+    if (g_current_process >= 0 && g_current_process < MAX_PROCESSES)
+        g_syscall_frame[g_current_process] = frame;
+}
+
+int process_take_start_frame(process_t *proc, registers_t *out)
+{
+    int slot = SLOT_OF(proc);
+
+    if (slot < 0 || slot >= MAX_PROCESSES || !g_has_start_frame[slot])
+        return 0;
+    *out = g_start_frame[slot];
+    g_has_start_frame[slot] = 0;
+    return 1;
+}
+
+void process_set_autoreap(int pid, int enable)
+{
+    process_t *proc = process_find_by_pid(pid);
+    if (proc)
+        g_autoreap[SLOT_OF(proc)] = enable ? 1 : 0;
+}
+
+/* ============================================================
+   Parent / child bookkeeping
+   ============================================================ */
+static void process_unlink_child(process_t *child)
+{
+    process_t *parent = child->parent;
+    process_t **pp;
+
+    if (!parent)
+        return;
+    pp = &parent->children;
+    while (*pp) {
+        if (*pp == child) {
+            *pp = child->next_sibling;
+            break;
+        }
+        pp = &(*pp)->next_sibling;
+    }
+    child->next_sibling = NULL;
+}
+
+/* Children of a dying process go to init (PID 1) and nobody waits for them
+   any more, so they are collected automatically when they exit. */
+static void process_orphan_children(process_t *dying)
+{
+    process_t *init = &g_processes[0];
+    process_t *child = dying->children;
+
+    dying->children = NULL;
+    while (child) {
+        process_t *next = child->next_sibling;
+        if (dying == init) {
+            child->parent = NULL;
+            child->next_sibling = NULL;
+        } else {
+            child->ppid = init->pid;
+            child->parent = init;
+            child->next_sibling = init->children;
+            init->children = child;
+        }
+        g_autoreap[SLOT_OF(child)] = 1;
+        child = next;
+    }
+}
+
+/* Free everything a zombie still holds and give its slot back. */
+static void process_reap_slot(process_t *child)
+{
+    int slot = SLOT_OF(child);
+
+    process_unlink_child(child);
+    process_free_address_space(child);
+    if (child->stack_base)
+        kfree((void *)child->stack_base);
+    if (child->heap_start)
+        kfree((void *)child->heap_start);
+    memset(child, 0, sizeof(process_t));
+    child->state = PROCESS_UNUSED;
+    g_has_start_frame[slot] = 0;
+    g_syscall_frame[slot] = NULL;
+    g_autoreap[slot] = 0;
+    ufile_clear(slot);
+    g_process_count--;
+}
+
+/* Collect zombies nobody is going to wait for. Cheap; called whenever a
+   process is created, exits or waits. */
+void process_reap_zombies(void)
+{
+    uint32_t flags = irq_save();
+    int i;
+
+    for (i = 0; i < MAX_PROCESSES; i++) {
+        process_t *p = &g_processes[i];
+        if (p->state == PROCESS_ZOMBIE && g_autoreap[i] && i != g_current_process)
+            process_reap_slot(p);
+    }
+    irq_restore(flags);
 }
 
 /* ============================================================
@@ -218,17 +400,19 @@ int process_create(void (*entry)(void), uint32_t stack_size)
    ============================================================ */
 void process_exit(int exit_code)
 {
+    uint32_t flags;
+    process_t *proc;
+    int i;
+
     if (g_current_process < 0)
         return;
 
-    process_t *proc = &g_processes[g_current_process];
+    process_reap_zombies();
+    proc = &g_processes[g_current_process];
 
-    /* تحديث حالة العملية */
-    proc->state = PROCESS_ZOMBIE;
-    proc->exit_code = exit_code;
+    ufile_clear(g_current_process);     /* descriptors of user programs */
 
-    /* إغلاق جميع الملفات المفتوحة */
-    int i;
+    /* إغلاق جميع الملفات المفتوحة (before we become a zombie) */
     for (i = 0; i < MAX_OPEN_FILES; i++) {
         if (proc->open_files[i] >= 0) {
             storage_close_file(proc->open_files[i]);
@@ -236,12 +420,22 @@ void process_exit(int exit_code)
         }
     }
 
+    flags = irq_save();     /* stays off: process_schedule() never returns here */
+    (void)flags;
+
+    /* تحديث حالة العملية */
+    proc->state = PROCESS_ZOMBIE;
+    proc->exit_code = exit_code;
+
+    /* user memory can go now: we only need the kernel stack from here on */
+    process_free_address_space(proc);
+    process_orphan_children(proc);
+
     /* The current stack cannot be freed until another process is running;
-       process_wait reclaims zombie stacks after switching away. */
+       the parent (process_wait) or process_reap_zombies() reclaims it. */
     /* إشعار العملية الأب */
-    if (proc->parent && proc->parent->state == PROCESS_SLEEPING) {
+    if (proc->parent && proc->parent->state == PROCESS_SLEEPING)
         proc->parent->state = PROCESS_READY;
-    }
 
     /* تبديل إلى عملية أخرى */
     process_schedule();
@@ -249,50 +443,69 @@ void process_exit(int exit_code)
 }
 
 /* ============================================================
-   process_wait - انتظار انتهاء عملية ابن
+   process_wait_status - انتظار انتهاء عملية ابن
+   Returns the PID of the child that was reaped (its exit code goes to
+   *status), -1 when there is no (matching) child, or 0 when options has
+   WNOHANG (1) and no child has exited yet.
    ============================================================ */
-int process_wait(int pid)
+int process_wait_status(int pid, int *status, int options)
 {
     int parent_index = g_current_process;
+    process_t *parent;
+
     if (parent_index < 0)
         return -1;
+    parent = &g_processes[parent_index];
 
-    process_t *parent = &g_processes[parent_index];
+    for (;;) {
+        uint32_t flags = irq_save();
+        int has_child = 0, i;
 
-    while (1) {
-        /* البحث عن عمليات ابن في حالة zombie */
-        int i;
         for (i = 0; i < MAX_PROCESSES; i++) {
             process_t *child = &g_processes[i];
-            if (child->state == PROCESS_ZOMBIE &&
-                child->ppid == parent->pid &&
-                (pid == -1 || child->pid == pid)) {
-
-                /* تنظيف العملية */
-                int exit_code = child->exit_code;
-                if (child->stack_base)
-                    kfree((void *)child->stack_base);
-                if (child->heap_start)
-                    kfree((void *)child->heap_start);
-                memset(child, 0, sizeof(process_t));
-                child->state = PROCESS_UNUSED;
-                g_process_count--;
-
-                return exit_code;
+            if (child->state == PROCESS_UNUSED || child == parent ||
+                child->ppid != parent->pid || (pid != -1 && child->pid != pid))
+                continue;
+            has_child = 1;
+            if (child->state == PROCESS_ZOMBIE) {
+                int code = child->exit_code;
+                int cpid = child->pid;
+                process_reap_slot(child);
+                irq_restore(flags);
+                if (status)
+                    *status = code;
+                return cpid;
             }
         }
 
-        /* لا توجد عمليات ابن منتهية، انتظار */
+        if (!has_child) {
+            irq_restore(flags);
+            return -1;
+        }
+        if (options & 1) {          /* WNOHANG */
+            irq_restore(flags);
+            return 0;
+        }
+
+        /* Looked and went to sleep with interrupts off: a child that exits
+           from now on finds us SLEEPING and wakes us (no lost wake-up). */
         parent->state = PROCESS_SLEEPING;
         process_schedule();
-        if (g_current_process == parent_index &&
-            parent->state == PROCESS_SLEEPING)
+        while (g_current_process == parent_index && parent->state == PROCESS_SLEEPING) {
             __asm__ volatile("sti; hlt" ::: "memory");
-
-        /* إعادة التحقق بعد الاستيقاظ */
+            __asm__ volatile("cli" ::: "memory");
+        }
+        irq_restore(flags);
     }
+}
 
-    return -1;
+/* Old interface: returns the exit code of the reaped child (-1 if none). */
+int process_wait(int pid)
+{
+    int status = 0;
+    int r = process_wait_status(pid, &status, 0);
+
+    return r < 0 ? -1 : status;
 }
 
 /* ============================================================
@@ -370,6 +583,14 @@ void process_schedule(void)
     next = &g_processes[next_idx];
     next->state = PROCESS_RUNNING;
     g_current_process = next_idx;
+
+    /* ring 3 -> ring 0 transitions of the next process land on ITS kernel
+       stack, and it must run in its own address space */
+    tss_set_kernel_stack((next->stack_base + next->stack_size) & ~0xFu);
+    if (paging_enabled())
+        vmm_switch_page_directory(next->is_user_process ?
+                                  (page_directory_t *)next->page_directory : NULL);
+
     process_switch_context(current, next);
     if (flags & 0x200u)
         __asm__ volatile("sti" ::: "memory");
@@ -406,7 +627,58 @@ void process_print_info(void)
    System Call Implementations
    ============================================================ */
 
-/* process_fork - إنشاء عملية ابن */
+/* process_fork - إنشاء عملية ابن
+   From ring 3 (int 0x80) this is a real fork: the child gets a deep copy of
+   the address space and resumes in ring 3 right after the syscall with
+   eax = 0. Kernel callers keep the old behaviour. */
+static int process_fork_user(process_t *parent)
+{
+    uint32_t flags = irq_save();
+    int pid, pslot = SLOT_OF(parent), cslot;
+    process_t *child;
+    void *dir;
+
+    pid = process_create(NULL, DEFAULT_STACK_SIZE);
+    if (pid < 0) {
+        irq_restore(flags);
+        return -1;
+    }
+    child = process_find_by_pid(pid);
+    cslot = SLOT_OF(child);
+
+    dir = vmm_clone_page_directory(parent->page_directory);
+    if (!dir) {
+        /* undo: a zombie nobody waits for is collected by process_reap_zombies() */
+        g_autoreap[cslot] = 1;
+        process_kill_internal(child, -1);
+        irq_restore(flags);
+        return -1;
+    }
+
+    child->page_directory = dir;
+    child->regs = parent->regs;
+    child->code_start = parent->code_start;
+    child->code_size = parent->code_size;
+    child->user_code_start = parent->user_code_start;
+    child->user_stack_start = parent->user_stack_start;
+    child->user_heap_start = parent->user_heap_start;
+    child->user_heap_ptr = parent->user_heap_ptr;
+    child->priority = parent->priority;
+    memcpy(child->open_files, parent->open_files, sizeof(parent->open_files));
+    child->cwd_fd = parent->cwd_fd;
+    ufile_clone(pslot, cslot);                  /* the child inherits the descriptors */
+
+    g_start_frame[cslot] = *g_syscall_frame[pslot];
+    g_start_frame[cslot].eax = 0;               /* fork() returns 0 in the child */
+    g_has_start_frame[cslot] = 1;
+
+    child->is_kernel_process = 0;
+    child->is_user_process = 1;                 /* last: the scheduler may now run it */
+
+    irq_restore(flags);
+    return pid;
+}
+
 int process_fork(void)
 {
     int child_pid;
@@ -418,6 +690,9 @@ int process_fork(void)
     }
 
     parent = &g_processes[g_current_process];
+    if (parent->is_user_process && g_syscall_frame[g_current_process])
+        return process_fork_user(parent);
+
     child_pid = process_create((void (*)(void))parent->eip,
                                parent->stack_size ? parent->stack_size : DEFAULT_STACK_SIZE);
     if (child_pid < 0) {
@@ -467,17 +742,11 @@ void sys_exit(int status)
 /* sys_wait - انتظار العمليات الأبناء */
 int sys_wait(int *status)
 {
-    int pid = process_wait(-1);
-    if (status && pid >= 0) {
-        /* إيجاد العملية للحصول على exit code */
-        int i;
-        for (i = 0; i < MAX_PROCESSES; i++) {
-            if (g_processes[i].pid == pid && g_processes[i].state == PROCESS_ZOMBIE) {
-                *status = g_processes[i].exit_code;
-                break;
-            }
-        }
-    }
+    int st = 0;
+    int pid = process_wait_status(-1, &st, 0);
+
+    if (status && pid > 0)
+        *status = st;
     return pid;
 }
 
@@ -536,21 +805,23 @@ int process_execve(const char *filename, char *const argv[], char *const envp[])
     return 0;
 }
 
-void process_terminate(int pid)
+/* Kill another process (or exit if it is the running one). */
+static void process_kill_internal(process_t *proc, int code)
 {
-    process_t *proc = process_find_by_pid(pid);
+    uint32_t flags;
 
-    if (!proc) {
+    if (g_current_process >= 0 && proc == &g_processes[g_current_process]) {
+        process_exit(code);
         return;
     }
-
-    if (g_current_process >= 0 && &g_processes[g_current_process] == proc) {
-        process_exit(-1);
+    if (proc->state == PROCESS_UNUSED || proc->state == PROCESS_ZOMBIE)
         return;
-    }
 
+    flags = irq_save();
     proc->state = PROCESS_ZOMBIE;
-    proc->exit_code = -1;
+    proc->exit_code = code;
+    process_free_address_space(proc);
+    process_orphan_children(proc);
     if (proc->stack_base) {
         kfree((void *)proc->stack_base);
         proc->stack_base = 0;
@@ -561,19 +832,28 @@ void process_terminate(int pid)
     }
     if (proc->parent && proc->parent->state == PROCESS_SLEEPING)
         proc->parent->state = PROCESS_READY;
+    irq_restore(flags);
+}
+
+void process_terminate(int pid)
+{
+    process_t *proc = process_find_by_pid(pid);
+
+    if (proc)
+        process_kill_internal(proc, -1);
 }
 
 int process_waitpid(int pid, int *status, int options)
 {
-    int exit_code;
-    (void)options;
+    int st = 0;
+    int r = process_wait_status(pid, &st, options);
 
-    exit_code = process_wait(pid);
-    if (status && exit_code >= 0) {
-        *status = exit_code;
+    if (r > 0) {
+        if (status)
+            *status = st;
+        return st;
     }
-
-    return exit_code;
+    return r;
 }
 
 int process_kill(int pid, int sig)
@@ -582,15 +862,9 @@ int process_kill(int pid, int sig)
 
     (void)sig;
 
-    if (!proc) {
+    if (!proc || proc->state == PROCESS_ZOMBIE)
         return -1;
-    }
 
-    if (proc->state == PROCESS_UNUSED || proc->state == PROCESS_ZOMBIE) {
-        return -1;
-    }
-
-    proc->state = PROCESS_ZOMBIE;
-    proc->exit_code = -1;
+    process_kill_internal(proc, -1);
     return 0;
 }

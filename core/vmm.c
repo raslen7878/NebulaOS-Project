@@ -12,6 +12,7 @@
 #include "process.h"
 #include "string.h"
 #include "multiboot.h"
+#include "paging.h"
 #include "serial.h"
 #include <stdint.h>
 #include <stddef.h>
@@ -28,6 +29,7 @@ static uint32_t g_free_pages;
 static uint32_t g_allocated_pages;
 static uint32_t g_search_hint;
 static int g_vmm_initialized;
+static page_directory_t *g_current_dir;   /* defined below */
 
 typedef struct __attribute__((packed)) {
     uint32_t size;
@@ -55,11 +57,11 @@ static void mark_usable_range(uint64_t base, uint64_t length)
 {
     uint64_t end;
     uint32_t first, last, frame;
-    if (!length || base >= VMM_MAX_PHYS_BYTES)
+    if (!length || base >= VMM_KERNEL_RAM_LIMIT)
         return;
     end = base + length;
-    if (end < base || end > VMM_MAX_PHYS_BYTES)
-        end = VMM_MAX_PHYS_BYTES;
+    if (end < base || end > VMM_KERNEL_RAM_LIMIT)
+        end = VMM_KERNEL_RAM_LIMIT;     /* RAM above 1 GB is not usable (user window) */
     first = (uint32_t)((base + PAGE_SIZE - 1u) / PAGE_SIZE);
     last = (uint32_t)(end / PAGE_SIZE); /* exclusive: count only whole pages */
     if (last > VMM_MAX_FRAMES) last = VMM_MAX_FRAMES;
@@ -254,6 +256,8 @@ static inline uint32_t pt_index(uint32_t va) { return (va >> 12) & 0x3FF; }
 
 page_directory_t *vmm_create_page_directory(void)
 {
+    if (paging_enabled())
+        return paging_create_address_space();
     uint32_t phys = vmm_alloc_pages(1);
     if (!phys) return NULL;
     page_directory_t *dir = (page_directory_t *)(uintptr_t)phys;
@@ -264,6 +268,12 @@ page_directory_t *vmm_create_page_directory(void)
 void vmm_destroy_page_directory(page_directory_t *dir)
 {
     if (!dir) return;
+    if (paging_enabled()) {
+        if (dir == g_current_dir)
+            g_current_dir = NULL;
+        paging_destroy_address_space(dir);
+        return;
+    }
     /* free underlying page tables */
     for (int i = 0; i < 1024; ++i) {
         if (dir->entries[i].present) {
@@ -276,9 +286,21 @@ void vmm_destroy_page_directory(page_directory_t *dir)
 
 static page_directory_t *g_current_dir = NULL;
 
+/* With paging on, "no directory selected" means the kernel directory. */
+static page_directory_t *cur_dir(void)
+{
+    if (g_current_dir)
+        return g_current_dir;
+    return paging_enabled() ? paging_kernel_directory() : NULL;
+}
+
 void vmm_switch_page_directory(page_directory_t *dir)
 {
     g_current_dir = dir;
+    if (paging_enabled()) {
+        paging_switch(dir);
+        return;
+    }
 #if defined(__i386__)
     if (dir) {
         uint32_t cr3 = (uint32_t)(uintptr_t)dir;
@@ -289,11 +311,13 @@ void vmm_switch_page_directory(page_directory_t *dir)
 
 void *vmm_get_current_page_directory(void)
 {
-    return (void *)g_current_dir;
+    return (void *)cur_dir();
 }
 
 int vmm_map_page(uint32_t virtual_addr, uint32_t physical_addr, uint32_t flags)
 {
+    if (paging_enabled())
+        return paging_map(cur_dir(), virtual_addr, physical_addr, flags);
     if (!g_current_dir) return -1;
     uint32_t pdi = pd_index(virtual_addr);
     uint32_t pti = pt_index(virtual_addr);
@@ -321,6 +345,8 @@ int vmm_map_page(uint32_t virtual_addr, uint32_t physical_addr, uint32_t flags)
 
 int vmm_unmap_page(uint32_t virtual_addr)
 {
+    if (paging_enabled())
+        return paging_unmap(cur_dir(), virtual_addr);
     if (!g_current_dir) return -1;
     uint32_t pdi = pd_index(virtual_addr);
     uint32_t pti = pt_index(virtual_addr);
@@ -359,6 +385,8 @@ uint32_t vmm_alloc_region(uint32_t size, uint32_t flags)
 
 uint32_t vmm_virtual_to_physical(uint32_t virtual_addr)
 {
+    if (paging_enabled())
+        return paging_translate(cur_dir(), virtual_addr);
     if (!g_current_dir) return virtual_addr;
     uint32_t pdi = pd_index(virtual_addr);
     uint32_t pti = pt_index(virtual_addr);
@@ -372,12 +400,28 @@ uint32_t vmm_virtual_to_physical(uint32_t virtual_addr)
 
 uint32_t vmm_get_page_flags(uint32_t virtual_addr)
 {
-    (void)virtual_addr;
+    if (paging_enabled())
+        return paging_get_flags(cur_dir(), virtual_addr);
     return VMM_FLAG_PRESENT | VMM_FLAG_RW;
 }
 
 int vmm_set_page_permissions(uint32_t virtual_addr, uint32_t permissions)
 {
+    if (paging_enabled()) {
+        uint32_t *pd = (uint32_t *)cur_dir();
+        uint32_t *pt;
+        if (!pd || virtual_addr < USER_SPACE_START || virtual_addr >= USER_SPACE_END ||
+            !(pd[virtual_addr >> 22] & 1u))
+            return -1;
+        pt = (uint32_t *)(pd[virtual_addr >> 22] & 0xFFFFF000u);
+        if (!(pt[(virtual_addr >> 12) & 0x3FFu] & 1u))
+            return -1;
+        pt[(virtual_addr >> 12) & 0x3FFu] =
+            (pt[(virtual_addr >> 12) & 0x3FFu] & ~0x6u) |
+            ((permissions & VMM_FLAG_RW) ? 2u : 0u) | ((permissions & VMM_FLAG_USER) ? 4u : 0u);
+        __asm__ volatile("invlpg (%0)" :: "r"(virtual_addr) : "memory");
+        return 0;
+    }
     if (!g_current_dir) return -1;
     uint32_t pdi = pd_index(virtual_addr);
     uint32_t pti = pt_index(virtual_addr);
@@ -443,7 +487,11 @@ int vmm_alloc_user_pages(uint32_t virtual_addr, uint32_t num_pages)
     for (uint32_t i = 0; i < num_pages; ++i) {
         uint32_t phys = vmm_alloc_pages(1);
         if (!phys) return -1;
-        if (vmm_map_page(virtual_addr + i * PAGE_SIZE, phys, VMM_FLAG_PRESENT | VMM_FLAG_RW | VMM_FLAG_USER) < 0) return -1;
+        memset((void *)(uintptr_t)phys, 0, PAGE_SIZE);
+        if (vmm_map_page(virtual_addr + i * PAGE_SIZE, phys, VMM_FLAG_PRESENT | VMM_FLAG_RW | VMM_FLAG_USER) < 0) {
+            vmm_free_pages(phys, 1);
+            return -1;
+        }
     }
     return 0;
 }
@@ -472,6 +520,8 @@ int vmm_is_page_mapped_for_process(struct process_t *proc, uint32_t addr)
 int vmm_is_page_writable_for_process(struct process_t *proc, uint32_t addr)
 {
     if (!proc || !proc->page_directory) return 0;
+    if (paging_enabled())
+        return (paging_get_flags((page_directory_t *)proc->page_directory, addr) & 2u) ? 1 : 0;
     page_directory_t *saved = g_current_dir;
     vmm_switch_page_directory((page_directory_t *)proc->page_directory);
     uint32_t phys = vmm_virtual_to_physical(addr);
@@ -485,11 +535,16 @@ int vmm_alloc_page_on_demand(struct process_t *proc, uint32_t addr)
     if (!proc) return -1;
     uint32_t phys = vmm_alloc_pages(1);
     if (!phys) return -1;
+    memset((void *)(uintptr_t)phys, 0, PAGE_SIZE);
     page_directory_t *saved = g_current_dir;
     vmm_switch_page_directory((page_directory_t *)proc->page_directory);
     int r = vmm_map_page(addr & PAGE_MASK, phys, VMM_FLAG_PRESENT | VMM_FLAG_RW | VMM_FLAG_USER);
     vmm_switch_page_directory(saved);
-    return r == 0 ? 1 : -1;
+    if (r != 0) {
+        vmm_free_pages(phys, 1);
+        return -1;
+    }
+    return 1;
 }
 
 int vmm_swap_in_page(struct process_t *proc, uint32_t addr)
@@ -501,6 +556,8 @@ int vmm_swap_in_page(struct process_t *proc, uint32_t addr)
 void *vmm_clone_page_directory(void *page_directory)
 {
     if (!page_directory) return NULL;
+    if (paging_enabled())
+        return (void *)paging_clone_address_space((page_directory_t *)page_directory);
     page_directory_t *orig = (page_directory_t *)page_directory;
     page_directory_t *copy = vmm_create_page_directory();
     if (!copy) return NULL;

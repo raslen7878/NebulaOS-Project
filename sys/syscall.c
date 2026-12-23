@@ -12,6 +12,12 @@
 #include "../include/sched/scheduler.h"
 #include "../include/process.h"
 #include "../include/ipc.h"
+#include "../include/paging.h"
+#include "../include/process_ext.h"
+#include "../include/serial.h"
+#include "../include/user_files.h"
+#include "../include/user_console.h"
+#include "../include/user_exec.h"
 
 #define NULL ((void*)0)
 
@@ -25,8 +31,10 @@
 #define SYS_open        5
 #define SYS_close       6
 #define SYS_getpid      20
+#define SYS_lseek       19
 #define SYS_getppid     64
 #define SYS_wait        7
+#define SYS_waitpid     114
 #define SYS_execve      11
 #define SYS_pipe        42
 #define SYS_shmget      29
@@ -56,24 +64,110 @@ static syscall_fn_t syscall_table[MAX_SYSCALLS];
    Implementation Functions
    ============================================================ */
 
+/* ============================================================
+   Pointers coming from ring 3 are never trusted: the page tables of the
+   calling process are checked before the kernel touches them.
+   ============================================================ */
+static int caller_is_user(void)
+{
+    return g_current_process >= 0 && g_current_process < MAX_PROCESSES &&
+           g_processes[g_current_process].is_user_process;
+}
+
+static int user_buf_ok(uint32_t ptr, uint32_t len, int write)
+{
+    if (!caller_is_user())
+        return 1;       /* kernel callers pass kernel pointers */
+    return paging_user_range_ok(paging_current_directory(), ptr, len, write);
+}
+
+#define USER_READ_MAX  4096u
+#define USER_WRITE_MAX 4096u    /* per call, so one syscall cannot hog the CPU */
+
 /* SYS_write - كتابة إلى stdout */
 static int sys_write(uint32_t fd, uint32_t buf, uint32_t count, uint32_t a3, uint32_t a4)
 {
     (void)a3; (void)a4;
 
-    if (fd == 1) {  /* stdout */
-        return vgacon_write((const char *)buf, count);
-    }
+    if (fd != 1 && fd != 2)
+        return -1;  /* fd غير معروف */
 
-    return -1;  /* fd غير معروف */
+    if (!caller_is_user())
+        return vgacon_write((const char *)buf, count);
+
+    if (count > USER_WRITE_MAX)
+        count = USER_WRITE_MAX;
+    if (!user_buf_ok(buf, count, 0))
+        return -1;
+
+    /* user output goes to serial (the framebuffer GUI hides VGA text) and VGA */
+    {
+        char chunk[129];
+        uint32_t done = 0;
+        while (done < count) {
+            uint32_t n = count - done;
+            uint32_t i;
+            if (n > 128u)
+                n = 128u;
+            for (i = 0; i < n; i++)
+                chunk[i] = ((const char *)buf)[done + i];
+            chunk[n] = '\0';
+            serial_write(chunk);
+            if (uconsole_is(g_current_process))
+                uconsole_write(chunk, n);       /* GUI terminal reads it from the ring */
+            else
+                vgacon_write(chunk, n);
+            done += n;
+        }
+    }
+    return (int)count;
 }
 
-/* SYS_read - قراءة من stdin */
+/* SYS_read - fd 0 is stdin (no input yet, returns 0); fd >= 3 are files opened with SYS_open */
 static int sys_read(uint32_t fd, uint32_t buf, uint32_t count, uint32_t a3, uint32_t a4)
 {
-    (void)fd; (void)buf; (void)count; (void)a3; (void)a4;
-    /* في الواقع: قراءة من keyboard buffer */
-    return 0;
+    (void)a3; (void)a4;
+
+    if (fd < UFILE_FIRST_FD)
+        return 0;
+    if (!caller_is_user())
+        return -1;
+    if (count > USER_READ_MAX)
+        count = USER_READ_MAX;
+    if (!user_buf_ok(buf, count, 1))
+        return -1;
+    return ufile_read(g_current_process, (int)fd, (void *)buf, count);
+}
+
+/* SYS_open - open(path, flags, mode): read-only for now (O_RDONLY = 0), absolute paths */
+static int sys_open(uint32_t path, uint32_t flags, uint32_t mode, uint32_t a3, uint32_t a4)
+{
+    char kpath[UFILE_PATH_MAX];
+
+    (void)mode; (void)a3; (void)a4;
+    if (!caller_is_user() || (flags & 3u) != 0u)
+        return -1;
+    if (user_copy_string(kpath, sizeof(kpath), path) <= 0)
+        return -1;
+    return ufile_open(g_current_process, kpath);
+}
+
+/* SYS_close */
+static int sys_close(uint32_t fd, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4)
+{
+    (void)a1; (void)a2; (void)a3; (void)a4;
+    if (!caller_is_user())
+        return -1;
+    return ufile_close(g_current_process, (int)fd);
+}
+
+/* SYS_lseek - lseek(fd, offset, whence) */
+static int sys_lseek(uint32_t fd, uint32_t offset, uint32_t whence, uint32_t a3, uint32_t a4)
+{
+    (void)a3; (void)a4;
+    if (!caller_is_user())
+        return -1;
+    return ufile_lseek(g_current_process, (int)fd, (int)offset, (int)whence);
 }
 
 /* SYS_exit - إنهاء عملية */
@@ -108,19 +202,37 @@ static int sys_getppid(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint3
 /* SYS_wait - انتظار العمليات الأبناء */
 static int sys_wait(uint32_t status_ptr, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4)
 {
-    int exit_code;
+    int status = 0;
+    int pid;
     (void)a1; (void)a2; (void)a3; (void)a4;
-    exit_code = process_wait(-1);
-    if ((int *)status_ptr && exit_code >= 0) {
-        *(int *)status_ptr = exit_code;
-    }
-    return exit_code;
+    if (status_ptr && !user_buf_ok(status_ptr, sizeof(int), 1))
+        return -1;
+    pid = process_wait_status(-1, &status, 0);
+    if (pid > 0 && status_ptr)
+        *(int *)status_ptr = status;
+    return pid;     /* PID of the child, -1 when there is none */
+}
+
+/* SYS_waitpid - waitpid(pid, &status, options); pid -1 = any child */
+static int sys_waitpid(uint32_t pid, uint32_t status_ptr, uint32_t options, uint32_t a3, uint32_t a4)
+{
+    int status = 0;
+    int r;
+    (void)a3; (void)a4;
+    if (status_ptr && !user_buf_ok(status_ptr, sizeof(int), 1))
+        return -1;
+    r = process_wait_status((int)pid, &status, (int)options);
+    if (r > 0 && status_ptr)
+        *(int *)status_ptr = status;
+    return r;
 }
 
 /* SYS_execve - تنفيذ برنامج جديد */
 static int sys_execve(uint32_t filename, uint32_t argv, uint32_t envp, uint32_t a3, uint32_t a4)
 {
     (void)a3; (void)a4;
+    if (caller_is_user())
+        return user_exec(filename, argv, envp);     /* ELF file, ring 3 */
     return process_execve((const char *)filename, (char *const *)argv, (char *const *)envp);
 }
 
@@ -128,12 +240,16 @@ static int sys_execve(uint32_t filename, uint32_t argv, uint32_t envp, uint32_t 
 static int sys_pipe(uint32_t pipefd_ptr, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4)
 {
     (void)a1; (void)a2; (void)a3; (void)a4;
+    if (!user_buf_ok(pipefd_ptr, 2 * sizeof(int), 1))
+        return -1;
     return ipc_pipe((int *)pipefd_ptr);
 }
 
 /* SYS_shmget - إنشاء أو الحصول على shared memory segment */
 static int sys_shmget(uint32_t key, uint32_t size, uint32_t shmflg, uint32_t a3, uint32_t a4)
 {
+    if (caller_is_user())
+        return -1;     /* pointer arguments not validated yet */
     (void)a3; (void)a4;
     return ipc_shmget(key, size, shmflg);
 }
@@ -141,6 +257,8 @@ static int sys_shmget(uint32_t key, uint32_t size, uint32_t shmflg, uint32_t a3,
 /* SYS_shmat - ربط shared memory segment */
 static int sys_shmat(uint32_t shmid, uint32_t shmaddr, uint32_t shmflg, uint32_t a3, uint32_t a4)
 {
+    if (caller_is_user())
+        return -1;     /* pointer arguments not validated yet */
     (void)a3; (void)a4;
     return (int)ipc_shmat(shmid, (const void *)shmaddr, shmflg);
 }
@@ -148,6 +266,8 @@ static int sys_shmat(uint32_t shmid, uint32_t shmaddr, uint32_t shmflg, uint32_t
 /* SYS_shmdt - إلغاء ربط shared memory segment */
 static int sys_shmdt(uint32_t shmaddr, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4)
 {
+    if (caller_is_user())
+        return -1;     /* pointer arguments not validated yet */
     (void)a1; (void)a2; (void)a3; (void)a4;
     return ipc_shmdt((const void *)shmaddr);
 }
@@ -155,6 +275,8 @@ static int sys_shmdt(uint32_t shmaddr, uint32_t a1, uint32_t a2, uint32_t a3, ui
 /* SYS_shmctl - التحكم في shared memory segment */
 static int sys_shmctl(uint32_t shmid, uint32_t cmd, uint32_t buf, uint32_t a3, uint32_t a4)
 {
+    if (caller_is_user())
+        return -1;     /* pointer arguments not validated yet */
     (void)a3; (void)a4;
     return ipc_shmctl(shmid, cmd, (void *)buf);
 }
@@ -162,6 +284,8 @@ static int sys_shmctl(uint32_t shmid, uint32_t cmd, uint32_t buf, uint32_t a3, u
 /* SYS_msgget - إنشاء أو الحصول على message queue */
 static int sys_msgget(uint32_t key, uint32_t msgflg, uint32_t a2, uint32_t a3, uint32_t a4)
 {
+    if (caller_is_user())
+        return -1;     /* pointer arguments not validated yet */
     (void)a2; (void)a3; (void)a4;
     return ipc_msgget(key, msgflg);
 }
@@ -169,6 +293,8 @@ static int sys_msgget(uint32_t key, uint32_t msgflg, uint32_t a2, uint32_t a3, u
 /* SYS_msgsnd - إرسال رسالة */
 static int sys_msgsnd(uint32_t msqid, uint32_t msgp, uint32_t msgsz, uint32_t msgflg, uint32_t a4)
 {
+    if (caller_is_user())
+        return -1;     /* pointer arguments not validated yet */
     (void)a4;
     return ipc_msgsnd(msqid, (const void *)msgp, msgsz, msgflg);
 }
@@ -176,12 +302,16 @@ static int sys_msgsnd(uint32_t msqid, uint32_t msgp, uint32_t msgsz, uint32_t ms
 /* SYS_msgrcv - استقبال رسالة */
 static int sys_msgrcv(uint32_t msqid, uint32_t msgp, uint32_t msgsz, uint32_t msgtyp, uint32_t msgflg)
 {
+    if (caller_is_user())
+        return -1;     /* pointer arguments not validated yet */
     return ipc_msgrcv(msqid, (void *)msgp, msgsz, (long)msgtyp, msgflg);
 }
 
 /* SYS_msgctl - التحكم في message queue */
 static int sys_msgctl(uint32_t msqid, uint32_t cmd, uint32_t buf, uint32_t a3, uint32_t a4)
 {
+    if (caller_is_user())
+        return -1;     /* pointer arguments not validated yet */
     (void)a3; (void)a4;
     return ipc_msgctl(msqid, cmd, (void *)buf);
 }
@@ -189,6 +319,8 @@ static int sys_msgctl(uint32_t msqid, uint32_t cmd, uint32_t buf, uint32_t a3, u
 /* SYS_semget - إنشاء أو الحصول على semaphore */
 static int sys_semget(uint32_t key, uint32_t nsems, uint32_t semflg, uint32_t a3, uint32_t a4)
 {
+    if (caller_is_user())
+        return -1;     /* pointer arguments not validated yet */
     (void)a3; (void)a4;
     return ipc_semget(key, nsems, semflg);
 }
@@ -196,6 +328,8 @@ static int sys_semget(uint32_t key, uint32_t nsems, uint32_t semflg, uint32_t a3
 /* SYS_semop - عمليات semaphore */
 static int sys_semop(uint32_t semid, uint32_t sops, uint32_t nsops, uint32_t a3, uint32_t a4)
 {
+    if (caller_is_user())
+        return -1;     /* pointer arguments not validated yet */
     (void)a3; (void)a4;
     return ipc_semop(semid, (void *)sops, nsops);
 }
@@ -203,6 +337,8 @@ static int sys_semop(uint32_t semid, uint32_t sops, uint32_t nsops, uint32_t a3,
 /* SYS_semctl - التحكم في semaphore */
 static int sys_semctl(uint32_t semid, uint32_t semnum, uint32_t cmd, uint32_t arg, uint32_t a4)
 {
+    if (caller_is_user())
+        return -1;     /* pointer arguments not validated yet */
     (void)a4;
     return ipc_semctl(semid, semnum, cmd, (void *)arg);
 }
@@ -255,10 +391,14 @@ void syscall_init(void)
     syscall_table[SYS_exit]       = sys_exit;
     syscall_table[SYS_fork]       = sys_fork;
     syscall_table[SYS_read]       = sys_read;
+    syscall_table[SYS_open]       = sys_open;
+    syscall_table[SYS_close]      = sys_close;
+    syscall_table[SYS_lseek]      = sys_lseek;
     syscall_table[SYS_write]      = sys_write;
     syscall_table[SYS_getpid]     = sys_getpid;
     syscall_table[SYS_getppid]    = sys_getppid;
     syscall_table[SYS_wait]       = sys_wait;
+    syscall_table[SYS_waitpid]    = sys_waitpid;
     syscall_table[SYS_execve]     = sys_execve;
     syscall_table[SYS_pipe]       = sys_pipe;
     syscall_table[SYS_shmget]     = sys_shmget;

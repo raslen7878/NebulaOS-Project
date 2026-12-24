@@ -11,6 +11,7 @@
  *  kernel stack (TSS.esp0, updated by process_schedule()).
  */
 
+#include "trace.h"
 #include "user_space.h"
 #include "process.h"
 #include "vmm.h"
@@ -258,6 +259,38 @@ void user_switch_to_user_mode(process_t *proc)
     vmm_switch_page_directory((page_directory_t *)proc->page_directory);
 
     __asm__ volatile("cli" ::: "memory");
+#if NEBULA_TRACE
+    {
+        uint32_t cr0, cr3, cr4, phys;
+        __asm__ volatile("mov %%cr0, %0" : "=r"(cr0));
+        __asm__ volatile("mov %%cr3, %0" : "=r"(cr3));
+        __asm__ volatile("mov %%cr4, %0" : "=r"(cr4));
+        phys = paging_translate((page_directory_t *)proc->page_directory, frame.eip);
+        TRACE_H("[trace] CR0=", cr0);
+        TRACE_H("[trace] CR3=", cr3);
+        TRACE_H("[trace] CR4=", cr4);
+        TRACE_D("[trace] paging_enabled()=", paging_enabled());
+        TRACE_H("[trace] proc page_directory=", (uint32_t)proc->page_directory);
+        TRACE_H("[trace] entry virt->phys   =", phys);
+        if (phys) {
+            const volatile uint8_t *pp = (const volatile uint8_t *)phys;
+            int k;
+            TRACE("[trace]   bytes at that physical frame:");
+            for (k = 0; k < 16; k++) { serial_write(" "); serial_write_hex(pp[k]); }
+            TRACE("\n");
+        }
+    }
+    TRACE_D("[trace] entering ring 3, pid ", proc->pid);
+    TRACE_H("[trace]   eip=", frame.eip);
+    TRACE_H("[trace]   esp=", frame.useresp);
+    {
+        const volatile uint8_t *c = (const volatile uint8_t *)(uint32_t)frame.eip;
+        int k;
+        TRACE("[trace]   code bytes:");
+        for (k = 0; k < 16; k++) { serial_write(" "); serial_write_hex(c[k]); }
+        TRACE("\n");
+    }
+#endif
     user_return_from_frame(&frame);
 }
 

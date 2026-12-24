@@ -243,7 +243,20 @@
 ├── assets
 │   └── icons
 │       └── apps
-│           └── README.md
+│           ├── desktop.bmp
+│           ├── documents.bmp
+│           ├── downloads.bmp
+│           ├── files.bmp
+│           ├── folder.bmp
+│           ├── guest.bmp
+│           ├── images.bmp
+│           ├── music.bmp
+│           ├── notes.bmp
+│           ├── pictures.bmp
+│           ├── root.bmp
+│           ├── terminal.bmp
+│           ├── user.bmp
+│           └── videos.bmp
 ├── backups
 │   └── core
 │       └── teleportation_transfer.c.backup
@@ -328,6 +341,7 @@
 │   ├── syscall.c.diff
 │   └── user_space.c.diff
 ├── disk.img
+├── disk.img.backup
 ├── disk.img.bak
 ├── disk.vdi
 ├── docs
@@ -363,6 +377,7 @@
 │   ├── nvidia_fb.c
 │   ├── pit.c
 │   ├── README.md
+│   ├── rtc.c
 │   ├── serial.c
 │   ├── usb
 │   │   └── xhci.c
@@ -374,8 +389,19 @@
 ├── fix_logging.py
 ├── fs
 │   └── ext2.c
-├── generate_bmp.py
 ├── grub.independent.cfg
+├── icons
+│   ├── Desktop.png
+│   ├── Documents.png
+│   ├── Downloads.png
+│   ├── Folder.png
+│   ├── Guest.png
+│   ├── Music.png
+│   ├── Pictures.png
+│   ├── preview.png
+│   ├── Root.png
+│   ├── User.png
+│   └── Videos.png
 ├── img1.jpg
 ├── img2.jpg
 ├── img3.jpg
@@ -757,6 +783,7 @@
 │   ├── process_ext.h
 │   ├── process.h
 │   ├── ramdisk.h
+│   ├── rtc.h
 │   ├── runtime_integrity.h
 │   ├── sched
 │   │   ├── scheduler.h
@@ -786,6 +813,7 @@
 │   │   └── stb_image.h
 │   ├── thumbnail.h
 │   ├── timer.h
+│   ├── trace.h
 │   ├── trapframe.h
 │   ├── types.h
 │   ├── ui_font.h
@@ -822,6 +850,7 @@
 │   │   └── scheduler_test.c
 │   └── vt.c
 ├── kernel.patch
+├── kernel_review.zip
 ├── lib
 │   ├── compiler_helpers.c
 │   ├── file_explorer.c
@@ -1276,12 +1305,19 @@
 │   │       └── makefile_remove.py
 │   └── tests
 ├── nebula_base.tar.gz
+├── nebula-clock.patch
+├── nebula-clock-widget.patch
+├── nebula-dock-4apps.patch
+├── nebula-dock-icons.patch
+├── nebula-icons-clean.zip
+├── nebula-icons.zip
 ├── nebula.iso
 ├── NebulaOS-step12.zip
 ├── NebulaOS-step4.zip
 ├── NebulaOS_window_manager_v2.zip
 ├── NebulaOS_window_manager.zip
-├── nebula_test.bmp
+├── nebula.png
+├── nebula-purple-theme.patch
 ├── network
 │   ├── ethernet.c
 │   ├── ip.c
@@ -1291,8 +1327,6 @@
 ├── output.gif
 ├── output.jpg
 ├── patch_shell_redirect.py
-├── photo.bmp
-├── photo_small.bmp
 ├── projects.zip
 ├── put_icon.sh
 ├── put_icon.sh.before_fix
@@ -1366,6 +1400,7 @@
 │       └── ulib.h
 ├── tree.txt
 ├── usb.log
+├── usb-squares-off.patch
 ├── verification
 │   └── formal
 │       ├── formal_cache.v
@@ -1376,4 +1411,4 @@
 │       └── formal_system.v
 └── xfwm4-source.tar.gz
 
-244 directories, 1133 files
+245 directories, 1167 files

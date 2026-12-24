@@ -1,0 +1,30 @@
+--- a/core/desktop.c
++++ b/core/desktop.c
+@@ -6340,6 +6340,18 @@
+     desktop_refresh_rects(&rect, NULL);
+ }
+ 
++/* after a key press: repaint only what the terminal says changed (usually the input line) */
++extern int terminal_app_take_dirty(uint32_t *x, uint32_t *y, uint32_t *w, uint32_t *h);
++static void desktop_draw_terminal_dirty(void)
++{
++    wm_rect_t rect;
++    if (!framebuffer_is_available() || !terminal_app_is_open())
++        return;
++    if (!terminal_app_take_dirty(&rect.x, &rect.y, &rect.w, &rect.h))
++        return;
++    desktop_refresh_rects(&rect, NULL);
++}
++
+ static void file_manager_restore_desktop(void)
+ {
+     desktop_redraw_windows();
+@@ -8088,7 +8100,7 @@
+         terminal_app_handle_key(key);
+         if (terminal_app_is_open() &&
+             window_manager_focused_type() == WM_WINDOW_TERMINAL)
+-            desktop_draw_terminal();
++            desktop_draw_terminal_dirty();
+         else if (terminal_app_is_open())
+             desktop_redraw_windows();
+         else {

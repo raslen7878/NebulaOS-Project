@@ -1,0 +1,54 @@
+--- a/core/shell.c
++++ b/core/shell.c
+@@ -853,6 +853,19 @@
+     return result;
+ }
+ 
++/* ---- temporary timing helper (remove when the lag is fixed) ---- */
++static void perf_report(const char *what, uint32_t ticks, uint32_t *lines)
++{
++    if (*lines >= 300u)
++        return;
++    ++*lines;
++    serial_write("[perf] ");
++    serial_write(what);
++    serial_write(": ");
++    serial_write_dec(ticks * 10u);
++    serial_write(" ms\n");
++}
++
+ void shell_run(void)
+ {
+     char input[SHELL_MAX_CMD_LEN];
+@@ -865,10 +878,31 @@
+         input_length = 0;
+         input[0] = '\0';
+         while (1) {
++            uint32_t perf_t0 = pit_get_ticks(), perf_t1;
++            static uint32_t perf_last, perf_lines;
++            if (perf_last && perf_t0 - perf_last >= 20u)       /* 200 ms or more between two turns of this loop */
++                perf_report("loop gap (CPU busy elsewhere or interrupts off)", perf_t0 - perf_last, &perf_lines);
+             desktop_gui_poll();
++            perf_t1 = pit_get_ticks();
++            if (perf_t1 - perf_t0 >= 5u)                       /* 50 ms or more */
++                perf_report("desktop_gui_poll", perf_t1 - perf_t0, &perf_lines);
++            perf_last = perf_t1;
+             if (desktop_gui_wants_keyboard()) {
+                 if (kbd_getchar_nonblock(&ch)) {
++                    uint32_t k0 = pit_get_ticks(), k1;
+                     desktop_gui_handle_key(ch);
++                    k1 = pit_get_ticks();
++                    if (perf_lines < 300u) {
++                        ++perf_lines;
++                        serial_write("[perf] key 0x");
++                        serial_write_hex((uint32_t)(unsigned char)ch);
++                        serial_write(" handled at tick ");
++                        serial_write_dec(k0);
++                        serial_write(", handler took ");
++                        serial_write_dec((k1 - k0) * 10u);
++                        serial_write(" ms\n");
++                    }
++                    perf_last = k1;
+                 } else {
+                     __asm__ volatile("hlt");
+                 }

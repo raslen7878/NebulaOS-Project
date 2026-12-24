@@ -55,8 +55,24 @@ static int g_focused = 1;
    terminal_app_tick(), so the desktop keeps running. */
 static int g_job_pid;
 
+/* what the last key press changed: 0 nothing, 1 only the input line, 2 the whole window.
+   The desktop asks with terminal_app_take_dirty() so it repaints as little as possible. */
+static int g_dirty;
+static void term_window_rect(uint32_t *x, uint32_t *y, uint32_t *w, uint32_t *h);
+
 #define TERM_MIN_W 480u
 #define TERM_MIN_H 300u
+
+/* The desktop paints the screen in 24-pixel strips and calls terminal_app_draw()
+ * once per strip. Anything outside the strip being painted is thrown away by the
+ * framebuffer, so do not even compute it. */
+static int term_visible(uint32_t x, uint32_t y, uint32_t w, uint32_t h)
+{
+    uint32_t tx, ty, tw, th;
+    if (!framebuffer_target_rect(&tx, &ty, &tw, &th))
+        return 1;                       /* drawing straight to the screen */
+    return x < tx + tw && x + w > tx && y < ty + th && y + h > ty;
+}
 
 static uint32_t term_glyph_index(char ch)
 {
@@ -79,16 +95,13 @@ static uint32_t term_text_width(const char *text)
 static void term_draw_pixel(uint32_t x, uint32_t y, uint32_t color, uint32_t alpha)
 {
     uint32_t under, result = 0u, shift;
-    uint8_t *address;
     if (!alpha || x >= framebuffer_get_width() || y >= framebuffer_get_height())
         return;
     if (alpha >= 255u) {
         framebuffer_put_pixel(x, y, color);
         return;
     }
-    address = (uint8_t *)(uintptr_t)framebuffer_get_address() +
-              y * framebuffer_get_pitch() + x * 4u;
-    under = *(volatile uint32_t *)address;
+    under = framebuffer_get_pixel(x, y);    /* the strip being composed, else the screen */
     for (shift = 0u; shift < 24u; shift += 8u) {
         uint32_t a = (color >> shift) & 0xFFu;
         uint32_t b = (under >> shift) & 0xFFu;
@@ -101,6 +114,8 @@ static void term_draw_text(uint32_t x, uint32_t y, const char *text,
                            uint32_t max_width, uint32_t color)
 {
     uint32_t used = 0u;
+    if (!term_visible(x, y, max_width, UI_FONT_HEIGHT))
+        return;
     while (text && *text) {
         char ch = *text++;
         uint32_t glyph, gx, gy, width;
@@ -144,6 +159,8 @@ static uint32_t term_mix(uint32_t t, uint32_t max)
 static void term_gradient_line(uint32_t x, uint32_t y, uint32_t w, uint32_t h)
 {
     uint32_t i;
+    if (!term_visible(x, y, w, h))
+        return;
     for (i = 0u; i < w; i += 8u)
         framebuffer_fill_rect(x + i, y, w - i < 8u ? w - i : 8u, h,
                               term_mix((i + g_frame * 24u) % (2u * w) > w
@@ -154,10 +171,20 @@ static void term_gradient_line(uint32_t x, uint32_t y, uint32_t w, uint32_t h)
 /* خلفية فضاء: تدرج عمودي + نجوم ثابتة (نفس الأماكن في كل رسم) */
 static void term_draw_space(uint32_t x, uint32_t y, uint32_t w, uint32_t h)
 {
-    uint32_t i, seed = 0x4E42554Cu;
+    uint32_t i, seed = 0x4E42554Cu, first = 0u, last;
+    uint32_t tx, ty, tw, th;
     if (w < 8u || h < 8u)
         return;
-    for (i = 0u; i < h; ++i)
+    last = h;
+    if (framebuffer_target_rect(&tx, &ty, &tw, &th)) {   /* only the rows inside this strip */
+        if (ty + th <= y || ty >= y + h)
+            return;                                      /* this strip does not touch the area */
+        if (ty > y)
+            first = ty - y;
+        if (ty + th < y + h)
+            last = ty + th - y;
+    }
+    for (i = first; i < last; ++i)
         framebuffer_fill_rect(x, y + i, w, 1u,
             framebuffer_rgb(7u + 15u * i / h, 9u, 20u + 18u * i / h));
     for (i = 0u; i < 110u; ++i) {
@@ -167,6 +194,8 @@ static void term_draw_space(uint32_t x, uint32_t y, uint32_t w, uint32_t h)
         seed = seed * 1664525u + 1013904223u;
         sy = (seed >> 8) % (h - 2u);
         size = i % 17u == 0u ? 2u : 1u;
+        if (!term_visible(x + sx, y + sy, size, size))
+            continue;
         framebuffer_fill_rect(x + sx, y + sy, size, size,
             size == 2u ? term_mix(sx, w)
             : framebuffer_rgb(80u, 92u, 130u));
@@ -179,6 +208,8 @@ static void term_draw_logo(uint32_t cx, uint32_t y, uint32_t scale)
     const char *p = "NEBULA";
     uint32_t total = term_text_width(p) * scale + 5u * 2u * scale;
     uint32_t x = cx - total / 2u, start = x;
+    if (!term_visible(x, y, total + 2u * scale, UI_FONT_HEIGHT * scale))
+        return;
     for (; *p; ++p) {
         uint32_t glyph = term_glyph_index(*p), width = ui_regular_width[glyph];
         uint32_t gx, gy;
@@ -442,6 +473,9 @@ int terminal_app_is_open(void)
     return g_open;
 }
 
+/* returns 0 = nothing to do, 1 = only the animation (cursor, gradient lines)
+ * needs repainting, 2 = the text changed (program output / program finished):
+ * the whole window must be redrawn */
 int terminal_app_tick(uint32_t now_ms)
 {
     int redraw = 0;
@@ -456,8 +490,10 @@ int terminal_app_tick(uint32_t now_ms)
             term_job_finished(status);
             redraw = 1;
         }
-        if (redraw)
+        if (redraw) {
             g_scroll = 0u;
+            return 2;
+        }
     }
     if (!g_open || now_ms - g_last_ms < 100u)
         return redraw;
@@ -468,16 +504,22 @@ int terminal_app_tick(uint32_t now_ms)
 
 void terminal_app_handle_key(char key)
 {
+    int input_only = 0;
+    uint32_t old_scroll;
+
     if (!g_open)
         return;
+    g_dirty = 2;
     if (g_job_pid && key == 0x03) {     /* Ctrl+C stops the running program */
         term_stop_job();
         term_append("^C\n");
         g_scroll = 0u;
         return;
     }
-    if (g_job_pid && key != 0x15 && key != 0x04 && key != 0x1B && key != 0x0C)
-        return;                         /* no input to programs yet: keys wait */
+    if (g_job_pid && key != 0x15 && key != 0x04 && key != 0x1B && key != 0x0C) {
+        g_dirty = 0;                    /* no input to programs yet: keys wait */
+        return;
+    }
     if (key == 0x15) {            /* Ctrl+U: للفوق */
         g_scroll += 8u;
         return;
@@ -486,6 +528,7 @@ void terminal_app_handle_key(char key)
         g_scroll = g_scroll > 8u ? g_scroll - 8u : 0u;
         return;
     }
+    old_scroll = g_scroll;
     g_scroll = 0u;                /* أي زر آخر يرجعك للخر */
     if (key == 0x1B) {
         terminal_app_close();
@@ -498,6 +541,7 @@ void terminal_app_handle_key(char key)
             strcpy(g_input, g_history[g_history_position]);
             g_input_length = (uint32_t)strlen(g_input);
         }
+        input_only = 1;
     } else if (key == 0x0E) {
         if (g_history_position < g_history_count)
             ++g_history_position;
@@ -508,16 +552,35 @@ void terminal_app_handle_key(char key)
             strcpy(g_input, g_history[g_history_position]);
             g_input_length = (uint32_t)strlen(g_input);
         }
+        input_only = 1;
     } else if (key == '\n' || key == '\r') {
         term_run_command();
     } else if ((key == '\b' || key == 0x7F) && g_input_length) {
         g_input[--g_input_length] = '\0';
+        input_only = 1;
     } else if (key >= 0x20 && key <= 0x7E &&
                g_input_length < TERM_INPUT_MAX - 1u) {
         g_input[g_input_length++] = key;
         g_input[g_input_length] = '\0';
         g_history_position = g_history_count;
+        input_only = 1;
     }
+    if (input_only && !old_scroll)
+        g_dirty = 1;                    /* only the input line changed */
+}
+
+/* The area the last key press changed (always sets the rectangle). */
+int terminal_app_take_dirty(uint32_t *rx, uint32_t *ry, uint32_t *rw, uint32_t *rh)
+{
+    uint32_t x, y, w, h;
+    term_window_rect(&x, &y, &w, &h);
+    if (g_dirty == 1 && h > 120u) {     /* separator line + input band, above the footer */
+        *rx = x + 1u; *ry = y + h - 68u; *rw = w - 2u; *rh = 40u;
+    } else {
+        *rx = x; *ry = y; *rw = w; *rh = h;
+    }
+    g_dirty = 0;
+    return 1;
 }
 
 static int term_contains(const char *text, const char *word)

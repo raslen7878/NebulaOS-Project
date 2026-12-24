@@ -4,6 +4,8 @@
 #include "../include/string.h"
 #include "../include/icon_loader.h"
 #include "../include/rtc.h"
+#include "../include/wallpaper.h"
+#include "../include/ui_font.h"
 
 typedef struct {
     int available;
@@ -219,7 +221,9 @@ int framebuffer_init(void)
 
     g_framebuffer.available = 1;
 
-    framebuffer_draw_background();
+    /* the NebulaOS wallpaper from the very first frame */
+    if (!wallpaper_draw())
+        framebuffer_draw_background();
     framebuffer_draw_desktop_shell();
     return 0;
 }
@@ -691,7 +695,7 @@ int framebuffer_animate_background(uint32_t ticks)
 {
     static const uint8_t twinkle_stars[][2] = {
         { 5, 21 }, { 13, 42 }, { 24, 12 }, { 29, 70 }, { 42, 45 },
-        { 49, 18 }, { 61, 31 }, { 68, 68 }, { 79, 12 }, { 86, 46 },
+        { 49, 18 }, { 61, 31 }, { 68, 68 }, { 70, 8 }, { 86, 46 },
         { 96, 61 }, { 37, 83 }
     };
     static const int16_t ring_directions[][2] = {
@@ -978,12 +982,12 @@ static void th_dock_layout(uint32_t *x, uint32_t *y, uint32_t *w, uint32_t *h,
     *h = g_framebuffer.height - *y - 8u;
     *tile = *h >= 60u ? 46u : *h - 14u;
     *gap = 16u;
-    if (4u * *tile + 3u * *gap + 48u > width - 20u) {
+    if (6u * *tile + 5u * *gap + 48u > width - 20u) {
         *gap = 4u;
-        if (4u * *tile + 3u * *gap + 48u > width - 20u)
-            *tile = (width - 68u - 3u * *gap) / 4u;
+        if (6u * *tile + 5u * *gap + 48u > width - 20u)
+            *tile = (width - 68u - 5u * *gap) / 6u;
     }
-    group = 4u * *tile + 3u * *gap;
+    group = 6u * *tile + 5u * *gap;
     *w = group + 48u;
     *x = (width - *w) / 2u;
     *first_x = *x + 24u;
@@ -1053,32 +1057,204 @@ static void th_icon(uint32_t id, uint32_t x, uint32_t y, uint32_t s)
     }
 }
 
-/* "DD/MM  HH:MM", 12 characters: the window tabs leave exactly that room. */
-static const char *th_clock_text(void)
-{
-    static char text[13] = "00/00  00:00";
-    rtc_time_t t;
-    uint32_t i;
-    static const uint8_t pos[4] = { 0, 3, 7, 10 };
-    uint8_t v[4];
+/* ---------- clock: smooth text, big digits, desktop widget ---------- */
 
-    rtc_read(&t);
-    v[0] = t.day; v[1] = t.month; v[2] = t.hour; v[3] = t.minute;
-    for (i = 0; i < 4u; ++i) {
-        text[pos[i]] = (char)('0' + v[i] / 10u % 10u);
-        text[pos[i] + 1u] = (char)('0' + v[i] % 10u);
+/* the Inter font used by the file manager: anti-aliased, upper and lower case */
+static uint32_t th_text_width(const char *text, int bold)
+{
+    const uint8_t *widths = bold ? ui_bold_width : ui_regular_width;
+    uint32_t total = 0u;
+    for (; *text; ++text)
+        total += widths[(uint32_t)(*text - 32)];
+    return total;
+}
+
+static void th_text(uint32_t x, uint32_t y, const char *text, int bold, uint32_t color)
+{
+    for (; *text; ++text) {
+        uint32_t g = (uint32_t)(*text - 32), gx, gy;
+        uint32_t w = bold ? ui_bold_width[g] : ui_regular_width[g];
+        const uint8_t *alpha = bold ? ui_bold_alpha + ui_bold_offset[g]
+                                    : ui_regular_alpha + ui_regular_offset[g];
+        for (gy = 0u; gy < UI_FONT_HEIGHT; ++gy)
+            for (gx = 0u; gx < w; ++gx)
+                th_blend(x + gx, y + gy, color, alpha[gy * w + gx]);
+        x += w;
     }
-    return text;
+}
+
+static char *th_put(char *p, const char *s)
+{
+    while (*s)
+        *p++ = *s++;
+    return p;
+}
+
+static char *th_put2(char *p, uint32_t v)
+{
+    *p++ = (char)('0' + v / 10u % 10u);
+    *p++ = (char)('0' + v % 10u);
+    return p;
+}
+
+/* "Wed, Dec 23", plus ", 2026" when with_year is set */
+static void th_date_text(const rtc_time_t *t, int with_year, char *out)
+{
+    static const char *days[7] = { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
+    static const char *months[12] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                                      "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
+    static const uint8_t shift[12] = { 0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4 };
+    uint32_t m = t->month >= 1u && t->month <= 12u ? t->month : 1u;
+    uint32_t y = t->year - (m < 3u ? 1u : 0u);
+    uint32_t wd = (y + y / 4u - y / 100u + y / 400u + shift[m - 1u] + t->day) % 7u;
+
+    out = th_put(out, days[wd]);
+    out = th_put(out, ", ");
+    out = th_put(out, months[m - 1u]);
+    *out++ = ' ';
+    if (t->day >= 10u)
+        *out++ = (char)('0' + t->day / 10u);
+    *out++ = (char)('0' + t->day % 10u);
+    if (with_year) {
+        out = th_put(out, ", ");
+        out = th_put2(out, t->year / 100u);
+        out = th_put2(out, t->year % 100u);
+    }
+    *out = '\0';
+}
+
+/* smooth thick line, coordinates in quarter pixels */
+static void th_line(int32_t x0, int32_t y0, int32_t x1, int32_t y1,
+                    int32_t half, uint32_t color, uint8_t *cover,
+                    int32_t cw, int32_t ch)
+{
+    int32_t x, y, vx = x1 - x0, vy = y1 - y0, len2 = vx * vx + vy * vy;
+    (void)color;
+    for (y = 0; y < ch; ++y)
+        for (x = 0; x < cw; ++x) {
+            int32_t px = x * 4 + 2 - x0, py = y * 4 + 2 - y0;
+            int32_t t = len2 ? (px * vx + py * vy) * 256 / len2 : 0;
+            int32_t dx, dy, a;
+            if (t < 0) t = 0;
+            if (t > 256) t = 256;
+            dx = px - vx * t / 256;
+            dy = py - vy * t / 256;
+            a = (half + 2 - (int32_t)th_isqrt((uint32_t)(dx * dx + dy * dy))) * 64;
+            if (a > 255) a = 255;
+            /* keep the strongest coverage so joints do not get darker */
+            if (a > (int32_t)cover[y * cw + x])
+                cover[y * cw + x] = (uint8_t)a;
+        }
+}
+
+#define TH_DW 32
+#define TH_DH 54
+
+/* One large digit (or ':'), drawn from strokes on a 24 x 44 pixel grid. */
+static uint32_t th_big_char(uint32_t x, uint32_t y, char c, uint32_t color)
+{
+    static const char *strokes[10] = {
+        "50 B0 G7 Gh Bo 5o 0h 07 50",
+        "39 A0 Ao",
+        "18 50 B0 G7 GG 0o Go",
+        "16 50 B0 F6 FI AO 5O | AO GV Gh Bo 5o 0i",
+        "Co C0 0Y GY",
+        "F0 20 1N AL GS Gg Bo 5o 0j",
+        "D0 64 1H 0U 0g 5o Bo Gh GV BO 5O 0U",
+        "00 G0 6o",
+        "50 B0 F6 FI BO 5O 1I 16 50 | 5O 0V 0h 5o Bo Gh GV BO",
+        "GK BQ 5Q 0J 07 50 B0 G8 GK FX Ak 3o",
+    };
+    static uint8_t cover[TH_DW * TH_DH];
+    const char *p;
+    int32_t i, px = 0, py = 0, have = 0;
+    uint32_t width = c == ':' ? 18u : TH_DW + 4u;
+
+    if (c == ':') {
+        th_round(x + 6u, y + 17u, 7u, 7u, 3u, color, 255u);
+        th_round(x + 6u, y + 35u, 7u, 7u, 3u, color, 255u);
+        return width;
+    }
+    if (c < '0' || c > '9')
+        return width;
+    for (i = 0; i < TH_DW * TH_DH; ++i)
+        cover[i] = 0;
+    /* each pair is a point: x then y, one character per value ('0' = 0) */
+    for (p = strokes[c - '0']; *p; ) {
+        int32_t v[2], k;
+        if (*p == ' ') { ++p; continue; }
+        if (*p == '|') { ++p; have = 0; continue; }
+        for (k = 0; k < 2; ++k, ++p)
+            v[k] = *p <= '9' ? *p - '0' : *p <= 'Z' ? *p - 'A' + 10 : *p - 'a' + 36;
+        /* grid 0..16 wide, 0..50 tall -> quarter pixels */
+        v[0] = 16 + v[0] * 6;
+        v[1] = 16 + v[1] * 184 / 50;
+        if (have)
+            th_line(px, py, v[0], v[1], 9, color, cover, TH_DW, TH_DH);
+        px = v[0];
+        py = v[1];
+        have = 1;
+    }
+    for (i = 0; i < TH_DW * TH_DH; ++i)
+        th_blend(x + (uint32_t)(i % TH_DW), y + (uint32_t)(i / TH_DW), color, cover[i]);
+    return width;
+}
+
+int framebuffer_clock_widget_rect(uint32_t *x, uint32_t *y,
+                                  uint32_t *w, uint32_t *h)
+{
+    if (!g_framebuffer.available || g_framebuffer.width < 800u ||
+        g_framebuffer.height < 500u)
+        return 0;
+    *w = 250u;
+    *h = 116u;
+    *x = g_framebuffer.width - *w - 16u;
+    *y = framebuffer_top_bar_height() + 16u;
+    return 1;
+}
+
+static void th_clock_widget(const rtc_time_t *t)
+{
+    uint32_t x, y, w, h, cx, i, j;
+    uint32_t white = framebuffer_color(240u, 236u, 255u);
+    char text[24];
+    char *p;
+
+    if (!framebuffer_clock_widget_rect(&x, &y, &w, &h))
+        return;
+    th_panel(x, y, w, h, 16u);
+
+    /* the violet arcs in the lower right corner */
+    for (j = h / 2u; j < h - 2u; ++j)
+        for (i = w / 2u; i < w - 2u; ++i) {
+            int32_t dx = (int32_t)i - (int32_t)w, dy = (int32_t)j - (int32_t)(h + 34u);
+            int32_t d = (int32_t)th_isqrt((uint32_t)(dx * dx + dy * dy * 2));
+            if (d > 84 && d < 98)
+                th_blend(x + i, y + j, framebuffer_color(150u, 80u, 255u), 200u);
+            else if (d > 108 && d < 112)
+                th_blend(x + i, y + j, framebuffer_color(190u, 130u, 255u), 150u);
+        }
+
+    p = th_put2(text, t->hour);
+    *p++ = ':';
+    p = th_put2(p, t->minute);
+    *p = '\0';
+    cx = x + 18u;
+    for (i = 0u; text[i]; ++i)
+        cx += th_big_char(cx, y + 14u, text[i], white);
+
+    th_date_text(t, 1, text);
+    th_text(x + 20u, y + h - 30u, text, 0, white);
 }
 
 /* Top bar and floating dock. */
 void framebuffer_draw_desktop_shell(void)
 {
-    uint32_t width, height, bar_h, scale, status_w, i;
+    uint32_t width, height, bar_h, scale, i;
     uint32_t dx, dy, dw, dh, tile, gap, fx;
-    uint32_t white, muted, violet, green;
+    uint32_t white, violet;
     static const char *dock_icon_names[] = {
-        "files", "terminal", "notes", "images"
+        "files", "terminal", "notes", "images", "calculator", "docs"
     };
 
     if (!g_framebuffer.available)
@@ -1092,9 +1268,7 @@ void framebuffer_draw_desktop_shell(void)
     scale = (height >= 600u && width >= 600u) ? 2u : 1u;
     bar_h = framebuffer_top_bar_height();
     white = framebuffer_color(232u, 228u, 252u);
-    muted = framebuffer_color(160u, 148u, 200u);
     violet = framebuffer_color(132u, 80u, 255u);
-    green = framebuffer_color(40u, 220u, 130u);
 
     th_round(0u, 0u, width, bar_h, 0u, framebuffer_color(10u, 5u, 28u), 215u);
     for (i = 0u; i < width; ++i)
@@ -1110,25 +1284,43 @@ void framebuffer_draw_desktop_shell(void)
                               "WORKSPACE 1", scale, white);
     }
 
-    status_w = 12u * 6u * scale + 8u;
-    framebuffer_draw_text(width > status_w ? width - status_w : 4u,
-                          (bar_h - 7u * scale) / 2u,
-                          th_clock_text(), scale, white);
-    if (width > status_w + 16u)
-        th_round(width - status_w - 16u, bar_h / 2u - 4u, 8u, 8u, 4u, green, 255u);
+    {
+        rtc_time_t now;
+        char text[24];
+        char *p;
+        uint32_t tw;
+
+        rtc_read(&now);
+        th_date_text(&now, 0, text);
+        for (p = text; *p; ++p)
+            ;
+        p = th_put(p, "   ");
+        p = th_put2(p, now.hour);
+        *p++ = ':';
+        p = th_put2(p, now.minute);
+        *p = '\0';
+        tw = th_text_width(text, 1);
+        th_text(width > tw + 14u ? width - tw - 14u : 4u,
+                (bar_h - UI_FONT_HEIGHT) / 2u, text, 1, white);
+        th_clock_widget(&now);
+    }
 
     th_dock_layout(&dx, &dy, &dw, &dh, &tile, &gap, &fx);
     th_panel(dx, dy, dw, dh, 20u);
     th_round(dx + 24u, dy + dh - 2u, dw - 48u, 3u, 1u,
              framebuffer_color(210u, 170u, 255u), 255u);
-    for (i = 0u; i < 4u; ++i) {
+    for (i = 0u; i < 6u; ++i) {
         uint32_t bx = fx + i * (tile + gap);
         uint32_t ty = dy + (dh - tile) / 2u - 1u;
         if (!icon_draw_named(dock_icon_names[i], bx + 1u, ty + 1u,
                              tile - 2u, tile - 2u)) {
             /* no bitmap for this one: tile plus the icon drawn in code */
             th_round(bx, ty, tile, tile, 10u, framebuffer_color(58u, 34u, 120u), 120u);
-            th_icon(i + 1u, bx + 4u, ty + 4u, tile - 8u);
+            if (i < 4u)
+                th_icon(i + 1u, bx + 4u, ty + 4u, tile - 8u);
+            else
+                framebuffer_draw_text(bx + tile / 2u - 5u, ty + tile / 2u - 7u,
+                                      i == 4u ? "=" : "D", 2u, white);
         }
     }
 }
@@ -1171,7 +1363,7 @@ int framebuffer_dock_hit_test(uint32_t px, uint32_t py, uint32_t *item_index)
     if (py < ty || py >= ty + tile || px < fx)
         return 0;
     index = (px - fx) / (tile + gap);
-    if (index >= 4u || (px - fx) % (tile + gap) >= tile)
+    if (index >= 6u || (px - fx) % (tile + gap) >= tile)
         return 0;
     if (item_index)
         *item_index = index;

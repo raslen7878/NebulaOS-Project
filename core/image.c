@@ -110,6 +110,7 @@ uint32_t image_pool_used(void) { return g_used; }
 #pragma GCC diagnostic ignored "-Wunused-function"
 #pragma GCC diagnostic ignored "-Wsign-compare"
 #define STBI_NO_STDIO
+#define STBI_NO_THREAD_LOCALS        /* no TLS in the kernel: it read garbage */
 #define STBI_NO_LINEAR
 #define STBI_NO_HDR
 #define STBI_NO_PIC
@@ -759,6 +760,23 @@ int image_load(const char *path, image_t *img)
         return IMAGE_ERR_OPEN;
     g_oom = 0;
     px = stbi_load_from_callbacks(&g_cb, &g_rd, &iw, &ih, &comp, 4);
+    if (!px)
+        return g_oom ? IMAGE_ERR_SIZE : IMAGE_ERR_FORMAT;
+    img->w = (uint32_t)iw;
+    img->h = (uint32_t)ih;
+    img->rgba = px;
+    return IMAGE_OK;
+}
+
+int image_load_memory(const uint8_t *data, uint32_t len, image_t *img)
+{
+    int iw, ih, comp;
+    uint8_t *px;
+
+    img->w = img->h = 0;
+    img->rgba = 0;
+    g_oom = 0;
+    px = stbi_load_from_memory(data, (int)len, &iw, &ih, &comp, 4);
     if (!px)
         return g_oom ? IMAGE_ERR_SIZE : IMAGE_ERR_FORMAT;
     img->w = (uint32_t)iw;

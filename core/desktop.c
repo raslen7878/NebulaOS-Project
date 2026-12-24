@@ -29,6 +29,8 @@
 #include "../apps/terminal/terminal.h"
 #include "../apps/image_viewer/image_viewer.h"
 #include "../apps/notes/notes.h"
+#include "../apps/calculator/calculator.h"
+#include "../apps/docs/docs.h"
 
 /* the kernel's string.c has no strcat */
 static char *fm_strcat(char *dst, const char *src)
@@ -46,12 +48,17 @@ static char *fm_strcat(char *dst, const char *src)
 #define FILE_MANAGER_HISTORY_MAX 16
 
 static int g_file_manager_open;
+static int g_file_manager_animation_active;
+static uint32_t g_file_manager_animation_start;
+static uint32_t g_file_manager_animation_last_frame;
 static int g_file_picker_active;
 static desktop_file_picker_callback_t g_file_picker_callback;
 static void *g_file_picker_context;
 static int g_window_manager_initialized;
 static uint32_t g_file_manager_window_id;
 static uint32_t g_terminal_window_id;
+static uint32_t g_calc_window_id;
+static uint32_t g_docs_window_id;
 static int g_file_manager_search_active;
 static char g_file_manager_search[FS_NAME_MAX];
 static uint32_t g_file_manager_search_length;
@@ -173,6 +180,33 @@ static const char *g_file_manager_place_paths[FILE_MANAGER_PLACE_COUNT] = {
     "/home", "/home/Desktop", "/home/Documents", "/home/Downloads",
     "/home/Pictures", "/home/Music", "/home/Videos", "/", "/home/.Trash"
 };
+
+/* These names are embedded from the new PNG artwork as small transparent BMPs. */
+static const char *file_manager_place_icon(uint32_t place)
+{
+    static const char *const names[FILE_MANAGER_PLACE_COUNT] = {
+        "folder", "desktop", "documents", "downloads", "pictures",
+        "music", "videos", "desktop", "folder"
+    };
+    return place < FILE_MANAGER_PLACE_COUNT ? names[place] : "folder";
+}
+
+static const char *file_manager_directory_icon(const char *name)
+{
+    static const char *const known[][2] = {
+        { "Desktop", "desktop" }, { "Documents", "documents" },
+        { "Downloads", "downloads" }, { "Music", "music" },
+        { "Pictures", "pictures" }, { "Videos", "videos" },
+        { "Guest", "guest" }, { "guest", "guest" },
+        { "Root", "root" }, { "root", "root" },
+        { "User", "user" }, { "user", "user" }
+    };
+    uint32_t i;
+    for (i = 0u; i < sizeof(known) / sizeof(known[0]); ++i)
+        if (strcmp(name, known[i][0]) == 0)
+            return known[i][1];
+    return "folder";
+}
 
 /* How many sidebar rows fit in a window of this height */
 #define FM_FAV_MAX 8
@@ -404,6 +438,24 @@ static void gui_blend_pixel(uint32_t x, uint32_t y, uint32_t color, uint32_t alp
         result |= ((a * alpha + b * (255u - alpha)) / 255u) << shift;
     }
     framebuffer_put_pixel(x, y, result);
+}
+
+static void gui_blend_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h,
+                           uint32_t color, uint32_t alpha)
+{
+    uint32_t px, py, tx, ty, tw, th;
+    uint32_t x0 = x, y0 = y, x1 = x + w, y1 = y + h;
+    if (framebuffer_target_rect(&tx, &ty, &tw, &th)) {
+        if (x0 < tx) x0 = tx;
+        if (y0 < ty) y0 = ty;
+        if (x1 > tx + tw) x1 = tx + tw;
+        if (y1 > ty + th) y1 = ty + th;
+    }
+    if (x1 <= x0 || y1 <= y0)
+        return;
+    for (py = y0; py < y1; ++py)
+        for (px = x0; px < x1; ++px)
+            gui_blend_pixel(px, py, color, alpha);
 }
 
 /* Filled rectangle with anti-aliased rounded corners. */
@@ -1805,10 +1857,11 @@ static void file_manager_content_layout(uint32_t x, uint32_t y,
                                        int *show_details)
 {
     uint32_t right = x + w - 16u;
-    *sidebar_w = w < 680u ? 120u : 142u;
+    *sidebar_w = w < 680u ? 132u : 198u;
     *content_x = x + 16u + *sidebar_w + 12u;
-    *content_y = y + 98u;
-    *show_details = w >= 980u;
+    *content_y = y + 116u;
+    /* The reference design gives the full right side to the icon grid. */
+    *show_details = 0;
     *details_x = 0u;
     if (*show_details) {
         *details_x = right - 210u;
@@ -2089,7 +2142,7 @@ static int fm_tab_at(uint32_t ux, uint32_t uy, uint32_t content_x,
     uint32_t n = g_tab_n ? (uint32_t)g_tab_n : 1u, i;
 
     *close = 0;
-    if (uy < content_y + 4u || uy >= content_y + 30u || ux < sx)
+    if (uy < content_y + 9u || uy >= content_y + 51u || ux < sx)
         return -1;
     for (i = 0u; i < n; ++i) {
         uint32_t tx = sx + i * tw;
@@ -2098,7 +2151,7 @@ static int fm_tab_at(uint32_t ux, uint32_t uy, uint32_t content_x,
             return (int)i;
         }
     }
-    if (n < FM_TABS_MAX && ux >= sx + n * tw && ux < sx + n * tw + 24u)
+    if (n < FM_TABS_MAX && ux >= sx + n * tw && ux < sx + n * tw + 40u)
         return -2;
     return -1;
 }
@@ -2107,7 +2160,7 @@ static void fm_draw_tabs(uint32_t content_x, uint32_t content_y,
                          uint32_t content_w)
 {
     uint32_t tw = fm_tab_width(content_w), sx = content_x + 14u, i;
-    uint32_t n = g_tab_n ? (uint32_t)g_tab_n : 1u, ty = content_y + 5u;
+    uint32_t n = g_tab_n ? (uint32_t)g_tab_n : 1u, ty = content_y + 10u;
 
     for (i = 0u; i < n; ++i) {
         uint32_t tx = sx + i * tw;
@@ -2119,12 +2172,12 @@ static void fm_draw_tabs(uint32_t content_x, uint32_t content_y,
         for (p = path; *p; ++p)
             if (*p == '/' && p[1])
                 label = p + 1;
-        gui_round_rect(tx, ty, tw - 4u, 24u, 5u,
+        gui_round_rect(tx, ty, tw - 4u, 40u, 6u,
                        active || drop ? C_SELECT : C_FIELD);
         if (active)
-            gui_fill(tx + 6u, ty + 22u, tw - 16u, 2u, C_ACCENT);
+            gui_fill(tx + 6u, ty + 38u, tw - 16u, 2u, C_ACCENT);
         if (drop)
-            gui_brackets(tx, ty, tw - 4u, 24u, C_ACCENT);
+            gui_brackets(tx, ty, tw - 4u, 40u, C_ACCENT);
         gui_text(tx + 10u, ty + 4u, label, tw - (n > 1u ? 40u : 22u), 0,
                  active ? C_TEXT : C_MUTED);
         if (n > 1u)
@@ -2132,9 +2185,9 @@ static void fm_draw_tabs(uint32_t content_x, uint32_t content_y,
     }
     if (n < FM_TABS_MAX) {
         uint32_t px = sx + n * tw;
-        gui_round_rect(px, ty, 24u, 24u, 5u, C_FIELD);
-        gui_fill(px + 7u, ty + 11u, 10u, 2u, C_MUTED);
-        gui_fill(px + 11u, ty + 7u, 2u, 10u, C_MUTED);
+        gui_round_rect(px, ty, 40u, 40u, 6u, C_FIELD);
+        gui_fill(px + 15u, ty + 19u, 10u, 2u, C_MUTED);
+        gui_fill(px + 19u, ty + 15u, 2u, 10u, C_MUTED);
     }
 }
 
@@ -5546,6 +5599,9 @@ static void fm_crumb_draw(uint32_t x0, uint32_t y, uint32_t avail)
             gui_text(dots, y, "...", 40u, 0, C_MUTED);
             gui_text(c[k].x - sep, y, "/", sep + 2u, 0, C_MUTED);
         }
+        if (k == 0 && icon_draw_named("folder", c[k].x + 2u, y - 2u,
+                                      16u, 16u))
+            continue;
         gui_text(c[k].x + 5u, y, c[k].name, c[k].w, last ? 1 : 0,
                  last ? C_TEXT : C_MUTED);
     }
@@ -5622,18 +5678,45 @@ static void file_manager_render(void)
     int show_details;
     uint32_t rows, columns, cell_w, cell_h, capacity, scroll_max;
     uint32_t content_h, grid_top, grid_h, i;
+    uint32_t anim_now, anim_age, border_alpha;
+    int animate;
     char count_text[24];
     if (!framebuffer_is_available() || framebuffer_get_width() < 420u ||
         framebuffer_get_height() < 360u)
         return;
 
     file_manager_layout(&x, &y, &w, &h);
+    anim_now = pit_get_ticks();
+    anim_age = anim_now - g_file_manager_animation_start;
+    animate = g_file_manager_animation_active && anim_age < 90u;
+    border_alpha = animate ? 90u : 190u;
+    if (g_file_manager_animation_active && !animate)
+        g_file_manager_animation_active = 0;
 
-    /* Window and title bar */
-    gui_round_rect(x + 5u, y + 8u, w, h, 6u, C_SHADOW);
-    gui_box(x, y, w, h, 6u, C_LINE, C_WINDOW);
-    gui_round_rect(x + 1u, y + 1u, w - 2u, 42u, 5u, C_TITLE);
-    gui_fill(x + 1u, y + 30u, w - 2u, 14u, C_TITLE);
+    /* Translucent window body: blend directly with the desktop beneath it. */
+    gui_blend_rect(x + 5u, y + 8u, w, h, C_SHADOW, 72u);
+    gui_blend_rect(x + 1u, y + 1u, w - 2u, h - 2u,
+                   gui_color(15u, 9u, 28u), 112u);
+    gui_blend_rect(x + 2u, y + 2u, w - 4u, 40u, C_TITLE, 70u);
+    gui_blend_rect(x, y, w, 1u, C_ACCENT, border_alpha);
+    gui_blend_rect(x, y + h - 1u, w, 1u, C_ACCENT, border_alpha);
+    gui_blend_rect(x, y + 1u, 1u, h - 2u, C_ACCENT, border_alpha);
+    gui_blend_rect(x + w - 1u, y + 1u, 1u, h - 2u, C_ACCENT, border_alpha);
+    if (animate) {
+        uint32_t cycle = w + 116u;
+        uint32_t head = (anim_age * 24u) % cycle;
+        int32_t shine_x = (int32_t)x + (int32_t)head - 116;
+        uint32_t shine_w = 116u;
+        if (shine_x < (int32_t)x) {
+            shine_w -= (uint32_t)((int32_t)x - shine_x);
+            shine_x = (int32_t)x;
+        }
+        if ((uint32_t)shine_x + shine_w > x + w)
+            shine_w = x + w - (uint32_t)shine_x;
+        if (shine_w)
+            gui_blend_rect((uint32_t)shine_x, y, shine_w, 2u,
+                           gui_color(226u, 201u, 255u), 230u);
+    }
     {
         uint32_t column, half = (w - 2u) / 2u;
         gui_fill(x + 1u, y + 44u, w - 2u, 1u, C_LINE);
@@ -5646,6 +5729,7 @@ static void file_manager_render(void)
     }
     gui_round_rect(x + 18u, y + 12u, 20u, 20u, 10u, C_ACCENT);
     gui_round_rect(x + 20u, y + 13u, 17u, 17u, 8u, C_SHADOW);
+    gui_text(x + 48u, y + 14u, "NebulaOS", 100u, 1, C_TEXT);
     gui_text_centered(x, y + 13u, w, "N E B U L A    /    F I L E S", 1,
                       window_manager_focused_id() == g_file_manager_window_id
                           ? C_TEXT : C_MUTED);
@@ -5659,28 +5743,30 @@ static void file_manager_render(void)
     gui_cross(x + w - 29u, y + 16u, C_DANGER);
 
     /* Toolbar: back, forward, path, search */
-    gui_round_rect(x + 19u, y + 56u, 22u, 26u, 6u,
+    gui_round_rect(x + 18u, y + 56u, 28u, 26u, 6u,
                    g_file_manager_history_index > 0 ? C_HOVER : C_WINDOW);
     gui_chevron(x + 27u, y + 64u, 0,
                 g_file_manager_history_index > 0 ? C_TEXT : C_LINE);
-    gui_round_rect(x + 45u, y + 56u, 22u, 26u, 6u,
+    gui_round_rect(x + 70u, y + 56u, 28u, 26u, 6u,
                    g_file_manager_history_index + 1 <
                            g_file_manager_history_count ? C_HOVER : C_WINDOW);
-    gui_chevron(x + 53u, y + 64u, 1,
+    gui_chevron(x + 79u, y + 64u, 1,
                 g_file_manager_history_index + 1 <
                         g_file_manager_history_count ? C_TEXT : C_LINE);
-    gui_box(x + 74u, y + 55u,
-            w - (g_file_picker_active ? 326u : 274u), 28u, 7u,
+    gui_fill(x + 113u, y + 61u, 1u, 14u, C_LINE);
+    gui_box(x + 128u, y + 55u,
+            w - (g_file_picker_active ? 440u : 388u), 28u, 7u,
             C_LINE, C_FIELD);
-    fm_crumb_draw(x + 80u, y + 60u, w - (g_file_picker_active ? 350u : 298u));
+    fm_crumb_draw(x + 134u, y + 60u,
+                  w - (g_file_picker_active ? 452u : 400u));
     if (g_file_picker_active) {
-        gui_box(x + w - 244u, y + 55u, 44u, 28u, 7u,
+        gui_box(x + w - 314u, y + 55u, 44u, 28u, 7u,
                 C_ACCENT, C_FIELD);
-        gui_text_centered(x + w - 244u, y + 61u, 44u, "OPEN", 1, C_TEXT);
+        gui_text_centered(x + w - 314u, y + 61u, 44u, "OPEN", 1, C_TEXT);
     }
     {
-        uint32_t search_x = x + w - 192u;
-        gui_box(search_x, y + 55u, 176u, 28u, 7u,
+        uint32_t search_x = x + w - 260u;
+        gui_box(search_x, y + 55u, 240u, 28u, 7u,
                 g_file_manager_search_active ? C_ACCENT : C_LINE, C_FIELD);
         gui_round_rect(search_x + 9u, y + 63u, 10u, 10u, 5u, C_MUTED);
         gui_round_rect(search_x + 11u, y + 65u, 6u, 6u, 3u, C_FIELD);
@@ -5688,22 +5774,29 @@ static void file_manager_render(void)
         gui_fill(search_x + 19u, y + 73u, 3u, 3u, C_MUTED);
         if (g_file_manager_search_length) {
             gui_text(search_x + 28u, y + 60u, g_file_manager_search,
-                     120u, 0, C_TEXT);
-            gui_cross(search_x + 157u, y + 65u, C_MUTED);
+                     182u, 0, C_TEXT);
+            gui_cross(search_x + 219u, y + 65u, C_MUTED);
         } else {
-            gui_text(search_x + 28u, y + 60u, "Search", 120u, 0, C_MUTED);
+            gui_text(search_x + 28u, y + 60u, "Search...", 182u, 0, C_MUTED);
         }
     }
 
     file_manager_content_layout(x, y, w, h, &sidebar_w, &content_x,
                                 &content_y, &content_w, &details_x,
                                 &show_details);
-    content_h = h - 150u;
+    content_h = h - 162u;
 
     /* Sidebar */
     sidebar_x = x + 16u;
-    sidebar_y = y + 98u;
-    gui_round_rect(sidebar_x, sidebar_y, sidebar_w, content_h, 8u, C_SIDEBAR);
+    sidebar_y = y + 116u;
+    gui_blend_rect(sidebar_x, sidebar_y, sidebar_w, content_h,
+                   gui_color(29u, 14u, 48u), 54u);
+    gui_blend_rect(sidebar_x, sidebar_y, sidebar_w, 1u, C_LINE, 190u);
+    gui_blend_rect(sidebar_x, sidebar_y + content_h - 1u, sidebar_w, 1u,
+                   C_LINE, 190u);
+    gui_blend_rect(sidebar_x, sidebar_y, 1u, content_h, C_LINE, 190u);
+    gui_blend_rect(sidebar_x + sidebar_w - 1u, sidebar_y, 1u, content_h,
+                   C_LINE, 190u);
     gui_text(sidebar_x + 14u, sidebar_y + 11u, "PLACES", sidebar_w - 28u,
              1, C_MUTED);
     {
@@ -5725,24 +5818,33 @@ static void file_manager_render(void)
                 gui_fill(sidebar_x + 6u, py - 5u, 2u, 30u,
                                       C_ACCENT);
             }
-            gui_round_rect(sidebar_x + 19u, py + 6u, 8u, 8u, 4u,
-                           active ? C_ACCENT : C_LINE);
-            gui_text(sidebar_x + 40u, py + 2u, fm_place_name(i),
+            if (!icon_draw_named(file_manager_place_icon(i), sidebar_x + 14u,
+                                 py - 3u, 24u, 24u))
+                gui_round_rect(sidebar_x + 19u, py + 6u, 8u, 8u, 4u,
+                               active ? C_ACCENT : C_LINE);
+            gui_text(sidebar_x + 44u, py + 2u, fm_place_name(i),
                      sidebar_w - 48u, 0, C_TEXT);
         }
     }
 
     thumbnail_new_frame();
     /* File grid */
-    gui_round_rect(content_x, content_y, content_w, content_h, 8u, C_SURFACE);
-    gui_stars(content_x + 4u, content_y + 36u, content_w - 24u, content_h - 40u);
+    gui_blend_rect(content_x, content_y, content_w, content_h,
+                   gui_color(23u, 10u, 40u), 42u);
+    gui_blend_rect(content_x, content_y, content_w, 1u, C_LINE, 170u);
+    gui_blend_rect(content_x, content_y + content_h - 1u, content_w, 1u,
+                   C_LINE, 170u);
+    gui_blend_rect(content_x, content_y, 1u, content_h, C_LINE, 170u);
+    gui_blend_rect(content_x + content_w - 1u, content_y, 1u, content_h,
+                   C_LINE, 170u);
+    gui_stars(content_x + 4u, content_y + 74u, content_w - 24u, content_h - 78u);
     fm_draw_tabs(content_x, content_y, content_w);
     if (g_zip_mode)
-        fm_zip_strip_draw(content_x, content_y + 34u, content_w);
-    gui_fill(content_x + 10u, content_y + 32u, content_w - 20u,
+        fm_zip_strip_draw(content_x, content_y + 78u, content_w);
+    gui_fill(content_x + 10u, content_y + 50u, content_w - 20u,
                           1u, C_LINE);
 
-    file_manager_grid_metrics(content_w, content_h - fm_zip_strip_h(), &columns, &rows,
+    file_manager_grid_metrics(content_w, content_h - 78u - fm_zip_strip_h(), &columns, &rows,
                               &cell_w, &cell_h, &capacity);
     if (capacity > (uint32_t)g_file_manager_visible_count)
         capacity = (uint32_t)g_file_manager_visible_count;
@@ -5750,8 +5852,8 @@ static void file_manager_render(void)
     g_fm_columns = columns;
     g_fm_capacity = capacity ? capacity : 1u;
     scroll_max = file_manager_scroll_max(capacity);
-    grid_top = content_y + 34u + fm_zip_strip_h();
-    grid_h = content_h - 34u - fm_zip_strip_h();
+    grid_top = content_y + 78u + fm_zip_strip_h();
+    grid_h = content_h - 78u - fm_zip_strip_h();
 
     for (i = 0; i < capacity; ++i) {
         uint32_t item_index = g_file_manager_scroll_offset + i;
@@ -5797,13 +5899,17 @@ static void file_manager_render(void)
             gui_text(card_x + (card_w > 170u ? card_w - 130u : 4u), card_y + 2u,
                      size_text, 120u, 0, C_MUTED);
         } else {
-            if (entry->type == FS_TYPE_DIR)
-                gui_folder_icon(card_x + (card_w - 56u) / 2u, card_y + 16u,
-                                entry->name);
+            if (entry->type == FS_TYPE_DIR) {
+                const char *icon_name = file_manager_directory_icon(entry->name);
+                uint32_t icon_x = card_x + (card_w - 72u) / 2u;
+                if (!icon_draw_named(icon_name, icon_x, card_y + 4u, 72u, 72u))
+                    gui_folder_icon(card_x + (card_w - 56u) / 2u, card_y + 16u,
+                                    entry->name);
+            }
             else
                 file_manager_item_icon(card_x + card_w / 2u, card_y + 15u,
                                        behind, entry);
-            gui_text_centered(card_x + 6u, card_y + 74u, card_w - 12u,
+            gui_text_centered(card_x + 6u, card_y + 80u, card_w - 12u,
                               entry->name, 0, C_TEXT);
         }
     }
@@ -5852,18 +5958,26 @@ static void file_manager_render(void)
     if (show_details)
         file_manager_draw_details(details_x, content_y, 210u, content_h);
 
-    /* Status bar */
-    if (g_job.active)
-        fm_job_draw(x, y, w, h);
-    else
-    gui_text(x + 18u, y + h - 30u,
-             g_file_picker_active ? "Choose a file, then press OPEN" : g_file_manager_status,
-             w - 180u, 0, C_MUTED);
     gui_format_uint((uint32_t)g_file_manager_visible_count,
                     g_file_manager_visible_count == 1 ? " item" : " items",
                     count_text);
-    gui_text(x + w - 18u - gui_text_width(count_text, 0), y + h - 30u,
-             count_text, 120u, 0, C_MUTED);
+    /* Compact status strip, matching the reference window footer. */
+    gui_fill(x + 1u, y + h - 42u, w - 2u, 1u, C_LINE);
+    if (g_job.active)
+        fm_job_draw(x, y, w, h);
+    else {
+        gui_round_rect(x + 18u, y + h - 29u, 10u, 10u, 5u, C_ACCENT);
+        gui_text(x + 36u, y + h - 30u, count_text, 82u, 0, C_TEXT);
+        gui_fill(x + 112u, y + h - 31u, 1u, 13u, C_LINE);
+        gui_text(x + 124u, y + h - 30u,
+                 g_file_picker_active ? "Choose a file, then press OPEN"
+                                      : g_file_manager_status,
+                 w - 330u, 0, C_MUTED);
+        gui_round_rect(x + w - 177u, y + h - 29u, 13u, 13u, 6u, C_ACCENT);
+        gui_round_rect(x + w - 174u, y + h - 27u, 10u, 9u, 4u, C_WINDOW);
+        gui_text(x + w - 154u, y + h - 30u,
+                 "NebulaOS File Manager", 140u, 0, C_TEXT);
+    }
 
     if (g_drag_state == 2)
         fm_drag_ghost(x, y, w, h);
@@ -6012,7 +6126,9 @@ static void desktop_draw_switcher(void)
         const char *icon;
         if (!desktop_switch_info(g_switch_ids[i], &win))
             continue;
-        icon = win.type == WM_WINDOW_FILES ? "files" : "terminal";
+        icon = win.type == WM_WINDOW_FILES ? "files" :
+               win.type == WM_WINDOW_CALCULATOR ? "calculator" :
+               win.type == WM_WINDOW_DOCS ? "docs" : "terminal";
         gui_box(x, y, cw, SWITCH_CARD_H, 9u, selected ? C_ACCENT : C_LINE,
                 selected ? C_SELECT : C_FIELD);
         if (!icon_draw_named(icon, x + (cw - 36u) / 2u, y + 10u, 36u, 36u))
@@ -6039,6 +6155,12 @@ static void desktop_draw_windows(void)
             terminal_app_set_focused(window.id == window_manager_focused_id());
             terminal_app_draw();
             desktop_draw_grip(window.id);
+        } else if (window.type == WM_WINDOW_CALCULATOR && calculator_is_open()) {
+            calculator_set_pos(window.x, window.y);
+            calculator_draw();
+        } else if (window.type == WM_WINDOW_DOCS && docs_is_open()) {
+            docs_set_pos(window.x, window.y);
+            docs_draw();
         }
     }
     desktop_draw_snap_preview();
@@ -6077,6 +6199,12 @@ static void desktop_compose(uint32_t x, uint32_t y, uint32_t w, uint32_t h)
 }
 
 static void desktop_focus_window(uint32_t id);
+static void desktop_open_calculator_window(void);
+static void desktop_draw_calculator(void);
+static int desktop_calculator_focused(void);
+static void desktop_open_docs_window(void);
+static void desktop_draw_docs(void);
+static int desktop_docs_focused(void);
 
 static void desktop_switch_repaint(void)
 {
@@ -6212,6 +6340,18 @@ static void desktop_draw_terminal(void)
     desktop_refresh_rects(&rect, NULL);
 }
 
+/* after a key press: repaint only what the terminal says changed (usually the input line) */
+extern int terminal_app_take_dirty(uint32_t *x, uint32_t *y, uint32_t *w, uint32_t *h);
+static void desktop_draw_terminal_dirty(void)
+{
+    wm_rect_t rect;
+    if (!framebuffer_is_available() || !terminal_app_is_open())
+        return;
+    if (!terminal_app_take_dirty(&rect.x, &rect.y, &rect.w, &rect.h))
+        return;
+    desktop_refresh_rects(&rect, NULL);
+}
+
 static void file_manager_restore_desktop(void)
 {
     desktop_redraw_windows();
@@ -6281,6 +6421,12 @@ static void desktop_close_window(uint32_t id)
     } else if (id == g_terminal_window_id) {
         terminal_app_close();
         g_terminal_window_id = 0;
+    } else if (id == g_calc_window_id) {
+        calculator_close();
+        g_calc_window_id = 0;
+    } else if (id == g_docs_window_id) {
+        docs_close();
+        g_docs_window_id = 0;
     }
     window_manager_close(id);
     focus = window_manager_focused_id();
@@ -6324,7 +6470,7 @@ static int desktop_handle_window_click(uint32_t x, uint32_t y)
         uint32_t now = pit_get_ticks();
         /* two clicks on the title bar within 400 ms (the timer runs at
          * 100 Hz) maximize the window, or bring it back */
-        if (id == g_last_title_id && now - g_last_title_tick <= 40u &&
+        if (id != g_calc_window_id && id != g_docs_window_id && id == g_last_title_id && now - g_last_title_tick <= 40u &&
             (x > g_last_title_x ? x - g_last_title_x : g_last_title_x - x) <= 6u &&
             (y > g_last_title_y ? y - g_last_title_y : g_last_title_y - y) <= 6u) {
             wm_rect_t before, after;
@@ -6343,7 +6489,7 @@ static int desktop_handle_window_click(uint32_t x, uint32_t y)
         (void)window_manager_begin_drag(id, x, y);
         return 1;
     }
-    if (window_manager_hit_is_resize(hit)) {
+    if (id != g_calc_window_id && id != g_docs_window_id && window_manager_hit_is_resize(hit)) {
         (void)window_manager_begin_resize(id, hit, x, y);
         return 1;
     }
@@ -6367,7 +6513,8 @@ static void desktop_update_cursor_shape(void)
             hit = window_manager_hit_test((uint32_t)mx, (uint32_t)my, &id);
             if (!window_manager_hit_is_resize(hit))
                 hit = WM_HIT_NONE;
-            else if (id != window_manager_focused_id() ||
+            else if (id == g_calc_window_id || id == g_docs_window_id ||
+                     id != window_manager_focused_id() ||
                      (id == g_file_manager_window_id &&
                       desktop_file_manager_modal()))
                 hit = WM_HIT_NONE;       /* a click there would not resize */
@@ -6391,7 +6538,8 @@ static void desktop_update_cursor_shape(void)
 /* show or hide the snap preview when the pointer enters/leaves an edge zone */
 static void desktop_update_snap_preview(uint32_t id, uint32_t mx, uint32_t my)
 {
-    wm_snap_t zone = window_manager_snap_zone(id, mx, my);
+    wm_snap_t zone = id == g_calc_window_id || id == g_docs_window_id ?
+        WM_SNAP_NONE : window_manager_snap_zone(id, mx, my);
     wm_rect_t old_rect, new_rect;
     int had_old = g_snap_zone != WM_SNAP_NONE &&
                   window_manager_snap_rect(g_snap_zone, &old_rect) == 0;
@@ -6463,6 +6611,76 @@ static void desktop_open_terminal_window(void)
     }
 }
 
+static void desktop_open_calculator_window(void)
+{
+    wm_rect_t r;
+    if (!g_window_manager_initialized) {
+        window_manager_init();
+        g_window_manager_initialized = 1;
+    }
+    if (calculator_open() != 0)
+        return;
+    g_calc_window_id = window_manager_open(WM_WINDOW_CALCULATOR, "Calculator");
+    if (!g_calc_window_id) {
+        calculator_close();
+        return;
+    }
+    if (window_manager_get_rect(g_calc_window_id, &r) == 0 && !r.w) {
+        calculator_get_rect(&r.x, &r.y, &r.w, &r.h);
+        (void)window_manager_set_rect(g_calc_window_id, r.x, r.y, r.w, r.h);
+        (void)window_manager_set_min_size(g_calc_window_id, r.w, r.h);
+    }
+}
+
+static void desktop_draw_calculator(void)
+{
+    wm_rect_t r;
+    if (desktop_window_rect(g_calc_window_id, &r) == 0)
+        desktop_refresh_rects(&r, NULL);
+}
+
+static int desktop_calculator_focused(void)
+{
+    return calculator_is_open() &&
+           window_manager_focused_type() == WM_WINDOW_CALCULATOR &&
+           !window_manager_is_minimized(g_calc_window_id);
+}
+
+static void desktop_open_docs_window(void)
+{
+    wm_rect_t r;
+    if (!g_window_manager_initialized) {
+        window_manager_init();
+        g_window_manager_initialized = 1;
+    }
+    if (docs_open() != 0)
+        return;
+    g_docs_window_id = window_manager_open(WM_WINDOW_DOCS, "Docs");
+    if (!g_docs_window_id) {
+        docs_close();
+        return;
+    }
+    if (window_manager_get_rect(g_docs_window_id, &r) == 0 && !r.w) {
+        docs_get_rect(&r.x, &r.y, &r.w, &r.h);
+        (void)window_manager_set_rect(g_docs_window_id, r.x, r.y, r.w, r.h);
+        (void)window_manager_set_min_size(g_docs_window_id, r.w, r.h);
+    }
+}
+
+static void desktop_draw_docs(void)
+{
+    wm_rect_t r;
+    if (desktop_window_rect(g_docs_window_id, &r) == 0)
+        desktop_refresh_rects(&r, NULL);
+}
+
+static int desktop_docs_focused(void)
+{
+    return docs_is_open() &&
+           window_manager_focused_type() == WM_WINDOW_DOCS &&
+           !window_manager_is_minimized(g_docs_window_id);
+}
+
 static void desktop_open_file_manager_window(void)
 {
     if (!g_window_manager_initialized) {
@@ -6470,6 +6688,9 @@ static void desktop_open_file_manager_window(void)
         g_window_manager_initialized = 1;
     }
     g_file_manager_open = 1;
+    g_file_manager_animation_active = 1;
+    g_file_manager_animation_start = pit_get_ticks();
+    g_file_manager_animation_last_frame = g_file_manager_animation_start;
     g_file_manager_window_id = window_manager_open(WM_WINDOW_FILES, "Files");
     {
         wm_rect_t rect;
@@ -6481,6 +6702,14 @@ static void desktop_open_file_manager_window(void)
             (void)window_manager_set_min_size(g_file_manager_window_id, 640u, 420u);
         }
     }
+}
+
+static void desktop_image_picker_finish(const char *path, void *context)
+{
+    (void)context;
+    if (!path || image_viewer_open(path) < 0)
+        (void)image_viewer_open_empty();
+    desktop_redraw_windows();
 }
 
 /* the wallpaper changed while the file manager is on screen */
@@ -6703,9 +6932,9 @@ static void file_manager_drag_target(int px, int py, int *kind, int *id)
     if (ux < x || ux >= x + w || uy < y || uy >= y + h)
         return;
 
-    if (uy >= y + 131u && uy < y + h - 52u && ux >= x + 16u &&
-        ux < x + 16u + (w < 680u ? 120u : 142u)) {
-        uint32_t place = (uy - (y + 131u)) / 36u;
+    if (uy >= y + 149u && uy < y + h - 46u && ux >= x + 16u &&
+        ux < x + 16u + (w < 680u ? 132u : 198u)) {
+        uint32_t place = (uy - (y + 149u)) / 36u;
         if (place < file_manager_place_fit(h) &&
             strcmp(fm_place_path(place), g_file_manager_path) != 0 &&
             !fm_drop_blocked(fm_place_path(place))) {
@@ -6724,8 +6953,8 @@ static void file_manager_drag_target(int px, int py, int *kind, int *id)
 
         file_manager_content_layout(x, y, w, h, &sidebar_w, &content_x,
             &content_y, &content_w, &details_x, &show_details);
-        content_h = h - 150u;
-        file_manager_grid_metrics(content_w, content_h - fm_zip_strip_h(), &columns, &rows,
+        content_h = h - 162u;
+        file_manager_grid_metrics(content_w, content_h - 78u - fm_zip_strip_h(), &columns, &rows,
                                   &cell_w, &cell_h, &capacity);
         if (capacity > (uint32_t)g_file_manager_visible_count)
             capacity = (uint32_t)g_file_manager_visible_count;
@@ -6743,8 +6972,8 @@ static void file_manager_drag_target(int px, int py, int *kind, int *id)
                 return;
             }
         }
-        grid_top = content_y + 34u + fm_zip_strip_h();
-        grid_h = content_h - 34u - fm_zip_strip_h();
+        grid_top = content_y + 78u + fm_zip_strip_h();
+        grid_h = content_h - 78u - fm_zip_strip_h();
         if (file_manager_grid_hit(ux, uy, content_x, grid_top, content_w,
                 grid_h, columns, rows, cell_w, cell_h, capacity,
                 &visible_index)) {
@@ -6905,12 +7134,12 @@ static int fm_band_apply(void)
     file_manager_layout(&x, &y, &w, &h);
     file_manager_content_layout(x, y, w, h, &sidebar_w, &content_x, &content_y,
                                 &content_w, &details_x, &show_details);
-    content_h = h - 150u;
-    file_manager_grid_metrics(content_w, content_h - fm_zip_strip_h(), &columns, &rows, &cell_w,
+    content_h = h - 162u;
+    file_manager_grid_metrics(content_w, content_h - 78u - fm_zip_strip_h(), &columns, &rows, &cell_w,
                               &cell_h, &capacity);
     if (capacity > (uint32_t)g_file_manager_visible_count)
         capacity = (uint32_t)g_file_manager_visible_count;
-    grid_top = content_y + 34u + fm_zip_strip_h();
+    grid_top = content_y + 78u + fm_zip_strip_h();
     for (i = 0; i < capacity; ++i) {
         uint32_t item = g_file_manager_scroll_offset + i;
         int e = g_file_manager_visible[item];
@@ -7116,6 +7345,22 @@ void desktop_gui_poll(void)
         framebuffer_get_height() < 360u)
         return;
 
+    /* A short opening sweep across the frame; redraw at 20 fps for 0.9 s. */
+    if (g_file_manager_animation_active && g_file_manager_open &&
+        !g_viewer_open && !notes_is_open() && !image_viewer_is_open() &&
+        !window_manager_dragging() &&
+        window_manager_top_visible() == g_file_manager_window_id) {
+        uint32_t tick = pit_get_ticks();
+        if (tick - g_file_manager_animation_last_frame >= 5u) {
+            g_file_manager_animation_last_frame = tick;
+            if (tick - g_file_manager_animation_start >= 90u)
+                g_file_manager_animation_active = 0;
+            mouse_clear_cursor();
+            file_manager_draw();
+            mouse_draw_cursor();
+        }
+    }
+
     /* the image viewer fills in its thumbnails one at a time while nothing else is going on */
     if (image_viewer_is_open() && image_viewer_wants_idle()) {
         mouse_clear_cursor();
@@ -7164,6 +7409,11 @@ void desktop_gui_poll(void)
             if ((int)t.minute != shown_minute) {
                 shown_minute = (int)t.minute;
                 desktop_refresh_taskbar();
+                {
+                    uint32_t cx, cy, cw, ch;
+                    if (framebuffer_clock_widget_rect(&cx, &cy, &cw, &ch))
+                        desktop_compose(cx, cy, cw, ch);
+                }
             }
         }
     }
@@ -7173,11 +7423,18 @@ void desktop_gui_poll(void)
     if (terminal_app_is_open() && g_terminal_window_id && !notes_is_open() &&
         !image_viewer_is_open() &&
         !g_switch_active &&
-        window_manager_top_visible() == g_terminal_window_id &&
-        terminal_app_tick(pit_get_ticks() * 10u)) {
-        mouse_clear_cursor();
-        terminal_app_draw_anim();
-        mouse_draw_cursor();
+        window_manager_top_visible() == g_terminal_window_id) {
+        int terminal_state = terminal_app_tick(pit_get_ticks() * 10u);
+        if (terminal_state >= 2) {
+            /* a program printed something (or finished): repaint the text */
+            mouse_clear_cursor();
+            desktop_draw_terminal();
+            mouse_draw_cursor();
+        } else if (terminal_state) {
+            mouse_clear_cursor();
+            terminal_app_draw_anim();
+            mouse_draw_cursor();
+        }
     }
 
     {
@@ -7202,7 +7459,8 @@ void desktop_gui_poll(void)
         uint32_t tick = pit_get_ticks();
         if (!g_file_manager_open && !g_viewer_open && !notes_is_open() &&
             !image_viewer_is_open() &&
-            !terminal_app_is_open() && !g_file_manager_create_kind &&
+            !terminal_app_is_open() && !calculator_is_open() &&
+            !docs_is_open() && !g_file_manager_create_kind &&
             !wallpaper_active() &&
             tick - last_background_tick >= 8u) {
             last_background_tick = tick;
@@ -7242,6 +7500,7 @@ void desktop_gui_poll(void)
             return;
         }
         if (g_viewer_open || notes_is_open() || image_viewer_is_open() ||
+            desktop_calculator_focused() || desktop_docs_focused() ||
             (terminal_app_is_open() &&
              window_manager_focused_type() == WM_WINDOW_TERMINAL)) {
             mouse_draw_cursor();
@@ -7265,14 +7524,14 @@ void desktop_gui_poll(void)
                 (void)sidebar_w;
                 (void)details_x;
                 (void)show_details;
-                content_h = h - 150u;
-                file_manager_grid_metrics(content_w, content_h - fm_zip_strip_h(), &columns,
+                content_h = h - 162u;
+                file_manager_grid_metrics(content_w, content_h - 78u - fm_zip_strip_h(), &columns,
                     &rows, &cell_w, &cell_h, &capacity);
                 if (capacity > (uint32_t)g_file_manager_visible_count)
                     capacity = (uint32_t)g_file_manager_visible_count;
                 file_manager_clamp_scroll(capacity);
-                grid_top = content_y + 34u + fm_zip_strip_h();
-                grid_h = content_h - 34u - fm_zip_strip_h();
+                grid_top = content_y + 78u + fm_zip_strip_h();
+                grid_h = content_h - 78u - fm_zip_strip_h();
                 g_file_manager_context_has_target = 0;
                 {
                     uint32_t visible_index;
@@ -7329,11 +7588,20 @@ void desktop_gui_poll(void)
     if (image_viewer_is_open()) {
         /* full screen: the dock and taskbar underneath must not see this click */
         {
-            int changed = image_viewer_handle_click((uint32_t)click_x, (uint32_t)click_y);
-            if (!image_viewer_is_open())
+            int action = image_viewer_handle_click((uint32_t)click_x,
+                                                   (uint32_t)click_y);
+            if (action == 2) {
+                image_viewer_close();
+                if (desktop_file_picker_open("/home/Pictures",
+                                             desktop_image_picker_finish,
+                                             NULL) < 0)
+                    (void)image_viewer_open_empty();
                 desktop_redraw_windows();
-            else if (changed)
-                image_viewer_draw();    /* a bare click on the picture changes nothing */
+            } else if (!image_viewer_is_open()) {
+                desktop_redraw_windows();
+            } else if (action) {
+                image_viewer_draw();
+            }
         }
         mouse_draw_cursor();
         return;
@@ -7368,13 +7636,16 @@ void desktop_gui_poll(void)
         }
         if (framebuffer_dock_hit_test((uint32_t)click_x,
                                       (uint32_t)click_y, &dock_item) &&
-            dock_item < 4u) {
-            if (dock_item == 2u) {
+            dock_item < 6u) {
+            if (dock_item == 5u) {
+                desktop_open_docs_window();
+            } else if (dock_item == 4u) {
+                desktop_open_calculator_window();
+            } else if (dock_item == 2u) {
                 (void)notes_open();
             } else if (dock_item == 3u) {
-                /* Images: the Pictures folder, a click opens the viewer */
-                file_manager_create_defaults();
-                (void)desktop_open_file_manager_at("/home/Pictures");
+                /* Open an empty viewer canvas; its + tile opens Pictures. */
+                (void)image_viewer_open_empty();
             } else if (dock_item == 0u) {
                 file_manager_create_defaults();
                 if (!g_file_manager_history_count)
@@ -7386,6 +7657,28 @@ void desktop_gui_poll(void)
                 desktop_open_terminal_window();
             }
             desktop_redraw_windows();
+            return;
+        }
+    }
+    if (desktop_docs_focused()) {
+        uint32_t hit_id;
+        if (window_manager_hit_test((uint32_t)click_x, (uint32_t)click_y,
+                                    &hit_id) != WM_HIT_NONE &&
+            hit_id == g_docs_window_id) {
+            docs_handle_click((uint32_t)click_x, (uint32_t)click_y);
+            desktop_draw_docs();
+            mouse_draw_cursor();
+            return;
+        }
+    }
+    if (desktop_calculator_focused()) {
+        uint32_t hit_id;
+        if (window_manager_hit_test((uint32_t)click_x, (uint32_t)click_y,
+                                    &hit_id) != WM_HIT_NONE &&
+            hit_id == g_calc_window_id) {
+            calculator_handle_click((uint32_t)click_x, (uint32_t)click_y);
+            desktop_draw_calculator();
+            mouse_draw_cursor();
             return;
         }
     }
@@ -7411,9 +7704,9 @@ void desktop_gui_poll(void)
     if (g_file_manager_search_active) {
         uint32_t search_x;
         file_manager_layout(&x, &y, &w, &h);
-        search_x = x + w - 192u;
+        search_x = x + w - 260u;
         if ((uint32_t)click_x < search_x ||
-            (uint32_t)click_x >= search_x + 176u ||
+            (uint32_t)click_x >= search_x + 240u ||
             (uint32_t)click_y < y + 58u ||
             (uint32_t)click_y >= y + 80u) {
             g_file_manager_search_active = 0;
@@ -7562,31 +7855,31 @@ void desktop_gui_poll(void)
                    (uint32_t)click_y < y + 84u &&
                    (uint32_t)click_x >= x + 16u &&
                    (uint32_t)click_x < x + w - 16u) {
-            uint32_t search_x = x + w - 192u;
+            uint32_t search_x = x + w - 260u;
             if ((uint32_t)click_x >= search_x &&
-                (uint32_t)click_x < search_x + 176u) {
+                (uint32_t)click_x < search_x + 240u) {
                 g_file_manager_search_active = 1;
                 if (g_file_manager_search_length &&
-                    (uint32_t)click_x >= search_x + 150u) {
+                    (uint32_t)click_x >= search_x + 210u) {
                     g_file_manager_search_length = 0;
                     g_file_manager_search[0] = '\0';
                     file_manager_refresh();
                 }
                 file_manager_draw();
-            } else if ((uint32_t)click_x >= x + 18u && (uint32_t)click_x < x + 42u) {
+            } else if ((uint32_t)click_x >= x + 18u && (uint32_t)click_x < x + 50u) {
                 (void)file_manager_history_move(-1);
                 file_manager_draw();
-            } else if ((uint32_t)click_x >= x + 44u &&
-                       (uint32_t)click_x < x + 68u) {
+            } else if ((uint32_t)click_x >= x + 70u &&
+                       (uint32_t)click_x < x + 102u) {
                 (void)file_manager_history_move(1);
                 file_manager_draw();
             } else if (g_file_picker_active &&
-                       (uint32_t)click_x >= x + w - 244u &&
-                       (uint32_t)click_x < x + w - 198u) {
+                       (uint32_t)click_x >= x + w - 314u &&
+                       (uint32_t)click_x < x + w - 270u) {
                 file_picker_choose_selected();
-            } else if ((uint32_t)click_x >= x + 72u &&
-                       (uint32_t)click_x < x + w - (g_file_picker_active ? 252u : 200u) &&
-                       fm_crumb_hit(x + 80u, w - (g_file_picker_active ? 350u : 298u),
+            } else if ((uint32_t)click_x >= x + 128u &&
+                       (uint32_t)click_x < x + w - 260u &&
+                       fm_crumb_hit(x + 134u, w - (g_file_picker_active ? 452u : 400u),
                                     (uint32_t)click_x, g_crumb_target)) {
                 if (strcmp(g_crumb_target, g_file_manager_path) != 0) {
                     g_file_manager_search_length = 0;
@@ -7594,20 +7887,20 @@ void desktop_gui_poll(void)
                     (void)file_manager_navigate(g_crumb_target, 1);
                 }
                 file_manager_draw();
-            } else if ((uint32_t)click_x >= x + 72u) {
+            } else if ((uint32_t)click_x >= x + 128u) {
                 g_file_manager_create_kind = 6;
                 g_file_manager_create_length = 0;
                 g_file_manager_create_name[0] = '\0';
                 g_file_manager_create_error[0] = '\0';
                 file_manager_draw();
             }
-        } else if ((uint32_t)click_y >= y + 98u &&
-                   (uint32_t)click_y < y + h - 52u &&
+        } else if ((uint32_t)click_y >= y + 116u &&
+                   (uint32_t)click_y < y + h - 46u &&
                    (uint32_t)click_x >= x + 16u &&
-                   (uint32_t)click_x < x + 16u + (w < 680u ? 120u : 142u)) {
+                   (uint32_t)click_x < x + 16u + (w < 680u ? 132u : 198u)) {
             uint32_t place;
-            if ((uint32_t)click_y >= y + 131u) {
-                place = ((uint32_t)click_y - (y + 131u)) / 36u;
+            if ((uint32_t)click_y >= y + 149u) {
+                place = ((uint32_t)click_y - (y + 149u)) / 36u;
                 if (place < file_manager_place_fit(h)) {
                     (void)file_manager_navigate(
                         fm_place_path(place), 1);
@@ -7624,20 +7917,20 @@ void desktop_gui_poll(void)
             (void)sidebar_w;
             (void)details_x;
             (void)show_details;
-            content_h = h - 150u;
-            file_manager_grid_metrics(content_w, content_h - fm_zip_strip_h(), &columns, &rows,
+            content_h = h - 162u;
+            file_manager_grid_metrics(content_w, content_h - 78u - fm_zip_strip_h(), &columns, &rows,
                 &cell_w, &cell_h, &capacity);
             if (capacity > (uint32_t)g_file_manager_visible_count)
                 capacity = (uint32_t)g_file_manager_visible_count;
             file_manager_clamp_scroll(capacity);
-            grid_top = content_y + 34u + fm_zip_strip_h();
-            grid_h = content_h - 34u - fm_zip_strip_h();
+            grid_top = content_y + 78u + fm_zip_strip_h();
+            grid_h = content_h - 78u - fm_zip_strip_h();
             if (fm_job_click(click_x, click_y, x, y, w, h)) {
                 file_manager_draw();
             } else if (fm_tab_click(click_x, click_y, content_x, content_y, content_w)) {
                 file_manager_draw();
             } else if (fm_zip_strip_click(click_x, click_y, content_x,
-                                          content_y + 34u, content_w)) {
+                                          content_y + 78u, content_w)) {
                 file_manager_draw();
             } else if (file_manager_scroll_max(capacity) &&
                 (uint32_t)click_x >= content_x + content_w - 16u &&
@@ -7709,6 +8002,7 @@ int desktop_gui_wants_keyboard(void)
             window_manager_focused_id() == g_file_manager_window_id &&
             !window_manager_is_minimized(g_file_manager_window_id)) ||
            g_viewer_open || notes_is_open() || image_viewer_is_open() ||
+           desktop_calculator_focused() || desktop_docs_focused() ||
            g_file_manager_search_active ||
            (g_file_manager_create_kind >= 1 && g_file_manager_create_kind <= 4) ||
            g_file_manager_create_kind == 6;
@@ -7768,13 +8062,45 @@ void desktop_gui_handle_key(char key)
         mouse_draw_cursor();
         return;
     }
+    if (desktop_docs_focused()) {
+        mouse_clear_cursor();
+        if (key == 27)
+            desktop_close_window(g_docs_window_id);
+        else {
+            docs_handle_key(key);
+            desktop_draw_docs();
+        }
+        mouse_draw_cursor();
+        return;
+    }
+    if (desktop_calculator_focused()) {
+        mouse_clear_cursor();
+        if (key == 27)
+            desktop_close_window(g_calc_window_id);
+        else {
+            calculator_handle_key(key);
+            desktop_draw_calculator();
+        }
+        mouse_draw_cursor();
+        return;
+    }
+    /* "=" on an empty desktop opens the calculator */
+    if (key == '=' && window_manager_visible_count() == 0u && !g_viewer_open &&
+        !notes_is_open() && !image_viewer_is_open() &&
+        !g_file_picker_active && !g_file_manager_create_kind) {
+        mouse_clear_cursor();
+        desktop_open_calculator_window();
+        desktop_redraw_windows();
+        mouse_draw_cursor();
+        return;
+    }
     if (terminal_app_is_open() &&
         window_manager_focused_type() == WM_WINDOW_TERMINAL) {
         mouse_clear_cursor();
         terminal_app_handle_key(key);
         if (terminal_app_is_open() &&
             window_manager_focused_type() == WM_WINDOW_TERMINAL)
-            desktop_draw_terminal();
+            desktop_draw_terminal_dirty();
         else if (terminal_app_is_open())
             desktop_redraw_windows();
         else {

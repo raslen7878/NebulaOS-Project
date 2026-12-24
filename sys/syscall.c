@@ -18,6 +18,7 @@
 #include "../include/user_files.h"
 #include "../include/user_console.h"
 #include "../include/user_exec.h"
+#include "../include/trace.h"
 
 #define NULL ((void*)0)
 
@@ -363,6 +364,14 @@ static int sys_brk(uint32_t new_brk, uint32_t a1, uint32_t a2, uint32_t a3, uint
    ============================================================ */
 void syscall_handler(uint32_t *regs)
 {
+    {
+        static uint32_t n;
+        if (n < 60) {
+            ++n;
+            TRACE_D("[trace] syscall pid=", g_current_process >= 0 ? g_processes[g_current_process].pid : -1);
+            TRACE_D("[trace]   number=", regs[0]);
+        }
+    }
     uint32_t sys_nr = regs[0];  /* eax */
 
     if (sys_nr >= MAX_SYSCALLS || syscall_table[sys_nr] == NULL) {

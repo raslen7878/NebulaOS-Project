@@ -1,0 +1,205 @@
+diff --git a/Makefile b/Makefile
+index b646d6f..299cd0b 100755
+--- a/Makefile
++++ b/Makefile
+@@ -26,7 +26,7 @@ ICON_ASSETS = $(wildcard assets/icons/apps/*.bmp)
+ KERNEL_SRCS = kernel/kernel.c kernel/vt.c
+ KERNEL_SRCS += kernel/sched/scheduler.c kernel/sched/scheduler_test.c
+ DRIVER_SRCS = drivers/vgacon.c drivers/keyboard.c
+-DRIVER_SRCS += drivers/serial.c drivers/framebuffer.c
++DRIVER_SRCS += drivers/serial.c drivers/framebuffer.c drivers/rtc.c
+ DRIVER_SRCS += drivers/driver_manager.c drivers/driver_stub.c
+ DRIVER_SRCS += drivers/network_driver.c
+ DRIVER_SRCS += drivers/cpu.c
+@@ -62,7 +62,7 @@ LOADER_SRCS = loader/elf.c
+ KERNEL_OBJS = $(BUILD_DIR)/kernel.o $(BUILD_DIR)/vt.o $(BUILD_DIR)/page_fault.o $(BUILD_DIR)/process.o
+ KERNEL_OBJS += $(BUILD_DIR)/scheduler.o $(BUILD_DIR)/scheduler_test.o
+ DRIVER_OBJS = $(BUILD_DIR)/vgacon.o $(BUILD_DIR)/keyboard.o
+-DRIVER_OBJS += $(BUILD_DIR)/serial.o $(BUILD_DIR)/framebuffer.o
++DRIVER_OBJS += $(BUILD_DIR)/serial.o $(BUILD_DIR)/framebuffer.o $(BUILD_DIR)/rtc.o
+ DRIVER_OBJS += $(BUILD_DIR)/driver_manager.o $(BUILD_DIR)/driver_stub.o
+ DRIVER_OBJS += $(BUILD_DIR)/network_driver.o $(BUILD_DIR)/nvidia_fb.o $(BUILD_DIR)/cpu.o
+ DRIVER_OBJS += $(BUILD_DIR)/ata.o $(BUILD_DIR)/fat32.o
+@@ -147,6 +147,10 @@ $(BUILD_DIR)/framebuffer.o: drivers/framebuffer.c | $(BUILD_DIR)
+ 	$(CC) $(CFLAGS) -c $< -o $@
+ 	@echo "  [CC]    $< -> $@"
+ 
++$(BUILD_DIR)/rtc.o: drivers/rtc.c include/rtc.h include/io.h | $(BUILD_DIR)
++	$(CC) $(CFLAGS) -c $< -o $@
++	@echo "  [CC]    $< -> $@"
++
+ $(BUILD_DIR)/driver_manager.o: drivers/driver_manager.c | $(BUILD_DIR)
+ 	$(CC) $(CFLAGS) -c $< -o $@
+ 	@echo "  [CC]    $< -> $@"
+diff --git a/core/desktop.c b/core/desktop.c
+index 67fe403..71db4ad 100755
+--- a/core/desktop.c
++++ b/core/desktop.c
+@@ -18,6 +18,7 @@
+ #include "../include/shell.h"
+ #include "../include/pit.h"
+ #include "../include/wallpaper.h"
++#include "../include/rtc.h"
+ #include "../include/image.h"
+ #include "../include/thumbnail.h"
+ #include "../include/serial.h"
+@@ -7149,6 +7150,24 @@ void desktop_gui_poll(void)
+     }
+     desktop_update_cursor_shape();
+ 
++    /* the clock: look once a second, repaint the top bar when the minute
++     * changes (full-screen apps cover it, so leave them alone) */
++    {
++        static uint32_t clock_checked;
++        static int shown_minute = -1;
++        uint32_t now = pit_get_ticks();
++        if (now - clock_checked >= 100u && !g_switch_active &&
++            !notes_is_open() && !image_viewer_is_open() && !mouse_left_down()) {
++            rtc_time_t t;
++            clock_checked = now;
++            rtc_read(&t);
++            if ((int)t.minute != shown_minute) {
++                shown_minute = (int)t.minute;
++                desktop_refresh_taskbar();
++            }
++        }
++    }
++
+     /* the terminal animates straight on the screen, so only when it is the
+      * top window (nothing can overlap it) */
+     if (terminal_app_is_open() && g_terminal_window_id && !notes_is_open() &&
+diff --git a/drivers/framebuffer.c b/drivers/framebuffer.c
+index c3b34fe..7b2b397 100755
+--- a/drivers/framebuffer.c
++++ b/drivers/framebuffer.c
+@@ -3,6 +3,7 @@
+ #include "../include/serial.h"
+ #include "../include/string.h"
+ #include "../include/icon_loader.h"
++#include "../include/rtc.h"
+ 
+ typedef struct {
+     int available;
+@@ -1052,6 +1053,24 @@ static void th_icon(uint32_t id, uint32_t x, uint32_t y, uint32_t s)
+     }
+ }
+ 
++/* "DD/MM  HH:MM", 12 characters: the window tabs leave exactly that room. */
++static const char *th_clock_text(void)
++{
++    static char text[13] = "00/00  00:00";
++    rtc_time_t t;
++    uint32_t i;
++    static const uint8_t pos[4] = { 0, 3, 7, 10 };
++    uint8_t v[4];
++
++    rtc_read(&t);
++    v[0] = t.day; v[1] = t.month; v[2] = t.hour; v[3] = t.minute;
++    for (i = 0; i < 4u; ++i) {
++        text[pos[i]] = (char)('0' + v[i] / 10u % 10u);
++        text[pos[i] + 1u] = (char)('0' + v[i] % 10u);
++    }
++    return text;
++}
++
+ /* Top bar and floating dock. */
+ void framebuffer_draw_desktop_shell(void)
+ {
+@@ -1094,7 +1113,7 @@ void framebuffer_draw_desktop_shell(void)
+     status_w = 12u * 6u * scale + 8u;
+     framebuffer_draw_text(width > status_w ? width - status_w : 4u,
+                           (bar_h - 7u * scale) / 2u,
+-                          "SYSTEM READY", scale, muted);
++                          th_clock_text(), scale, white);
+     if (width > status_w + 16u)
+         th_round(width - status_w - 16u, bar_h / 2u - 4u, 8u, 8u, 4u, green, 255u);
+ 
+diff --git a/drivers/rtc.c b/drivers/rtc.c
+new file mode 100644
+index 0000000..b3835c6
+--- /dev/null
++++ b/drivers/rtc.c
+@@ -0,0 +1,62 @@
++/* CMOS real-time clock: a small chip on the motherboard, powered by a battery,
++ * that keeps the time while the machine is off. Ports 0x70 (index) / 0x71. */
++#include "../include/rtc.h"
++#include "../include/io.h"
++
++static uint8_t cmos(uint8_t reg)
++{
++    outb(reg, 0x70);
++    return inb(0x71);
++}
++
++static void read_raw(uint8_t v[6])
++{
++    static const uint8_t regs[6] = { 0x00, 0x02, 0x04, 0x07, 0x08, 0x09 };
++    uint32_t i, spin;
++
++    /* wait while the chip is updating (bounded, never hang the desktop) */
++    for (spin = 0; spin < 100000u && (cmos(0x0A) & 0x80u); ++spin)
++        ;
++    for (i = 0; i < 6u; ++i)
++        v[i] = cmos(regs[i]);
++}
++
++static uint8_t bcd(uint8_t v)
++{
++    return (uint8_t)((v >> 4) * 10u + (v & 0x0Fu));
++}
++
++void rtc_read(rtc_time_t *out)
++{
++    uint8_t a[6], b[6], status, pm;
++    uint32_t i, tries, same;
++
++    /* two identical reads in a row = not caught in the middle of an update */
++    read_raw(a);
++    for (tries = 0; tries < 4u; ++tries) {
++        read_raw(b);
++        for (i = 0, same = 1; i < 6u; ++i) {
++            if (a[i] != b[i])
++                same = 0;
++            a[i] = b[i];
++        }
++        if (same)
++            break;
++    }
++
++    status = cmos(0x0B);
++    pm = a[2] & 0x80u;
++    a[2] &= 0x7Fu;
++    if (!(status & 0x04u))              /* values are BCD */
++        for (i = 0; i < 6u; ++i)
++            a[i] = bcd(a[i]);
++    if (!(status & 0x02u))              /* 12 hour mode */
++        a[2] = (uint8_t)(a[2] % 12u + (pm ? 12u : 0u));
++
++    out->second = a[0];
++    out->minute = a[1];
++    out->hour   = a[2];
++    out->day    = a[3];
++    out->month  = a[4];
++    out->year   = (uint16_t)(2000u + a[5]);
++}
+diff --git a/include/rtc.h b/include/rtc.h
+new file mode 100644
+index 0000000..da5bc71
+--- /dev/null
++++ b/include/rtc.h
+@@ -0,0 +1,15 @@
++#ifndef NEBULA_RTC_H
++#define NEBULA_RTC_H
++
++#include "types.h"
++
++typedef struct {
++    uint8_t second, minute, hour;
++    uint8_t day, month;
++    uint16_t year;
++} rtc_time_t;
++
++/* Read the date and time from the CMOS real-time clock. */
++void rtc_read(rtc_time_t *out);
++
++#endif

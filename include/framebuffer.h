@@ -52,6 +52,9 @@ uint32_t framebuffer_get_pixel(uint32_t x, uint32_t y);
 /* Pixels of the top bar and the dock, so windows can keep clear of them. */
 uint32_t framebuffer_top_bar_height(void);
 uint32_t framebuffer_dock_top(void);
+/* The clock card on the desktop. 0 when the screen is too small for it. */
+int framebuffer_clock_widget_rect(uint32_t *x, uint32_t *y,
+                                  uint32_t *w, uint32_t *h);
 int framebuffer_dock_hit_test(uint32_t x, uint32_t y, uint32_t *item_index);
 
 #endif /* NEBULA_FRAMEBUFFER_H */

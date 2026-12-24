@@ -28,6 +28,8 @@ int  image_info(const char *path, uint32_t *w, uint32_t *h);
 /* Decode a whole file. 0 = ok, then call image_free() when done. */
 int  image_load(const char *path, image_t *img);
 void image_free(image_t *img);
+/* Decode an image that is already in memory. Same result as image_load(). */
+int  image_load_memory(const uint8_t *data, uint32_t len, image_t *img);
 
 /* By file name: .png .jpg .jpeg .gif .bmp .tga .ppm .pgm .pnm .psd .hdr .qoi */
 int  image_is_name(const char *name);

@@ -1,8 +1,8 @@
 /*
  *  NebulaOS Image Viewer (rewritten from scratch)
  *
- *  Opens a picture, shows it full screen and lets you zoom, move around and
- *  step to the other pictures in the same folder.
+ *  Opens a picture in a framed desktop viewer and lets you zoom, move around
+ *  and step to the other pictures in the same folder.
  *
  *  - Own buffer. It never touches the wallpaper or its decoder buffers.
  *  - BMP (8/24/32 bit) is decoded here, row by row, straight from the file.
@@ -37,25 +37,28 @@
 #define THUMB_W    120u            /* strip of small pictures under the big one */
 #define THUMB_H    78u
 #define THUMB_GAP  14u
+#define GRID_TILE  56u
 #define STRIP_H    104u
 #define THUMB_CACHE 7u
 #define TMP_W      240u            /* decode size for a neighbour, then cropped */
 #define TMP_H      156u
 #define THUMB_MAX_BYTES (6u * 1024u * 1024u)   /* do not read bigger files for a thumbnail */
-#define TOP_H      62u
+#define TITLE_H    56u
+#define TOOL_H     78u
+#define TOP_H      (TITLE_H + TOOL_H)
 #define BOT_H      40u
 #define FH         ((uint32_t)UI_FONT_HEIGHT)
 
-#define C_VIEW    framebuffer_rgb(6u, 9u, 19u)
-#define C_WIN     framebuffer_rgb(10u, 15u, 29u)
-#define C_BAR     framebuffer_rgb(13u, 19u, 36u)
-#define C_LINE    framebuffer_rgb(30u, 41u, 68u)
-#define C_BORDER  framebuffer_rgb(48u, 62u, 104u)
-#define C_BTN     framebuffer_rgb(20u, 28u, 48u)
-#define C_ACCENTD framebuffer_rgb(26u, 86u, 140u)
+#define C_VIEW    framebuffer_rgb(5u, 3u, 12u)
+#define C_WIN     framebuffer_rgb(12u, 5u, 27u)
+#define C_BAR     framebuffer_rgb(14u, 7u, 32u)
+#define C_LINE    framebuffer_rgb(66u, 32u, 112u)
+#define C_BORDER  framebuffer_rgb(139u, 54u, 255u)
+#define C_BTN     framebuffer_rgb(28u, 12u, 55u)
+#define C_ACCENTD framebuffer_rgb(96u, 28u, 190u)
 #define C_TEXT    framebuffer_rgb(232u, 238u, 250u)
 #define C_MUTED   framebuffer_rgb(138u, 150u, 176u)
-#define C_ACCENT  framebuffer_rgb(24u, 160u, 251u)
+#define C_ACCENT  framebuffer_rgb(168u, 65u, 255u)
 #define C_DANGER  framebuffer_rgb(205u, 62u, 86u)
 #define C_WARN    framebuffer_rgb(255u, 196u, 61u)
 
@@ -105,6 +108,7 @@ static char     g_names[NAMES_MAX][FS_NAME_MAX];
 static uint32_t g_sizes[NAMES_MAX];
 static uint32_t g_nnames, g_idx, g_fsize;
 static int      g_info;
+static int      g_smooth = 1;
 
 /* view: scale is screen pixels per buffer pixel, 16.16; centre is in buffer
  * pixels, 16.16 */
@@ -201,6 +205,19 @@ static void blend(uint32_t x, uint32_t y, uint32_t color, uint32_t alpha)
         result |= ((a * alpha + b * (255u - alpha)) / 255u) << shift;
     }
     framebuffer_put_pixel(x, y, result);
+}
+
+static void blend_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h,
+                       uint32_t color, uint32_t alpha)
+{
+    uint32_t px, py;
+    if (x >= g_sw || y >= g_sh)
+        return;
+    if (w > g_sw - x) w = g_sw - x;
+    if (h > g_sh - y) h = g_sh - y;
+    for (py = 0u; py < h; ++py)
+        for (px = 0u; px < w; ++px)
+            blend(x + px, y + py, color, alpha);
 }
 
 static uint32_t draw_glyph(uint32_t x, uint32_t y, unsigned char ch,
@@ -625,7 +642,6 @@ static void poly(uint32_t x, uint32_t y, uint32_t size, const int8_t *pt,
 
 static const int8_t P_CHEV_L[] = { 66, 10, 76, 22, 44, 50, 76, 78, 66, 90, 24, 50 };
 static const int8_t P_CHEV_R[] = { 34, 10, 24, 22, 56, 50, 24, 78, 34, 90, 76, 50 };
-static const int8_t P_DOC[]    = { 18, 4, 62, 4, 86, 28, 86, 96, 18, 96 };
 
 /* ---- geometry ------------------------------------------------------- */
 typedef struct {
@@ -640,8 +656,14 @@ static geo_t G;
 static uint32_t strip_slots(void)
 {
     uint32_t m = g_nnames < 5u ? g_nnames : 5u;
-    while (m >= 2u && m * THUMB_W + (m - 1u) * THUMB_GAP + 60u > G.aw)
+    if (m == 1u)
+        return GRID_TILE + 2u * THUMB_GAP + 2u * THUMB_W + 24u <= G.aw
+                   ? 1u : 0u;
+    while (m >= 2u && m * THUMB_W + (m - 1u) * THUMB_GAP +
+           GRID_TILE + 2u * THUMB_GAP + THUMB_W + 24u > G.aw)
         --m;
+    if (m == 1u && g_nnames > 1u)
+        return 0u;
     if (m > 2u && (m & 1u) == 0u)
         --m;                            /* odd, so the current one sits in the middle */
     if (m == 2u && g_nnames > 2u)
@@ -651,18 +673,23 @@ static uint32_t strip_slots(void)
 
 static void update_geometry(void)
 {
-    uint32_t m;
+    uint32_t mx, my;
     g_sw = framebuffer_get_width();
     g_sh = framebuffer_get_height();
-    m = g_sw >= 900u ? 12u : 6u;
+    mx = g_sw / 20u;
+    my = g_sh / 25u;
+    if (mx < 16u) mx = 16u;
+    if (my < 12u) my = 12u;
     G.r = 16u;
-    G.px = m; G.py = m; G.pw = g_sw - 2u * m; G.ph = g_sh - 2u * m;
-    G.ax = G.px + 1u;
-    G.aw = G.pw - 2u;
-    G.ay = G.py + TOP_H;
-    G.ah = G.ph > TOP_H + BOT_H + 1u ? G.ph - TOP_H - BOT_H - 1u : 1u;
+    G.px = mx; G.py = my; G.pw = g_sw - 2u * mx; G.ph = g_sh - 2u * my;
+    G.aw = G.pw * 78u / 100u;
+    G.ax = G.px + (G.pw - G.aw) / 2u;
+    G.ay = G.py + TOP_H + 9u;
+    G.ah = G.ph > TOP_H + BOT_H + 18u
+               ? G.ph - TOP_H - BOT_H - 18u : 1u;
     G.strip = 0u;
-    if (G.ah >= 350u && strip_slots() >= 2u) {
+    if ((G.ah >= 350u && strip_slots() >= 2u) ||
+        (G.ah >= 150u && g_nnames <= 1u)) {
         G.strip = STRIP_H;
         G.ah -= STRIP_H;
     }
@@ -792,7 +819,7 @@ static void draw_picture(int fast)
     uint32_t inv = inv_scale(), acx = G.ax + G.aw / 2u, acy = G.ay + G.ah / 2u;
     int32_t xl, xr, yt, yb, x0, x1, y0, y1, X, Y;
 
-    if (!fast)
+    if (!fast && g_loaded)
         framebuffer_fill_rect(G.ax, G.ay, G.aw, G.ah, C_VIEW);
     if (!g_loaded)
         return;
@@ -813,7 +840,7 @@ static void draw_picture(int fast)
         uint32_t v = (uint32_t)(((uint64_t)(uint32_t)(Y - yt) * inv) + (inv >> 1));
         uint32_t u = (uint32_t)(((uint64_t)(uint32_t)(x0 - xl) * inv) + (inv >> 1));
         uint32_t iy, fy = 0u, iy2;
-        int smooth = g_scale < 0x10000u && !fast;
+        int smooth = g_smooth && g_scale < 0x10000u && !fast;
         if (smooth) {
             uint32_t vv = v > 0x8000u ? v - 0x8000u : 0u;
             iy = vv >> 16;
@@ -854,19 +881,46 @@ static uint32_t bg_color(uint32_t y)
 
 static void draw_backdrop(void)
 {
-    uint32_t y;
-    for (y = 0u; y < g_sh; ++y)
-        framebuffer_fill_rect(0u, y, g_sw, 1u, bg_color(y));
-    framebuffer_fill_rect(G.px, G.py, G.pw, G.ph, C_WIN);
+    uint32_t left = G.ax - (G.px + 1u);
+    uint32_t right = G.px + G.pw - 1u - (G.ax + G.aw);
+    uint32_t lower_y = G.ay + G.ah;
+    uint32_t footer_y = G.py + G.ph - BOT_H;
+    uint32_t k;
+
+    /* Leave the area where a picture belongs untouched when none is loaded. */
+    blend_rect(G.px + 5u, G.py + G.ph - 2u, G.pw - 5u, 7u,
+               framebuffer_rgb(1u, 0u, 7u), 72u);
+    blend_rect(G.px + G.pw - 2u, G.py + 5u, 7u, G.ph - 5u,
+               framebuffer_rgb(1u, 0u, 7u), 72u);
+    blend_rect(G.px + 1u, G.py + 1u, G.pw - 2u, TOP_H + 8u,
+               C_BAR, 202u);
+    blend_rect(G.px + 1u, G.ay, left, G.ah, C_WIN, 184u);
+    blend_rect(G.ax + G.aw, G.ay, right, G.ah, C_WIN, 184u);
+    if (G.strip && footer_y > lower_y)
+        blend_rect(G.px + 1u, lower_y, G.pw - 2u, footer_y - lower_y,
+                   C_BAR, 194u);
+    blend_rect(G.px + 1u, footer_y, G.pw - 2u, BOT_H - 1u,
+               C_BAR, 206u);
+    for (k = 1u; k <= 5u; ++k) {
+        uint32_t alpha = 46u - k * 7u;
+        blend_rect(G.px + G.r, G.py - k, G.pw - 2u * G.r, 1u,
+                   C_BORDER, alpha);
+        blend_rect(G.px + G.r, G.py + G.ph - 1u + k,
+                   G.pw - 2u * G.r, 1u, C_BORDER, alpha);
+        blend_rect(G.px - k, G.py + G.r, 1u, G.ph - 2u * G.r,
+                   C_BORDER, alpha);
+        blend_rect(G.px + G.pw - 1u + k, G.py + G.r,
+                   1u, G.ph - 2u * G.r, C_BORDER, alpha);
+    }
 }
 
 static void draw_edges(void)
 {
     uint32_t r = G.r, i, j;
-    framebuffer_fill_rect(G.px + r, G.py, G.pw - 2u * r, 1u, C_BORDER);
-    framebuffer_fill_rect(G.px + r, G.py + G.ph - 1u, G.pw - 2u * r, 1u, C_BORDER);
-    framebuffer_fill_rect(G.px, G.py + r, 1u, G.ph - 2u * r, C_BORDER);
-    framebuffer_fill_rect(G.px + G.pw - 1u, G.py + r, 1u, G.ph - 2u * r, C_BORDER);
+    framebuffer_fill_rect(G.px + r, G.py, G.pw - 2u * r, 2u, C_BORDER);
+    framebuffer_fill_rect(G.px + r, G.py + G.ph - 2u, G.pw - 2u * r, 2u, C_BORDER);
+    framebuffer_fill_rect(G.px, G.py + r, 2u, G.ph - 2u * r, C_BORDER);
+    framebuffer_fill_rect(G.px + G.pw - 2u, G.py + r, 2u, G.ph - 2u * r, C_BORDER);
     for (j = 0u; j < r; ++j) {                      /* round the four corners */
         for (i = 0u; i < r; ++i) {
             int32_t dx4 = (int32_t)(4u * r) - 4 * (int32_t)i - 2;
@@ -909,14 +963,14 @@ static void fmt_size(uint32_t bytes, char *out, uint32_t cap)
     }
 }
 
-enum { B_PREV, B_NEXT, B_OUT, B_PCT, B_IN, B_FIT, B_ONE, B_INFO, B_CLOSE, B_COUNT };
+enum { B_PREV, B_NEXT, B_OUT, B_PCT, B_IN, B_FIT, B_ONE, B_INFO, B_SETTINGS, B_COUNT };
 typedef struct { uint32_t x, w; } btn_t;
 
 static void layout_buttons(btn_t *b)
 {
-    static const uint32_t w[B_COUNT]   = { 34u, 34u, 32u, 60u, 32u, 46u, 46u, 34u, 34u };
+    static const uint32_t w[B_COUNT]   = { 52u, 52u, 40u, 112u, 40u, 68u, 68u, 50u, 50u };
     /* gap between button i and the one to its right */
-    static const uint32_t gap[B_COUNT] = { 4u, 14u, 0u, 0u, 14u, 2u, 8u, 8u, 0u };
+    static const uint32_t gap[B_COUNT] = { 8u, 16u, 0u, 0u, 16u, 6u, 12u, 10u, 0u };
     uint32_t x = G.px + G.pw - 18u;
     int i;
     for (i = B_COUNT - 1; i >= 0; --i) {
@@ -928,7 +982,7 @@ static void layout_buttons(btn_t *b)
 
 static int btn_usable(const btn_t *b, uint32_t i)
 {
-    if (b[i].x < G.px + 260u)
+    if (b[i].x < G.px + 400u)
         return 0;                                    /* no room: hide */
     if ((i == B_PREV || i == B_NEXT) && g_nnames < 2u)
         return 0;
@@ -939,17 +993,57 @@ static void draw_top(void)
 {
     btn_t b[B_COUNT];
     char sub[64], num[12];
-    uint32_t by = G.py + (TOP_H - 34u) / 2u, name_w;
+    uint32_t by = G.py + TITLE_H + (TOOL_H - 40u) / 2u, name_w;
     const char *leaf = g_path, *p;
 
-    framebuffer_fill_rect(G.px + 1u, G.py + 1u, G.pw - 2u, TOP_H - 2u, C_WIN);
-    framebuffer_fill_rect(G.px + 1u, G.py + TOP_H - 1u, G.pw - 2u, 1u, C_LINE);
-    poly(G.px + 20u, G.py + (TOP_H - 26u) / 2u, 26u, P_DOC, 5u, C_ACCENT);
+    layout_buttons(b);
+    blend_rect(G.px + 1u, G.py + TITLE_H - 1u, G.pw - 2u, 1u, C_LINE, 190u);
+    blend_rect(G.px + 1u, G.py + TOP_H - 1u, G.pw - 2u, 1u, C_LINE, 190u);
+    {
+        uint32_t cx = G.px + 35u, cy = G.py + 28u;
+        disc(cx - 8u, cy - 8u, 16u, C_ACCENT);
+        disc(cx - 5u, cy - 5u, 10u, C_BAR);
+        line((int32_t)cx - 17, (int32_t)cy + 7,
+             (int32_t)cx + 17, (int32_t)cy - 7, 3u, C_ACCENT);
+        line((int32_t)cx - 15, (int32_t)cy + 8,
+             (int32_t)cx + 15, (int32_t)cy - 6, 1u, C_TEXT);
+    }
+    draw_str(G.px + 60u, G.py + 17u, "NebulaOS Image Viewer",
+             G.pw - 180u, C_TEXT, 1);
+
+    /* window controls at the title bar's right edge */
+    {
+        uint32_t cy = G.py + TITLE_H / 2u, cx = G.px + G.pw - 82u;
+        framebuffer_fill_rect(cx - 51u, cy, 16u, 2u, C_TEXT);
+        framebuffer_fill_rect(cx - 20u, cy - 8u, 16u, 16u, C_TEXT);
+        framebuffer_fill_rect(cx - 18u, cy - 6u, 12u, 12u, C_BAR);
+        line((int32_t)cx + 18, (int32_t)cy - 7, (int32_t)cx + 32,
+             (int32_t)cy + 7, 2u, C_TEXT);
+        line((int32_t)cx + 32, (int32_t)cy - 7, (int32_t)cx + 18,
+             (int32_t)cy + 7, 2u, C_TEXT);
+    }
+
+    /* file identity and metadata sit in their own toolbar row */
+    {
+        uint32_t iy = G.py + TITLE_H + (TOOL_H - 48u) / 2u;
+        rrect(G.px + 22u, iy, 48u, 48u, 10u, C_ACCENTD);
+        rrect(G.px + 31u, iy + 10u, 30u, 27u, 5u, C_TEXT);
+        rrect(G.px + 34u, iy + 13u, 24u, 21u, 4u, C_ACCENTD);
+        disc(G.px + 38u, iy + 16u, 5u, C_TEXT);
+        line((int32_t)G.px + 36, (int32_t)iy + 31,
+             (int32_t)G.px + 45, (int32_t)iy + 23, 2u, C_TEXT);
+        line((int32_t)G.px + 44, (int32_t)iy + 25,
+             (int32_t)G.px + 55, (int32_t)iy + 33, 2u, C_TEXT);
+    }
     for (p = g_path; *p; ++p)
         if (*p == '/' && p[1])
             leaf = p + 1;
-    name_w = G.pw > 560u ? G.pw / 3u : 140u;
-    draw_str(G.px + 58u, G.py + 10u, leaf, name_w, C_TEXT, 1);
+    name_w = b[B_PREV].x > G.px + 108u ? b[B_PREV].x - G.px - 122u : 160u;
+    if (g_loaded)
+        draw_str(G.px + 92u, G.py + TITLE_H + 17u, leaf, name_w, C_TEXT, 1);
+    else
+        draw_str(G.px + 92u, G.py + TITLE_H + 17u, "Choose an image",
+                 name_w, C_TEXT, 1);
     sub[0] = '\0';
     if (g_loaded) {
         utoa10(g_src_w, num);
@@ -968,53 +1062,56 @@ static void draw_top(void)
             append(sub, sizeof(sub), sz);
         }
     } else {
-        append(sub, sizeof(sub), "Cannot be shown");
+        append(sub, sizeof(sub), g_err[0] ? "Cannot be shown" : "Select an image to preview");
     }
-    draw_str(G.px + 58u, G.py + 10u + FH + 3u, sub, name_w, C_MUTED, 0);
+    draw_str(G.px + 92u, G.py + TITLE_H + 17u + FH + 4u, sub, name_w, C_MUTED, 0);
 
-    layout_buttons(b);
     if (btn_usable(b, B_PREV)) {                                 /* < > pair */
-        rrect(b[B_PREV].x, by, b[B_NEXT].x + b[B_NEXT].w - b[B_PREV].x, 34u, 9u, C_BTN);
-        framebuffer_fill_rect(b[B_NEXT].x - 2u, by + 8u, 1u, 18u, C_LINE);
-        poly(b[B_PREV].x + 9u, by + 9u, 16u, P_CHEV_L, 6u, C_TEXT);
-        poly(b[B_NEXT].x + 9u, by + 9u, 16u, P_CHEV_R, 6u, C_TEXT);
+        rrect(b[B_PREV].x, by, b[B_NEXT].x + b[B_NEXT].w - b[B_PREV].x, 40u, 12u, C_BTN);
+        framebuffer_fill_rect(b[B_NEXT].x - 2u, by + 10u, 1u, 20u, C_LINE);
+        poly(b[B_PREV].x + 17u, by + 11u, 18u, P_CHEV_L, 6u, C_TEXT);
+        poly(b[B_NEXT].x + 17u, by + 11u, 18u, P_CHEV_R, 6u, C_TEXT);
     }
     if (btn_usable(b, B_OUT)) {                                  /* - 100% + */
-        uint32_t zw = b[B_IN].x + b[B_IN].w - b[B_OUT].x, cy = by + 17u;
+        uint32_t zw = b[B_IN].x + b[B_IN].w - b[B_OUT].x, cy = by + 20u;
         char pct[12];
-        rrect(b[B_OUT].x, by, zw, 34u, 9u, C_BTN);
-        framebuffer_fill_rect(b[B_PCT].x, by + 8u, 1u, 18u, C_LINE);
-        framebuffer_fill_rect(b[B_IN].x, by + 8u, 1u, 18u, C_LINE);
-        framebuffer_fill_rect(b[B_OUT].x + 11u, cy - 1u, 10u, 2u, C_TEXT);
-        framebuffer_fill_rect(b[B_IN].x + 11u, cy - 1u, 10u, 2u, C_TEXT);
-        framebuffer_fill_rect(b[B_IN].x + 15u, cy - 5u, 2u, 10u, C_TEXT);
+        rrect(b[B_OUT].x, by, zw, 40u, 12u, C_BTN);
+        framebuffer_fill_rect(b[B_PCT].x, by + 10u, 1u, 20u, C_LINE);
+        framebuffer_fill_rect(b[B_IN].x, by + 10u, 1u, 20u, C_LINE);
+        framebuffer_fill_rect(b[B_OUT].x + 14u, cy - 1u, 12u, 2u, C_TEXT);
+        framebuffer_fill_rect(b[B_IN].x + 14u, cy - 1u, 12u, 2u, C_TEXT);
+        framebuffer_fill_rect(b[B_IN].x + 19u, cy - 6u, 2u, 12u, C_TEXT);
         if (g_loaded) {
             utoa10((g_scale * 100u >> 16) / g_f, pct);
             append(pct, sizeof(pct), "%");
-            draw_center(b[B_PCT].x, by + (34u - FH) / 2u, b[B_PCT].w, pct, C_TEXT, 1);
+            draw_center(b[B_PCT].x, by + (40u - FH) / 2u, b[B_PCT].w, pct, C_TEXT, 1);
         }
     }
     if (btn_usable(b, B_FIT)) {                                  /* Fit | 1:1 */
         int at_fit = g_loaded && g_scale == fit_scale();
         int at_one = g_loaded && g_scale == (g_f << 16);
-        rrect(b[B_FIT].x, by, b[B_ONE].x + b[B_ONE].w - b[B_FIT].x, 34u, 9u, C_BTN);
+        rrect(b[B_FIT].x, by, b[B_ONE].x + b[B_ONE].w - b[B_FIT].x, 40u, 12u, C_BTN);
         if (at_fit)
-            rrect(b[B_FIT].x + 3u, by + 3u, b[B_FIT].w - 4u, 28u, 7u, C_ACCENTD);
+            rrect(b[B_FIT].x + 3u, by + 3u, b[B_FIT].w - 4u, 34u, 10u, C_ACCENTD);
         else if (at_one)
-            rrect(b[B_ONE].x + 1u, by + 3u, b[B_ONE].w - 4u, 28u, 7u, C_ACCENTD);
-        draw_center(b[B_FIT].x, by + (34u - FH) / 2u, b[B_FIT].w, "Fit", C_TEXT, at_fit);
-        draw_center(b[B_ONE].x, by + (34u - FH) / 2u, b[B_ONE].w, "1:1", C_TEXT, at_one);
+            rrect(b[B_ONE].x + 1u, by + 3u, b[B_ONE].w - 4u, 34u, 10u, C_ACCENTD);
+        draw_center(b[B_FIT].x, by + (40u - FH) / 2u, b[B_FIT].w, "Fit", C_TEXT, at_fit);
+        draw_center(b[B_ONE].x, by + (40u - FH) / 2u, b[B_ONE].w, "1:1", C_TEXT, at_one);
     }
     if (btn_usable(b, B_INFO)) {
-        rrect(b[B_INFO].x, by, 34u, 34u, 9u, g_info ? C_ACCENTD : C_BTN);
-        draw_center(b[B_INFO].x, by + (34u - FH) / 2u, 34u, "i", C_TEXT, 1);
+        rrect(b[B_INFO].x, by, 50u, 40u, 12u, g_info ? C_ACCENTD : C_BTN);
+        draw_center(b[B_INFO].x, by + (40u - FH) / 2u, 50u, "i", C_TEXT, 1);
     }
-    if (btn_usable(b, B_CLOSE)) {
-        rrect(b[B_CLOSE].x, by, 34u, 34u, 9u, C_BTN);
-        line((int32_t)b[B_CLOSE].x + 12, (int32_t)by + 12, (int32_t)b[B_CLOSE].x + 21,
-             (int32_t)by + 21, 2u, C_TEXT);
-        line((int32_t)b[B_CLOSE].x + 21, (int32_t)by + 12, (int32_t)b[B_CLOSE].x + 12,
-             (int32_t)by + 21, 2u, C_TEXT);
+    if (btn_usable(b, B_SETTINGS)) {
+        uint32_t cx = b[B_SETTINGS].x + 25u, cy = by + 20u;
+        rrect(b[B_SETTINGS].x, by, 50u, 40u, 12u, C_BTN);
+        framebuffer_fill_rect(cx - 2u, cy - 13u, 4u, 5u, C_TEXT);
+        framebuffer_fill_rect(cx - 2u, cy + 8u, 4u, 5u, C_TEXT);
+        framebuffer_fill_rect(cx - 13u, cy - 2u, 5u, 4u, C_TEXT);
+        framebuffer_fill_rect(cx + 8u, cy - 2u, 5u, 4u, C_TEXT);
+        disc(cx - 8u, cy - 8u, 16u, C_TEXT);
+        disc(cx - 4u, cy - 4u, 8u, C_BTN);
+        disc(cx - 2u, cy - 2u, 4u, C_TEXT);
     }
 }
 
@@ -1023,8 +1120,8 @@ static void draw_bottom(void)
     char info[64], num[12];
     uint32_t y = G.py + G.ph - BOT_H, ty = y + (BOT_H - FH) / 2u, x = G.px + 20u;
 
-    framebuffer_fill_rect(G.px + 1u, y, G.pw - 2u, BOT_H - 1u, C_WIN);
-    framebuffer_fill_rect(G.px + 1u, y - 1u, G.pw - 2u, 1u, C_LINE);
+    blend_rect(G.px + 1u, y, G.pw - 2u, BOT_H - 1u, C_BAR, 210u);
+    blend_rect(G.px + 1u, y - 1u, G.pw - 2u, 1u, C_LINE, 190u);
     if (g_nnames > 1u) {
         uint32_t dots = g_nnames < 12u ? g_nnames : 12u, i, active;
         info[0] = '\0';
@@ -1055,11 +1152,25 @@ static void draw_bottom(void)
             append(info, sizeof(info), g_f > 1u ? "  |  File is cut short" : "File is cut short");
         x += draw_str(x, ty, info, 240u, C_WARN, 0);
     }
-    if (G.pw > 700u) {
-        static const char hints[] = "+ - zoom   0 fit   1 actual   n p browse   i info   Esc close";
-        uint32_t hw = str_w(hints, 0);
-        if (G.px + G.pw - 20u - hw > x + 20u)
-            draw_str(G.px + G.pw - 20u - hw, ty, hints, hw + 2u, C_MUTED, 0);
+    if (!g_loaded)
+        draw_str(x, ty, g_err[0] ? "Picture could not be opened" : "No image selected",
+                 220u, C_MUTED, 0);
+    if (g_loaded && G.pw > 700u) {
+        char details[64], sz[24];
+        details[0] = '\0';
+        utoa10((g_scale * 100u >> 16) / g_f, num);
+        append(details, sizeof(details), num);
+        append(details, sizeof(details), "%  |  ");
+        utoa10(g_src_w, num); append(details, sizeof(details), num);
+        append(details, sizeof(details), " x ");
+        utoa10(g_src_h, num); append(details, sizeof(details), num);
+        append(details, sizeof(details), "  |  ");
+        fmt_size(g_fsize, sz, sizeof(sz));
+        append(details, sizeof(details), sz);
+        {
+            uint32_t dw = str_w(details, 0);
+            draw_str(G.px + G.pw - 20u - dw, ty, details, dw + 1u, C_TEXT, 0);
+        }
     }
 }
 
@@ -1091,7 +1202,7 @@ static int info_card_rect(uint32_t *x, uint32_t *y, uint32_t *w, uint32_t *h)
 {
     *w = 300u;
     *h = 22u + 6u * (FH + 6u);
-    if (!g_info || G.aw < *w + 40u || G.ah < *h + 40u)
+    if (!g_loaded || !g_info || G.aw < *w + 40u || G.ah < *h + 40u)
         return 0;
     *x = G.ax + 16u;
     *y = G.ay + G.ah - *h - 16u;
@@ -1150,7 +1261,8 @@ static void draw_info_card(void)
     }
     draw_str(x + 16u, ty, text, w - 32u, C_MUTED, 0);
     ty += lh;
-    draw_str(x + 16u, ty, "drag or w a s d to move", w - 32u, C_ACCENT, 0);
+    draw_str(x + 16u, ty, g_smooth ? "smooth scaling: on" : "smooth scaling: off",
+             w - 32u, C_ACCENT, 0);
 }
 
 static void draw_error(void)
@@ -1319,9 +1431,27 @@ static uint32_t strip_layout(uint32_t *vis)
 
 static void strip_slot_rect(uint32_t i, uint32_t m, uint32_t *x, uint32_t *y)
 {
-    uint32_t total = m * THUMB_W + (m - 1u) * THUMB_GAP;
-    *x = G.ax + (G.aw - total) / 2u + i * (THUMB_W + THUMB_GAP);
+    uint32_t thumbs = m ? m * THUMB_W + (m - 1u) * THUMB_GAP : 0u;
+    uint32_t total = GRID_TILE + THUMB_GAP + thumbs + THUMB_GAP + THUMB_W;
+    *x = G.ax + (G.aw - total) / 2u + GRID_TILE + THUMB_GAP +
+         i * (THUMB_W + THUMB_GAP);
     *y = G.ay + G.ah + (STRIP_H - THUMB_H) / 2u;
+}
+
+static void strip_plus_rect(uint32_t m, uint32_t *x, uint32_t *y)
+{
+    uint32_t thumbs = m ? m * THUMB_W + (m - 1u) * THUMB_GAP : 0u;
+    uint32_t total = GRID_TILE + THUMB_GAP + thumbs + THUMB_GAP + THUMB_W;
+    *x = G.ax + (G.aw - total) / 2u + GRID_TILE + THUMB_GAP + thumbs + THUMB_GAP;
+    *y = G.ay + G.ah + (STRIP_H - THUMB_H) / 2u;
+}
+
+static void strip_grid_rect(uint32_t m, uint32_t *x, uint32_t *y)
+{
+    uint32_t thumbs = m ? m * THUMB_W + (m - 1u) * THUMB_GAP : 0u;
+    uint32_t total = GRID_TILE + THUMB_GAP + thumbs + THUMB_GAP + THUMB_W;
+    *x = G.ax + (G.aw - total) / 2u;
+    *y = G.ay + G.ah + (STRIP_H - GRID_TILE) / 2u;
 }
 
 static int32_t thumb_next_missing(void)
@@ -1369,20 +1499,28 @@ static void blit_thumb(uint32_t x, uint32_t y, const uint32_t *px, int dim)
 
 static void draw_strip(void)
 {
-    uint32_t vis[5], m, i, x0, y0, total;
+    uint32_t vis[5], m, i, x0, y0, total, plus_x, plus_y, grid_x, grid_y;
     if (!G.strip)
         return;
-    framebuffer_fill_rect(G.ax, G.ay + G.ah, G.aw, G.strip, C_VIEW);
     m = strip_layout(vis);
-    if (!m)
-        return;
-    strip_slot_rect(0u, m, &x0, &y0);
-    total = m * THUMB_W + (m - 1u) * THUMB_GAP;
-    rrect(x0 - 18u, y0 - 12u, total + 36u, THUMB_H + 24u, 14u, C_BORDER);
-    rrect(x0 - 17u, y0 - 11u, total + 34u, THUMB_H + 22u, 13u, C_BAR);
+    strip_plus_rect(m, &plus_x, &plus_y);
+    strip_grid_rect(m, &grid_x, &grid_y);
+    if (m) {
+        strip_slot_rect(0u, m, &x0, &y0);
+        total = GRID_TILE + THUMB_GAP + m * THUMB_W +
+                (m - 1u) * THUMB_GAP + THUMB_GAP + THUMB_W;
+        rrect(grid_x - 18u, y0 - 12u, total + 36u, THUMB_H + 24u, 14u, C_BORDER);
+        rrect(grid_x - 17u, y0 - 11u, total + 34u, THUMB_H + 22u, 13u, C_BAR);
+    } else {
+        y0 = plus_y;
+        rrect(grid_x - 18u, plus_y - 12u, GRID_TILE + THUMB_GAP + THUMB_W + 36u,
+              THUMB_H + 24u, 14u, C_BORDER);
+        rrect(grid_x - 17u, plus_y - 11u, GRID_TILE + THUMB_GAP + THUMB_W + 34u,
+              THUMB_H + 22u, 13u, C_BAR);
+    }
     for (i = 0u; i < m; ++i) {
         uint32_t x, y;
-        int active = vis[i] == g_idx;
+        int active = g_loaded && vis[i] == g_idx;
         int32_t e = thumb_find(vis[i]);
         strip_slot_rect(i, m, &x, &y);
         if (active)
@@ -1397,6 +1535,18 @@ static void draw_strip(void)
             draw_center(x, y + (THUMB_H - FH) / 2u, THUMB_W, label, e >= 0 && g_th_state[e] != TH_BIG ? C_DANGER : C_MUTED, 0);
         }
     }
+    rrect(grid_x - 1u, grid_y - 1u, GRID_TILE + 2u, GRID_TILE + 2u, 10u, C_LINE);
+    rrect(grid_x, grid_y, GRID_TILE, GRID_TILE, 9u, C_BTN);
+    rrect(grid_x + 12u, grid_y + 12u, 13u, 13u, 3u, C_ACCENT);
+    rrect(grid_x + 31u, grid_y + 12u, 13u, 13u, 3u, C_ACCENT);
+    rrect(grid_x + 12u, grid_y + 31u, 13u, 13u, 3u, C_ACCENT);
+    rrect(grid_x + 31u, grid_y + 31u, 13u, 13u, 3u, C_ACCENT);
+    rrect(plus_x - 1u, plus_y - 1u, THUMB_W + 2u, THUMB_H + 2u, 10u, C_LINE);
+    rrect(plus_x, plus_y, THUMB_W, THUMB_H, 9u, C_BTN);
+    framebuffer_fill_rect(plus_x + THUMB_W / 2u - 18u,
+                          plus_y + THUMB_H / 2u - 2u, 36u, 4u, C_ACCENT);
+    framebuffer_fill_rect(plus_x + THUMB_W / 2u - 2u,
+                          plus_y + THUMB_H / 2u - 18u, 4u, 36u, C_ACCENT);
 }
 
 int image_viewer_wants_idle(void)
@@ -1427,7 +1577,7 @@ void image_viewer_draw(void)
     update_geometry();
     draw_backdrop();
     draw_picture(0);
-    if (!g_loaded)
+    if (!g_loaded && g_err[0])
         draw_error();
     draw_strip();
     draw_nav();
@@ -1570,6 +1720,30 @@ int image_viewer_open(const char *path)
     return 0;
 }
 
+int image_viewer_open_empty(void)
+{
+    uint32_t i;
+    g_err[0] = '\0';
+    g_path[0] = '\0';
+    g_fsize = 0u;
+    g_loaded = 0;
+    g_truncated = 0;
+    g_info = 0;
+    g_f = 1u;
+    g_bw = g_bh = 0u;
+    g_scale = 0x10000u;
+    g_ptr_down = g_drag_ok = g_moved = g_dragging = 0;
+    for (i = 0u; i < THUMB_CACHE; ++i) {
+        g_th_idx[i] = -1;
+        g_th_state[i] = 0u;
+    }
+    g_open = 1;
+    strcpy(g_dir, "/home/Pictures");
+    scan_folder("/home/Pictures/");
+    update_geometry();
+    return 0;
+}
+
 const char *image_viewer_error(void)
 {
     return g_err;
@@ -1640,19 +1814,28 @@ int image_viewer_handle_click(uint32_t x, uint32_t y)
         return 0;
     update_geometry();
 
-    if (y >= G.py && y < G.py + TOP_H) {                    /* top bar */
-        uint32_t by = G.py + (TOP_H - 34u) / 2u;
-        layout_buttons(b);
-        if (y < by || y >= by + 34u)
-            return 0;
-        if (hit_btn(b, B_CLOSE, x))
+    if (y >= G.py && y < G.py + TITLE_H) {
+        if (x >= G.px + G.pw - 64u) {
             image_viewer_close();
-        else if (hit_btn(b, B_INFO, x))
+            return 1;
+        }
+        return 0;
+    }
+    if (y >= G.py + TITLE_H && y < G.py + TOP_H) {          /* tool row */
+        uint32_t by = G.py + TITLE_H + (TOOL_H - 40u) / 2u;
+        layout_buttons(b);
+        if (!g_loaded && x >= G.px + 18u && x < G.px + 78u)
+            return 2;
+        if (y < by || y >= by + 40u)
+            return 0;
+        if (hit_btn(b, B_INFO, x) && g_loaded)
             g_info = !g_info;
         else if (hit_btn(b, B_PREV, x))
             step_picture(-1);
         else if (hit_btn(b, B_NEXT, x))
             step_picture(1);
+        else if (hit_btn(b, B_SETTINGS, x))
+            g_smooth = !g_smooth;
         else if (!g_loaded)
             return 0;
         else if (hit_btn(b, B_OUT, x))
@@ -1671,11 +1854,18 @@ int image_viewer_handle_click(uint32_t x, uint32_t y)
     }
     if (G.strip && y >= G.ay + G.ah && y < G.ay + G.ah + G.strip) {   /* thumbnails */
         uint32_t vis[5], m = strip_layout(vis), i;
+        uint32_t px, py, gx, gy;
+        strip_plus_rect(m, &px, &py);
+        strip_grid_rect(m, &gx, &gy);
+        if (x >= gx && x < gx + GRID_TILE && y >= gy && y < gy + GRID_TILE)
+            return 2;
+        if (x >= px && x < px + THUMB_W && y >= py && y < py + THUMB_H)
+            return 2;                    /* ask the desktop to browse for a picture */
         for (i = 0u; i < m; ++i) {
             uint32_t tx, ty;
             strip_slot_rect(i, m, &tx, &ty);
             if (x >= tx && x < tx + THUMB_W && y >= ty && y < ty + THUMB_H) {
-                if (vis[i] == g_idx)
+                if (g_loaded && vis[i] == g_idx)
                     return 0;
                 goto_index(vis[i]);
                 return 1;

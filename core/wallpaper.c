@@ -16,6 +16,7 @@
 #include "../include/fs.h"
 #include "../include/nebula_paths.h"
 #include "../include/string.h"
+#include "../include/default_wallpaper.h"
 
 #define WALL_MAX_PIXELS  (1280u * 800u)
 #define IMG_MAX_W        8192u
@@ -1029,11 +1030,49 @@ const uint32_t *wallpaper_buffer(uint32_t *w, uint32_t *h, uint32_t *factor)
     return g_wall;
 }
 
+/* The wallpaper built into the kernel: shown whenever the user has not
+ * picked a file (no disk, no config, or "default wallpaper"). */
+static void load_builtin(void)
+{
+    static int broken;
+    image_t im;
+    uint32_t x, y;
+    int rc;
+
+    if (broken || !framebuffer_is_available())
+        return;
+    rc = image_load_memory(default_wallpaper_jpg,
+                           sizeof(default_wallpaper_jpg), &im);
+    if (rc == 0) {
+        rc = sc_begin(im.w, im.h, 0);
+        for (y = 0; rc == 0 && y < im.h; ++y) {
+            const uint8_t *s = im.rgba + (size_t)y * im.w * 4u;
+            for (x = 0; x < im.w; ++x) {
+                g_row_rgb[x * 3u]      = s[x * 4u];
+                g_row_rgb[x * 3u + 1u] = s[x * 4u + 1u];
+                g_row_rgb[x * 3u + 2u] = s[x * 4u + 2u];
+            }
+            sc_push(y, g_row_rgb);
+        }
+        image_free(&im);
+    }
+    if (rc != 0) {
+        broken = 1;                     /* fall back to the drawn background */
+        return;
+    }
+    sc_end();
+    g_bw = g_sc.bw; g_bh = g_sc.bh; g_factor = g_sc.factor;
+    g_path[0] = '\0';
+    g_active = 1;
+}
+
 int wallpaper_draw(void)
 {
     uint32_t W, H, x, y, pitch;
     uint8_t *base;
 
+    if (!g_active)
+        load_builtin();
     if (!g_active || !framebuffer_is_available())
         return 0;
     W = framebuffer_get_width();

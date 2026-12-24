@@ -75,6 +75,8 @@ CORE_OBJS += $(BUILD_DIR)/logging.o $(BUILD_DIR)/timer.o $(BUILD_DIR)/shell.o $(
 CORE_OBJS += $(BUILD_DIR)/icon_loader.o
 CORE_OBJS += $(BUILD_DIR)/terminal_app.o
 CORE_OBJS += $(BUILD_DIR)/notes.o
+CORE_OBJS += $(BUILD_DIR)/calculator.o
+CORE_OBJS += $(BUILD_DIR)/docs.o
 CORE_OBJS += $(BUILD_DIR)/thumbnail.o
 CORE_OBJS += $(BUILD_DIR)/image_viewer.o
 CORE_OBJS += $(BUILD_DIR)/window_manager.o
@@ -143,7 +145,7 @@ $(BUILD_DIR)/serial.o: drivers/serial.c | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 	@echo "  [CC]    $< -> $@"
 
-$(BUILD_DIR)/framebuffer.o: drivers/framebuffer.c | $(BUILD_DIR)
+$(BUILD_DIR)/framebuffer.o: drivers/framebuffer.c include/ui_font.h include/rtc.h include/framebuffer.h | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 	@echo "  [CC]    $< -> $@"
 
@@ -281,6 +283,12 @@ $(BUILD_DIR)/image_viewer.o: apps/image_viewer/image_viewer.c apps/image_viewer/
 $(BUILD_DIR)/notes.o: apps/notes/notes.c apps/notes/notes.h | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 	@echo "  [CC]    $< -> $@"
+
+$(BUILD_DIR)/calculator.o: apps/calculator/calculator.c apps/calculator/calculator.h | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/docs.o: apps/docs/docs.c apps/docs/docs.h include/ui_font.h | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD_DIR)/icon_loader.o: core/icon_loader.c include/icon_loader.h include/framebuffer.h | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
@@ -597,13 +605,15 @@ clean:
 	@echo "Cleaned."
 
 # Test with QEMU
+DISK_IMAGE ?= disk.img
+
 qemu: $(ELF_TARGET)
 	@echo "Running NebulaOS in QEMU..."
-	qemu-system-i386 -kernel $<
+	qemu-system-i386 -snapshot -kernel $< -drive file=$(DISK_IMAGE),format=raw,if=ide,index=0
 
 qemu-graphic: $(ELF_TARGET)
 	@echo "Running NebulaOS in QEMU graphic mode..."
-	qemu-system-i386 -kernel $<
+	qemu-system-i386 -snapshot -kernel $< -drive file=$(DISK_IMAGE),format=raw,if=ide,index=0
 
 # Help
 help:

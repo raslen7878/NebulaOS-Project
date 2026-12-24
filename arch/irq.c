@@ -5,6 +5,7 @@
  *  trap frame on the stack.
  */
 
+#include "../include/trace.h"
 #include "../include/types.h"
 #include "../include/io.h"
 #include "../include/serial.h"
@@ -71,6 +72,15 @@ void irq_handler(registers_t *regs)
         eoi_sent = 1;
     }
 
+    if (irq == 0 && (regs->cs & 3u) == 3u) {
+        static uint32_t seen;
+        if (seen < 12) {
+            ++seen;
+            TRACE_H("[trace] timer hit USER code: eip=", regs->eip);
+            TRACE_H("[trace]   user esp=", regs->useresp);
+            TRACE_H("[trace]   eflags  =", regs->eflags);
+        }
+    }
     if (irq_routines[irq] != 0)
         irq_routines[irq](regs);
 
@@ -132,6 +142,14 @@ void exception_set_user_fault_hook(user_fault_hook_t hook)
 
 void exception_handler(registers_t *regs)
 {
+    if ((regs->cs & 3u) == 3u) {
+        uint32_t cr2 = 0;
+        __asm__ volatile("mov %%cr2, %0" : "=r"(cr2));
+        TRACE_D("[trace] EXCEPTION from ring 3: vector ", regs->int_no);
+        TRACE_H("[trace]   eip=", regs->eip);
+        TRACE_H("[trace]   err=", regs->err_code);
+        TRACE_H("[trace]   cr2=", cr2);
+    }
     /* #DB and #BP are not errors: log and resume. */
     if (regs->int_no == 1u || regs->int_no == 3u) {
         serial_write(regs->int_no == 3u ? "[bp] eip=" : "[db] eip=");

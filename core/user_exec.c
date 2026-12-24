@@ -21,6 +21,7 @@
 #include "fs.h"
 #include "string.h"
 #include "serial.h"
+#include "trace.h"
 
 #define USER_STACK_SIZE   (64u * 1024u)
 #define USER_STACK_TOP    USER_SPACE_END
@@ -438,6 +439,10 @@ static int spawn_elf(const char *path, char *const argv[], char *const envp[], i
     uconsole_set(slot, console);             /* before it can run its first write */
     proc->is_kernel_process = 0;
     proc->is_user_process = 1;               /* last: the scheduler may now run it */
+    TRACE_D("[trace] spawned user pid ", pid);
+    TRACE_H("[trace]   entry eip=", proc->regs.eip);
+    TRACE_H("[trace]   user esp =", proc->regs.esp);
+    TRACE_D("[trace]   console  =", console);
     irq_back(flags);
     return pid;
 

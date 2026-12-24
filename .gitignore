@@ -13,6 +13,7 @@ projects.zip
 *.bak
 *.png
 *.bmp
+!assets/icons/apps/*.bmp
 *.gif
 *.jpg
 Makefile.*

@@ -982,12 +982,12 @@ static void th_dock_layout(uint32_t *x, uint32_t *y, uint32_t *w, uint32_t *h,
     *h = g_framebuffer.height - *y - 8u;
     *tile = *h >= 60u ? 46u : *h - 14u;
     *gap = 16u;
-    if (6u * *tile + 5u * *gap + 48u > width - 20u) {
+    if (7u * *tile + 6u * *gap + 48u > width - 20u) {
         *gap = 4u;
-        if (6u * *tile + 5u * *gap + 48u > width - 20u)
-            *tile = (width - 68u - 5u * *gap) / 6u;
+        if (7u * *tile + 6u * *gap + 48u > width - 20u)
+            *tile = (width - 68u - 6u * *gap) / 7u;
     }
-    group = 6u * *tile + 5u * *gap;
+    group = 7u * *tile + 6u * *gap;
     *w = group + 48u;
     *x = (width - *w) / 2u;
     *first_x = *x + 24u;
@@ -1309,18 +1309,23 @@ void framebuffer_draw_desktop_shell(void)
     th_panel(dx, dy, dw, dh, 20u);
     th_round(dx + 24u, dy + dh - 2u, dw - 48u, 3u, 1u,
              framebuffer_color(210u, 170u, 255u), 255u);
-    for (i = 0u; i < 6u; ++i) {
+    for (i = 0u; i < 7u; ++i) {
+        /* slot 0 is the start menu button, the apps follow it */
         uint32_t bx = fx + i * (tile + gap);
         uint32_t ty = dy + (dh - tile) / 2u - 1u;
-        if (!icon_draw_named(dock_icon_names[i], bx + 1u, ty + 1u,
-                             tile - 2u, tile - 2u)) {
+        if (i == 0u) {
+            if (!icon_draw_named("launcher", bx + 1u, ty + 1u,
+                                 tile - 2u, tile - 2u))
+                th_icon(0u, bx + 4u, ty + 4u, tile - 8u);
+        } else if (!icon_draw_named(dock_icon_names[i - 1u], bx + 1u, ty + 1u,
+                                    tile - 2u, tile - 2u)) {
             /* no bitmap for this one: tile plus the icon drawn in code */
             th_round(bx, ty, tile, tile, 10u, framebuffer_color(58u, 34u, 120u), 120u);
-            if (i < 4u)
-                th_icon(i + 1u, bx + 4u, ty + 4u, tile - 8u);
+            if (i < 5u)
+                th_icon(i, bx + 4u, ty + 4u, tile - 8u);
             else
                 framebuffer_draw_text(bx + tile / 2u - 5u, ty + tile / 2u - 7u,
-                                      i == 4u ? "=" : "D", 2u, white);
+                                      i == 5u ? "=" : "D", 2u, white);
         }
     }
 }
@@ -1363,9 +1368,9 @@ int framebuffer_dock_hit_test(uint32_t px, uint32_t py, uint32_t *item_index)
     if (py < ty || py >= ty + tile || px < fx)
         return 0;
     index = (px - fx) / (tile + gap);
-    if (index >= 6u || (px - fx) % (tile + gap) >= tile)
+    if (index >= 7u || (px - fx) % (tile + gap) >= tile)
         return 0;
     if (item_index)
-        *item_index = index;
+        *item_index = index == 0u ? FRAMEBUFFER_DOCK_MENU : index - 1u;
     return 1;
 }

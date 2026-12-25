@@ -6070,6 +6070,12 @@ static void desktop_draw_backdrop(void)
         framebuffer_draw_background();
     framebuffer_draw_desktop_shell();
     window_manager_draw_taskbar();
+    /* the logo sits over the planet of the built-in wallpaper */
+    if (wallpaper_active() && framebuffer_get_width() >= 800u)
+        (void)icon_draw_named("brand",
+                              framebuffer_get_width() * 53u / 100u - 120u,
+                              framebuffer_get_height() * 22u / 100u,
+                              240u, 170u);
     desktop_draw_icons();
 }
 
@@ -8109,6 +8115,13 @@ void desktop_gui_poll(void)
     }
     {
         uint32_t window_id, dock_item;
+        if ((uint32_t)click_y < framebuffer_top_bar_height() &&
+            (uint32_t)click_x >= framebuffer_get_width() - 44u) {
+            desktop_menu_show(1);
+            sm_set_page(SM_POWER);
+            mouse_draw_cursor();
+            return;
+        }
         if (window_manager_taskbar_hit_test((uint32_t)click_x,
                 (uint32_t)click_y, &window_id)) {
             /* a tab: raise/restore the window, or minimize it if it is the

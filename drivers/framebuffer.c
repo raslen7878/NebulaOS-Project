@@ -1273,15 +1273,16 @@ void framebuffer_draw_desktop_shell(void)
     th_round(0u, 0u, width, bar_h, 0u, framebuffer_color(10u, 5u, 28u), 215u);
     for (i = 0u; i < width; ++i)
         th_blend(i, bar_h - 1u, violet, 120u);
-    th_logo(27u, bar_h / 2u, bar_h / 4u);
-    framebuffer_draw_text(52u, (bar_h - 7u * scale) / 2u, "NEBULAOS", scale, white);
+    if (!icon_draw_named("launcher", 14u, (bar_h - 30u) / 2u, 30u, 30u))
+        th_logo(27u, bar_h / 2u, bar_h / 4u);
+    th_text(52u, (bar_h - UI_FONT_HEIGHT) / 2u, "NebulaOS", 1, white);
 
     {
         uint32_t box_w = 11u * 6u * scale + 22u;   /* window tabs start after this */
         uint32_t box_x = width > box_w ? (width - box_w) / 2u : 0u;
         th_round(box_x, 6u, box_w, bar_h - 12u, 8u, framebuffer_color(70u, 36u, 160u), 170u);
-        framebuffer_draw_text(box_x + 11u, (bar_h - 7u * scale) / 2u,
-                              "WORKSPACE 1", scale, white);
+        th_text(box_x + (box_w - th_text_width("Workspace 1", 1)) / 2u,
+                (bar_h - UI_FONT_HEIGHT) / 2u, "Workspace 1", 1, white);
     }
 
     {
@@ -1300,9 +1301,33 @@ void framebuffer_draw_desktop_shell(void)
         p = th_put2(p, now.minute);
         *p = '\0';
         tw = th_text_width(text, 1);
-        th_text(width > tw + 14u ? width - tw - 14u : 4u,
+        th_text(width > tw + 52u ? width - tw - 52u : 4u,
                 (bar_h - UI_FONT_HEIGHT) / 2u, text, 1, white);
         th_clock_widget(&now);
+    }
+
+    /* power button, top right: a ring with a gap and a bar through it */
+    {
+        int32_t cx = (int32_t)width - 24, cy = (int32_t)bar_h / 2, gx, gy;
+        for (gy = -10; gy <= 10; ++gy)
+            for (gx = -10; gx <= 10; ++gx) {
+                int32_t d = (int32_t)th_isqrt((uint32_t)(gx * gx + gy * gy) * 16u);
+                int32_t off = d > 31 ? d - 31 : 31 - d;      /* quarter pixels */
+                int32_t a = (6 - off) * 64;
+                if (gy < 0 && gx > -5 && gx < 5) a = 0;
+                if ((gx == 0 || gx == -1) && gy >= -10 && gy <= -1) a = 255;
+                if (a > 0)
+                    th_blend((uint32_t)(cx + gx), (uint32_t)(cy + gy), white,
+                             a > 255 ? 255u : (uint32_t)a);
+            }
+    }
+
+    /* "System Ready", bottom right */
+    if (width >= 900u || (width >= 800u && width - 146u > (width + 466u) / 2u)) {
+        uint32_t px = width - 146u, py = height - 46u;
+        th_panel(px, py, 134u, 32u, 16u);
+        th_round(px + 14u, py + 12u, 9u, 9u, 4u, framebuffer_color(60u, 220u, 130u), 255u);
+        th_text(px + 30u, py + (32u - UI_FONT_HEIGHT) / 2u, "System Ready", 0, white);
     }
 
     th_dock_layout(&dx, &dy, &dw, &dh, &tile, &gap, &fx);

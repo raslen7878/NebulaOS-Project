@@ -18,6 +18,7 @@
 #include "../include/shell.h"
 #include "../include/pit.h"
 #include "../include/wallpaper.h"
+#include "../include/io.h"
 #include "../include/rtc.h"
 #include "../include/image.h"
 #include "../include/thumbnail.h"
@@ -6143,16 +6144,21 @@ static void desktop_draw_switcher(void)
 
 /* ---------- start menu ---------- */
 
-#define SM_W        360u
-#define SM_H        308u
+#define SM_W        460u
+#define SM_H        410u
 #define SM_X        16u
+#define SM_HEAD     78u
+#define SM_SIDE     150u
+#define SM_ITEM_H   42u
 #define SM_COLS     3u
-#define SM_CELL_W   112u
-#define SM_CELL_H   90u
-#define SM_GRID_X   12u
-#define SM_GRID_Y   116u
+#define SM_CELL_W   100u
+#define SM_CELL_H   86u
+#define SM_GRID_X   (SM_SIDE + 5u)
+#define SM_GRID_Y   (SM_HEAD + 10u)
 #define SM_APPS     6u
-#define SM_QUERY    16u
+#define SM_QUERY    20u
+
+enum { SM_ALL, SM_FAVORITES, SM_RECENT, SM_SETTINGS, SM_POWER, SM_PAGES };
 
 /* same order as the dock */
 static const char *const sm_names[SM_APPS] = {
@@ -6161,9 +6167,16 @@ static const char *const sm_names[SM_APPS] = {
 static const char *const sm_icons[SM_APPS] = {
     "files", "terminal", "notes", "images", "calculator", "docs"
 };
+static const char *const sm_pages[SM_PAGES] = {
+    "All Apps", "Favorites", "Recent", "Settings", "Power"
+};
 static int g_menu_open;
+static uint32_t g_menu_page;
 static char g_menu_query[SM_QUERY];
 static uint32_t g_menu_query_len;
+/* both last until reboot */
+static uint8_t g_menu_favorite[SM_APPS] = { 1u, 1u, 0u, 0u, 0u, 0u };
+static uint32_t g_menu_recent[SM_APPS], g_menu_recent_n;
 
 static uint32_t sm_top(void)
 {
@@ -6171,65 +6184,212 @@ static uint32_t sm_top(void)
     return dock > SM_H + 10u ? dock - SM_H - 10u : 0u;
 }
 
-/* apps whose name contains the typed text, ignoring case */
+static int sm_name_matches(const char *name)
+{
+    for (; *name; ++name) {
+        uint32_t k = 0u;
+        while (k < g_menu_query_len && name[k] &&
+               file_manager_lower_ascii(name[k]) ==
+               file_manager_lower_ascii(g_menu_query[k]))
+            ++k;
+        if (k == g_menu_query_len)
+            return 1;
+    }
+    return 0;
+}
+
+/* the apps shown in the grid: search results, or those of the current page */
 static uint32_t sm_matches(uint32_t *out)
 {
     uint32_t i, n = 0u;
-    for (i = 0u; i < SM_APPS; ++i) {
-        const char *start = sm_names[i];
-        int found = g_menu_query_len == 0u;
-        for (; *start && !found; ++start) {
-            uint32_t k = 0u;
-            while (k < g_menu_query_len && start[k] &&
-                   file_manager_lower_ascii(start[k]) ==
-                   file_manager_lower_ascii(g_menu_query[k]))
-                ++k;
-            found = k == g_menu_query_len;
-        }
-        if (found)
-            out[n++] = i;
+    if (g_menu_query_len) {
+        for (i = 0u; i < SM_APPS; ++i)
+            if (sm_name_matches(sm_names[i]))
+                out[n++] = i;
+    } else if (g_menu_page == SM_ALL || g_menu_page == SM_FAVORITES) {
+        for (i = 0u; i < SM_APPS; ++i)
+            if (g_menu_page == SM_ALL || g_menu_favorite[i])
+                out[n++] = i;
+    } else if (g_menu_page == SM_RECENT) {
+        for (i = 0u; i < g_menu_recent_n; ++i)
+            out[n++] = g_menu_recent[i];
     }
     return n;
 }
 
+static void sm_remember(uint32_t app)
+{
+    uint32_t i, j;
+    for (i = 0u; i < g_menu_recent_n && g_menu_recent[i] != app; ++i)
+        ;
+    if (i == g_menu_recent_n && g_menu_recent_n < SM_APPS)
+        ++g_menu_recent_n;
+    for (j = i; j > 0u; --j)
+        g_menu_recent[j] = g_menu_recent[j - 1u];
+    g_menu_recent[0] = app;
+}
+
+/* The system wallpaper under a rounded panel, darkened. The sidebar gets
+ * lighter towards the bottom so the landscape shows through. */
+static void sm_background(uint32_t top)
+{
+    uint32_t bw = 0u, bh = 0u, factor = 1u, px, py, r = 18u;
+    const uint32_t *wall = wallpaper_buffer(&bw, &bh, &factor);
+    uint32_t tint = gui_color(12u, 6u, 34u), edge = gui_color(104u, 70u, 190u);
+
+    if (!wallpaper_active() || !factor)
+        wall = NULL;
+    for (py = 0u; py < SM_H; ++py) {
+        for (px = 0u; px < SM_W; ++px) {
+            uint32_t cx = px < r ? r - px : px >= SM_W - r ? px - (SM_W - r - 1u) : 0u;
+            uint32_t cy = py < r ? r - py : py >= SM_H - r ? py - (SM_H - r - 1u) : 0u;
+            uint32_t sx = SM_X + px, sy = top + py, under = tint, alpha;
+            if (cx * cx + cy * cy > r * r)
+                continue;
+            if (wall && sx / factor < bw && sy / factor < bh)
+                under = wall[(sy / factor) * bw + sx / factor];
+            if (px < SM_SIDE && py > SM_HEAD)
+                alpha = 215u - (py - SM_HEAD) * 180u / (SM_H - SM_HEAD);
+            else
+                alpha = 220u;
+            framebuffer_put_pixel(sx, sy, under);
+            gui_blend_pixel(sx, sy, tint, alpha);
+            if (px == 0u || py == 0u || px == SM_W - 1u || py == SM_H - 1u ||
+                (cx && cy && cx * cx + cy * cy > (r - 1u) * (r - 1u)))
+                gui_blend_pixel(sx, sy, edge, 230u);
+        }
+    }
+}
+
+/* Is the point inside sidebar glyph `kind`? Units are quarter pixels around
+ * the centre of an 18 x 18 icon. */
+static int sm_inside(uint32_t kind, int x, int y)
+{
+    int ax = x < 0 ? -x : x, ay = y < 0 ? -y : y, d = x * x + y * y;
+
+    if (kind == SM_ALL)
+        return ax >= 5 && ax <= 32 && ay >= 5 && ay <= 32;
+    if (kind == SM_FAVORITES) {
+        static const int sx[10] = { 0, 9, 36, 14, 23, 0, -23, -14, -36, -9 };
+        static const int sy[10] = { -36, -12, -11, 5, 31, 15, 31, 5, -11, -12 };
+        int i, j, in = 0;
+        for (i = 0, j = 9; i < 10; j = i++)
+            if ((sy[i] > y) != (sy[j] > y) &&
+                x < (sx[j] - sx[i]) * (y - sy[i]) / (sy[j] - sy[i]) + sx[i])
+                in = !in;
+        return in;
+    }
+    if (kind == SM_RECENT)
+        return d <= 34 * 34 &&
+               !((ax <= 4 && y <= 3 && y >= -22) || (x >= 0 && x <= 18 && ay <= 4));
+    if (kind == SM_SETTINGS) {
+        int diag = ax > ay ? ax - ay : ay - ax;
+        if (d < 11 * 11)
+            return 0;
+        return d <= 26 * 26 || (d <= 36 * 36 && (ax <= 6 || ay <= 6 || diag <= 8));
+    }
+    if (ax <= 4 && y <= -2 && y >= -36)
+        return 1;
+    return d >= 22 * 22 && d <= 31 * 31 && !(y < 0 && ax < 13);
+}
+
+static void sm_glyph(uint32_t kind, uint32_t cx, uint32_t cy, uint32_t color)
+{
+    int x, y, i, j;
+    for (y = -10; y < 10; ++y)
+        for (x = -10; x < 10; ++x) {
+            uint32_t hits = 0u;
+            for (i = 0; i < 4; ++i)
+                for (j = 0; j < 4; ++j)
+                    hits += (uint32_t)sm_inside(kind, x * 4 + i, y * 4 + j);
+            if (hits)
+                gui_blend_pixel(cx + (uint32_t)x, cy + (uint32_t)y, color,
+                                hits * 255u / 16u);
+        }
+}
+
 static void desktop_draw_start_menu(void)
 {
-    uint32_t list[SM_APPS], n, i, y;
+    uint32_t list[SM_APPS], n, i, y, violet, white;
 
     if (!g_menu_open)
         return;
     y = sm_top();
-    gui_box(SM_X, y, SM_W, SM_H, 16u, gui_color(90u, 60u, 170u),
-            gui_color(14u, 10u, 30u));
+    violet = gui_color(96u, 44u, 214u);
+    white = gui_color(240u, 236u, 255u);
+    sm_background(y);
 
-    if (!icon_draw_named("user", SM_X + 16u, y + 14u, 40u, 40u))
-        gui_box(SM_X + 16u, y + 14u, 40u, 40u, 20u, C_ACCENT, C_SELECT);
-    gui_text(SM_X + 68u, y + 17u, "Raslen", 200u, 1, C_TEXT);
-    gui_text(SM_X + 68u, y + 36u, "NebulaOS", 200u, 0, C_MUTED);
+    /* header */
+    gui_box(SM_X + 18u, y + 12u, 54u, 54u, 27u, gui_color(84u, 52u, 170u),
+            gui_color(16u, 8u, 42u));
+    (void)icon_draw_named("launcher", SM_X + 23u, y + 17u, 44u, 44u);
+    gui_text(SM_X + 88u, y + 22u, "Raslen", 200u, 1, white);
+    gui_text(SM_X + 88u, y + 43u, "Welcome back!", 200u, 0, C_MUTED);
+    sm_glyph(SM_POWER, SM_X + SM_W - 66u, y + 39u, white);
+    sm_glyph(SM_SETTINGS, SM_X + SM_W - 28u, y + 39u, white);
+    gui_blend_rect(SM_X + 16u, y + SM_HEAD, SM_W - 32u, 1u, white, 40u);
+    gui_blend_rect(SM_X + SM_SIDE, y + SM_HEAD + 12u, 1u,
+                   SM_H - SM_HEAD - 24u, white, 40u);
 
-    gui_box(SM_X + 12u, y + 68u, SM_W - 24u, 34u, 9u,
-            g_menu_query_len ? C_ACCENT : C_LINE, C_FIELD);
-    gui_text(SM_X + 26u, y + 77u,
-             g_menu_query_len ? g_menu_query : "Type to search apps...",
-             SM_W - 52u, 0, g_menu_query_len ? C_TEXT : C_MUTED);
+    /* sidebar */
+    for (i = 0u; i < SM_PAGES; ++i) {
+        uint32_t iy = y + SM_GRID_Y + i * SM_ITEM_H;
+        if (i == g_menu_page && !g_menu_query_len)
+            gui_box(SM_X + 10u, iy, SM_SIDE - 20u, SM_ITEM_H - 4u, 10u,
+                    violet, violet);
+        sm_glyph(i, SM_X + 30u, iy + 19u, white);
+        gui_text(SM_X + 50u, iy + 11u, sm_pages[i], SM_SIDE - 58u,
+                 i == g_menu_page, white);
+    }
 
+    /* content */
     n = sm_matches(list);
     for (i = 0u; i < n; ++i) {
         uint32_t cx = SM_X + SM_GRID_X + (i % SM_COLS) * SM_CELL_W;
         uint32_t cy = y + SM_GRID_Y + (i / SM_COLS) * SM_CELL_H;
         /* Enter opens the first match while searching */
         if (i == 0u && g_menu_query_len)
-            gui_box(cx + 4u, cy, SM_CELL_W - 8u, SM_CELL_H - 6u, 10u,
-                    C_ACCENT, C_SELECT);
+            gui_blend_rect(cx + 6u, cy, SM_CELL_W - 12u, SM_CELL_H - 4u,
+                           violet, 150u);
         if (!icon_draw_named(sm_icons[list[i]], cx + (SM_CELL_W - 44u) / 2u,
                              cy + 10u, 44u, 44u))
             gui_box(cx + (SM_CELL_W - 44u) / 2u, cy + 10u, 44u, 44u, 10u,
                     C_ACCENT, C_SELECT);
-        gui_text_centered(cx, cy + 62u, SM_CELL_W, sm_names[list[i]], 0, C_TEXT);
+        gui_text_centered(cx, cy + 61u, SM_CELL_W, sm_names[list[i]], 0, white);
+        if (g_menu_page == SM_ALL && g_menu_favorite[list[i]])
+            sm_glyph(SM_FAVORITES, cx + SM_CELL_W - 18u, cy + 12u,
+                     gui_color(190u, 140u, 255u));
     }
-    if (!n)
-        gui_text_centered(SM_X, y + SM_GRID_Y + 40u, SM_W, "No app found", 0,
-                          C_MUTED);
+    {
+        uint32_t x0 = SM_X + SM_SIDE, w = SM_W - SM_SIDE, mid = y + SM_GRID_Y + 110u;
+        if (g_menu_query_len) {
+            if (!n)
+                gui_text_centered(x0, mid, w, "No app found", 0, C_MUTED);
+        } else if (g_menu_page == SM_FAVORITES && !n) {
+            gui_text_centered(x0, mid, w, "Right-click an app to add it", 0, C_MUTED);
+        } else if (g_menu_page == SM_RECENT && !n) {
+            gui_text_centered(x0, mid, w, "Nothing opened yet", 0, C_MUTED);
+        } else if (g_menu_page == SM_SETTINGS) {
+            sm_glyph(SM_SETTINGS, x0 + w / 2u, mid - 28u, C_ACCENT);
+            gui_text_centered(x0, mid, w, "Settings are coming soon", 0, C_MUTED);
+        } else if (g_menu_page == SM_POWER) {
+            for (i = 0u; i < 2u; ++i) {
+                uint32_t by = y + SM_GRID_Y + 40u + i * 62u;
+                gui_box(x0 + 40u, by, w - 80u, 48u, 12u, violet,
+                        gui_color(38u, 18u, 90u));
+                gui_text_centered(x0 + 40u, by + 16u, w - 80u,
+                                  i ? "Shut down" : "Restart", 1, white);
+            }
+        }
+    }
+
+    /* search field */
+    gui_box(SM_X + SM_GRID_X + 8u, y + SM_H - 48u, 3u * SM_CELL_W - 16u, 34u, 17u,
+            g_menu_query_len ? C_ACCENT : gui_color(84u, 52u, 170u),
+            gui_color(16u, 8u, 42u));
+    gui_text(SM_X + SM_GRID_X + 26u, y + SM_H - 39u,
+             g_menu_query_len ? g_menu_query : "Search applications...",
+             3u * SM_CELL_W - 52u, 0, g_menu_query_len ? white : C_MUTED);
 }
 
 static void desktop_draw_windows(void)
@@ -7426,14 +7586,21 @@ static void file_manager_drag_update(void)
 static void desktop_menu_show(int show)
 {
     g_menu_open = show;
+    g_menu_page = SM_ALL;
     g_menu_query_len = 0u;
     g_menu_query[0] = '\0';
+    desktop_compose(SM_X, sm_top(), SM_W, SM_H);
+}
+
+static void desktop_menu_repaint(void)
+{
     desktop_compose(SM_X, sm_top(), SM_W, SM_H);
 }
 
 /* app: position in the dock and in the start menu */
 static void desktop_launch_app(uint32_t app)
 {
+    sm_remember(app);
     if (app == 5u) {
         desktop_open_docs_window();
     } else if (app == 4u) {
@@ -7456,10 +7623,65 @@ static void desktop_launch_app(uint32_t app)
     desktop_redraw_windows();
 }
 
+/* Disk writes are synchronous, so there is nothing to flush first. */
+static void desktop_power(int restart)
+{
+    uint32_t i;
+    __asm__ volatile("cli");
+    if (restart) {
+        for (i = 0u; i < 100000u && (inb(0x64) & 2u); ++i)
+            ;
+        outb(0xFEu, 0x64);                  /* keyboard controller reset line */
+        for (i = 0u; i < 1000000u; ++i)
+            outb(0u, 0x80);                     /* short delay */
+        {   /* still alive: an empty IDT turns the next interrupt into a reset */
+            struct { uint16_t limit; uint32_t base; } __attribute__((packed))
+                none = { 0u, 0u };
+            __asm__ volatile("lidt %0; int3" : : "m"(none));
+        }
+    } else {
+        outw(0x2000u, 0x604);               /* QEMU */
+        outw(0x2000u, 0xB004);              /* Bochs, old QEMU */
+        outw(0x3400u, 0x4004);              /* VirtualBox */
+        /* a real PC needs ACPI, which the kernel does not parse yet */
+        framebuffer_fill_rect(0u, 0u, framebuffer_get_width(),
+                              framebuffer_get_height(), gui_color(5u, 2u, 16u));
+        gui_text_centered(0u, framebuffer_get_height() / 2u,
+                          framebuffer_get_width(),
+                          "It is now safe to turn off your computer", 1,
+                          gui_color(240u, 236u, 255u));
+    }
+    for (;;)
+        __asm__ volatile("hlt");
+}
+
+/* which grid cell is under the pointer: the app number, or -1 */
+static int sm_app_at(uint32_t px, uint32_t py)
+{
+    uint32_t list[SM_APPS], n, i, y = sm_top();
+    n = sm_matches(list);
+    for (i = 0u; i < n; ++i) {
+        uint32_t cx = SM_X + SM_GRID_X + (i % SM_COLS) * SM_CELL_W;
+        uint32_t cy = y + SM_GRID_Y + (i / SM_COLS) * SM_CELL_H;
+        if (px >= cx && px < cx + SM_CELL_W && py >= cy && py < cy + SM_CELL_H)
+            return (int)list[i];
+    }
+    return -1;
+}
+
+static void sm_set_page(uint32_t page)
+{
+    g_menu_page = page;
+    g_menu_query_len = 0u;
+    g_menu_query[0] = '\0';
+    desktop_menu_repaint();
+}
+
 /* While the menu is open it owns the mouse. */
 static void desktop_menu_click(uint32_t px, uint32_t py)
 {
-    uint32_t list[SM_APPS], n, i, y = sm_top(), dock_item;
+    uint32_t y = sm_top(), dock_item, i;
+    int app;
 
     if (framebuffer_dock_hit_test(px, py, &dock_item)) {
         desktop_menu_show(0);
@@ -7471,15 +7693,45 @@ static void desktop_menu_click(uint32_t px, uint32_t py)
         desktop_menu_show(0);
         return;
     }
-    n = sm_matches(list);
-    for (i = 0u; i < n; ++i) {
-        uint32_t cx = SM_X + SM_GRID_X + (i % SM_COLS) * SM_CELL_W;
-        uint32_t cy = y + SM_GRID_Y + (i / SM_COLS) * SM_CELL_H;
-        if (px >= cx && px < cx + SM_CELL_W && py >= cy && py < cy + SM_CELL_H) {
-            desktop_menu_show(0);
-            desktop_launch_app(list[i]);
-            return;
+    if (py >= y + 22u && py < y + 58u && px >= SM_X + SM_W - 84u) {
+        sm_set_page(px < SM_X + SM_W - 47u ? SM_POWER : SM_SETTINGS);
+        return;
+    }
+    if (px < SM_X + SM_SIDE) {
+        for (i = 0u; i < SM_PAGES; ++i) {
+            uint32_t iy = y + SM_GRID_Y + i * SM_ITEM_H;
+            if (py >= iy && py < iy + SM_ITEM_H)
+                sm_set_page(i);
         }
+        return;
+    }
+    app = sm_app_at(px, py);
+    if (app >= 0) {
+        desktop_menu_show(0);
+        desktop_launch_app((uint32_t)app);
+        return;
+    }
+    if (g_menu_page == SM_POWER && !g_menu_query_len &&
+        px >= SM_X + SM_SIDE + 40u && px < SM_X + SM_W - 40u) {
+        for (i = 0u; i < 2u; ++i) {
+            uint32_t by = y + SM_GRID_Y + 40u + i * 62u;
+            if (py >= by && py < by + 48u)
+                desktop_power(i == 0u);
+        }
+    }
+}
+
+/* right click: add or remove a favorite; outside the menu it closes it */
+static void desktop_menu_right_click(uint32_t px, uint32_t py)
+{
+    uint32_t y = sm_top();
+    int app = sm_app_at(px, py);
+
+    if (app >= 0) {
+        g_menu_favorite[app] ^= 1u;
+        desktop_menu_repaint();
+    } else if (px < SM_X || px >= SM_X + SM_W || py < y || py >= y + SM_H) {
+        desktop_menu_show(0);
     }
 }
 
@@ -7507,7 +7759,7 @@ static void desktop_menu_key(char key)
         return;
     }
     g_menu_query[g_menu_query_len] = '\0';
-    desktop_compose(SM_X, sm_top(), SM_W, SM_H);
+    desktop_menu_repaint();
 }
 
 void desktop_gui_poll(void)
@@ -7673,7 +7925,7 @@ void desktop_gui_poll(void)
     if (mouse_take_right_click(&click_x, &click_y)) {
         mouse_clear_cursor();
         if (g_menu_open) {
-            desktop_menu_show(0);
+            desktop_menu_right_click((uint32_t)click_x, (uint32_t)click_y);
             mouse_draw_cursor();
             return;
         }

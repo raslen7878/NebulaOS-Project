@@ -20,7 +20,8 @@ LDFLAGS = -T linker.ld -nostdlib -no-pie
 
 # Directories
 BUILD_DIR = build
-ICON_ASSETS = $(wildcard assets/icons/apps/*.bmp)
+ICON_DIRS = assets/icons/apps assets/Desktop/icon
+ICON_ASSETS = $(wildcard $(addsuffix /*.bmp,$(ICON_DIRS)))
 
 # Source files
 KERNEL_SRCS = kernel/kernel.c kernel/vt.c
@@ -295,7 +296,7 @@ $(BUILD_DIR)/icon_loader.o: core/icon_loader.c include/icon_loader.h include/fra
 	@echo "  [CC]    $< -> $@"
 
 $(BUILD_DIR)/icon_assets.c: tools/embed_app_icons.py $(ICON_ASSETS) | $(BUILD_DIR)
-	python3 tools/embed_app_icons.py assets/icons/apps $@
+	python3 tools/embed_app_icons.py $(ICON_DIRS) $@
 
 $(BUILD_DIR)/icon_assets.o: $(BUILD_DIR)/icon_assets.c include/icon_loader.h
 	$(CC) $(CFLAGS) -c $< -o $@

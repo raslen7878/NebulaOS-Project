@@ -6014,12 +6014,63 @@ static uint32_t g_comp[COMP_W * COMP_H];
 #define DESKTOP_IRQ_RESTORE(flags) ((void)(flags))
 #endif
 
+/* ---------- desktop icons ---------- */
+
+#define DI_X      16u
+#define DI_W      76u
+#define DI_H      86u
+#define DI_ICON   48u
+
+/* To add an icon: one line here, and its BMP in assets/Desktop/icon/.
+ * A null path opens the terminal, otherwise Files opens at that folder. */
+static const struct {
+    const char *label, *icon, *path;
+} desktop_icons[] = {
+    { "Home",     "home",     "/home" },
+    { "Terminal", "terminal", NULL },
+    { "Trash",    "trash",    FM_TRASH },
+};
+#define DI_COUNT ((uint32_t)(sizeof(desktop_icons) / sizeof(desktop_icons[0])))
+
+static uint32_t di_top(uint32_t i)
+{
+    return framebuffer_top_bar_height() + 14u + i * DI_H;
+}
+
+static void desktop_draw_icons(void)
+{
+    uint32_t i, shadow = gui_color(4u, 2u, 12u), white = gui_color(240u, 236u, 255u);
+
+    for (i = 0u; i < DI_COUNT; ++i) {
+        uint32_t y = di_top(i), ix = DI_X + (DI_W - DI_ICON) / 2u;
+        if (!icon_draw_named(desktop_icons[i].icon, ix, y, DI_ICON, DI_ICON))
+            gui_box(ix, y, DI_ICON, DI_ICON, 12u, C_ACCENT, C_SELECT);
+        /* a shadow keeps the label readable on a bright wallpaper */
+        gui_text_centered(DI_X + 1u, y + DI_ICON + 7u, DI_W,
+                          desktop_icons[i].label, 0, shadow);
+        gui_text_centered(DI_X, y + DI_ICON + 6u, DI_W,
+                          desktop_icons[i].label, 0, white);
+    }
+}
+
+/* the icon under the pointer, or -1 */
+static int desktop_icon_at(uint32_t px, uint32_t py)
+{
+    uint32_t i;
+    for (i = 0u; i < DI_COUNT; ++i)
+        if (px >= DI_X && px < DI_X + DI_W &&
+            py >= di_top(i) && py < di_top(i) + DI_H - 6u)
+            return (int)i;
+    return -1;
+}
+
 static void desktop_draw_backdrop(void)
 {
     if (!wallpaper_draw())
         framebuffer_draw_background();
     framebuffer_draw_desktop_shell();
     window_manager_draw_taskbar();
+    desktop_draw_icons();
 }
 
 /* three small dots in the bottom-right corner: the resize handle */
@@ -7877,11 +7928,10 @@ void desktop_gui_poll(void)
                 g_window_manager_initialized = 1;
             }
             nebula_ensure_system_dirs();
-            if (wallpaper_load_config() == 0 && !g_file_manager_open) {
-                mouse_clear_cursor();
-                file_manager_restore_desktop();
-                mouse_draw_cursor();
-            }
+            (void)wallpaper_load_config();
+            /* the boot screen has no desktop icons yet: compose it once */
+            if (!g_file_manager_open)
+                desktop_redraw_windows();
         }
     }
 
@@ -8074,6 +8124,20 @@ void desktop_gui_poll(void)
         if (desktop_handle_window_click((uint32_t)click_x, (uint32_t)click_y)) {
             mouse_draw_cursor();
             return;
+        }
+        {
+            int icon = desktop_icon_at((uint32_t)click_x, (uint32_t)click_y);
+            uint32_t hit_id;
+            if (icon >= 0 &&
+                window_manager_hit_test((uint32_t)click_x, (uint32_t)click_y,
+                                        &hit_id) == WM_HIT_NONE) {
+                if (!desktop_icons[icon].path)
+                    desktop_launch_app(1u);
+                else if (desktop_open_file_manager_at(desktop_icons[icon].path) == 0)
+                    desktop_redraw_windows();
+                mouse_draw_cursor();
+                return;
+            }
         }
         if (framebuffer_dock_hit_test((uint32_t)click_x,
                                       (uint32_t)click_y, &dock_item)) {

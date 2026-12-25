@@ -32,12 +32,13 @@ def c_bytes(data: bytes) -> str:
 
 
 def main() -> int:
-    if len(sys.argv) != 3:
-        print("usage: embed_app_icons.py ICON_DIRECTORY OUTPUT_C", file=sys.stderr)
+    if len(sys.argv) < 3:
+        print("usage: embed_app_icons.py ICON_DIRECTORY... OUTPUT_C", file=sys.stderr)
         return 2
-    icon_dir = pathlib.Path(sys.argv[1])
-    output = pathlib.Path(sys.argv[2])
-    files = sorted(icon_dir.glob("*.bmp"), key=lambda item: item.stem.lower())
+    output = pathlib.Path(sys.argv[-1])
+    files = sorted((path for folder in sys.argv[1:-1]
+                    for path in pathlib.Path(folder).glob("*.bmp")),
+                   key=lambda item: item.stem.lower())
     names = set()
     assets = []
     for path in files:

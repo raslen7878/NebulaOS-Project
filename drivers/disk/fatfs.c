@@ -1465,3 +1465,17 @@ int fatfs_rename(const char *from, const char *to)
     return r;
 }
 
+
+uint32_t fatfs_scan_used(uint32_t *next, uint32_t step, uint32_t *used)
+{
+    uint32_t c = *next;
+    if (!g_ok || c < 2u) {
+        *next = 0u;
+        return 0u;
+    }
+    for (; c <= g_max_cluster && step; ++c, --step)
+        if (fat_get(c) != 0u)
+            ++*used;
+    *next = c > g_max_cluster ? 0u : c;
+    return g_max_cluster - 1u;
+}

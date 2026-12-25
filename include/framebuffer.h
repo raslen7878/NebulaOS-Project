@@ -58,6 +58,11 @@ int framebuffer_clock_widget_rect(uint32_t *x, uint32_t *y,
 /* item_index: 0..5 are the apps in dock order, FRAMEBUFFER_DOCK_MENU is the
  * start menu button. */
 #define FRAMEBUFFER_DOCK_MENU 6u
+/* CPU / RAM / Disk card under the clock. */
+int framebuffer_stats_widget_rect(uint32_t *x, uint32_t *y,
+                                  uint32_t *w, uint32_t *h);
+/* 0 when a render target is active and the box lies wholly outside it. */
+int framebuffer_visible(uint32_t x, uint32_t y, uint32_t w, uint32_t h);
 int framebuffer_dock_hit_test(uint32_t x, uint32_t y, uint32_t *item_index);
 
 #endif /* NEBULA_FRAMEBUFFER_H */

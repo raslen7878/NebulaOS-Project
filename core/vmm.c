@@ -29,6 +29,7 @@ static uint32_t g_free_pages;
 static uint32_t g_allocated_pages;
 static uint32_t g_search_hint;
 static int g_vmm_initialized;
+static uint32_t g_total_pages;
 static page_directory_t *g_current_dir;   /* defined below */
 
 typedef struct __attribute__((packed)) {
@@ -195,6 +196,7 @@ int vmm_init(void)
     if (!map_entries && info && (info->flags & MULTIBOOT_INFO_FLAG_MEM) &&
         info->mem_upper)
         mark_usable_range(0x100000u, (uint64_t)info->mem_upper * 1024u);
+    g_total_pages = g_free_pages;       /* before anything is reserved */
     if (!g_free_pages) {
         serial_write_line("[vmm] no usable memory map; allocator disabled");
         return -1;
@@ -454,6 +456,7 @@ void vmm_print_memory_map(void)
 }
 uint32_t vmm_get_used_pages(void) { return g_allocated_pages; }
 uint32_t vmm_get_free_pages(void) { return g_free_pages; }
+uint32_t vmm_get_total_pages(void) { return g_total_pages; }
 
 int vmm_create_process_address_space(int pid)
 {

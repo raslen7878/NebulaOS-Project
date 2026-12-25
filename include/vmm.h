@@ -119,6 +119,7 @@ void vmm_print_page_directory(page_directory_t *dir);
 void vmm_print_memory_map(void);
 uint32_t vmm_get_used_pages(void);
 uint32_t vmm_get_free_pages(void);
+uint32_t vmm_get_total_pages(void);
 
 /* Process Memory Management */
 int vmm_create_process_address_space(int pid);

@@ -78,6 +78,7 @@ CORE_OBJS += $(BUILD_DIR)/terminal_app.o
 CORE_OBJS += $(BUILD_DIR)/notes.o
 CORE_OBJS += $(BUILD_DIR)/calculator.o
 CORE_OBJS += $(BUILD_DIR)/docs.o
+CORE_OBJS += $(BUILD_DIR)/sysstat.o
 CORE_OBJS += $(BUILD_DIR)/thumbnail.o
 CORE_OBJS += $(BUILD_DIR)/image_viewer.o
 CORE_OBJS += $(BUILD_DIR)/window_manager.o
@@ -286,6 +287,9 @@ $(BUILD_DIR)/notes.o: apps/notes/notes.c apps/notes/notes.h | $(BUILD_DIR)
 	@echo "  [CC]    $< -> $@"
 
 $(BUILD_DIR)/calculator.o: apps/calculator/calculator.c apps/calculator/calculator.h | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/sysstat.o: core/sysstat.c include/sysstat.h include/fatfs.h include/vmm.h | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD_DIR)/docs.o: apps/docs/docs.c apps/docs/docs.h include/ui_font.h | $(BUILD_DIR)

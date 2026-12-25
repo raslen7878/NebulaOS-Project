@@ -18,6 +18,7 @@
 #include "../include/shell.h"
 #include "../include/pit.h"
 #include "../include/wallpaper.h"
+#include "../include/sysstat.h"
 #include "../include/io.h"
 #include "../include/rtc.h"
 #include "../include/image.h"
@@ -6297,6 +6298,8 @@ static void sm_background(uint32_t top)
     if (!wallpaper_active() || !factor)
         wall = NULL;
     for (py = 0u; py < SM_H; ++py) {
+        if (!framebuffer_visible(SM_X, top + py, SM_W, 1u))
+            continue;
         for (px = 0u; px < SM_W; ++px) {
             uint32_t cx = px < r ? r - px : px >= SM_W - r ? px - (SM_W - r - 1u) : 0u;
             uint32_t cy = py < r ? r - py : py >= SM_H - r ? py - (SM_H - r - 1u) : 0u;
@@ -6369,7 +6372,7 @@ static void desktop_draw_start_menu(void)
 {
     uint32_t list[SM_APPS], n, i, y, violet, white;
 
-    if (!g_menu_open)
+    if (!g_menu_open || !framebuffer_visible(SM_X, sm_top(), SM_W, SM_H))
         return;
     y = sm_top();
     violet = gui_color(96u, 44u, 214u);
@@ -7893,6 +7896,12 @@ void desktop_gui_poll(void)
             !notes_is_open() && !image_viewer_is_open() && !mouse_left_down()) {
             rtc_time_t t;
             clock_checked = now;
+            sysstat_sample();
+            {
+                uint32_t sx, sy, sw, sh;
+                if (framebuffer_stats_widget_rect(&sx, &sy, &sw, &sh))
+                    desktop_compose(sx, sy, sw, sh);
+            }
             rtc_read(&t);
             if ((int)t.minute != shown_minute) {
                 shown_minute = (int)t.minute;

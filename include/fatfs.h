@@ -68,4 +68,9 @@ int  fatfs_remove(const char *path);                            /* file or empty
 int  fatfs_rename(const char *from, const char *to);
 int  fatfs_set_readonly(const char *path, int readonly);
 
+/* Count used clusters in steps: looks at up to `step` clusters from *next,
+ * adds the used ones to *used, and sets *next to 0 after the last one.
+ * Returns the number of clusters on the volume. */
+uint32_t fatfs_scan_used(uint32_t *next, uint32_t step, uint32_t *used);
+
 #endif

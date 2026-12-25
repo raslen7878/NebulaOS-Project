@@ -60,6 +60,9 @@ static int icon_draw_bmp(const uint8_t *data, uint32_t size,
         }
     }
 
+    if (!framebuffer_visible(x, y, draw_width, draw_height))
+        return 1;
+
     for (row = 0; row < draw_height; ++row) {
         uint32_t source_y = row * height / draw_height;
         uint32_t bmp_y = top_down ? source_y : height - 1u - source_y;

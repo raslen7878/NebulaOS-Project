@@ -1,5 +1,6 @@
 /* NebulaOS interactive shell: serial and keyboard console. */
 
+#include "../include/sysstat.h"
 #include "../include/shell.h"
 #include "../include/vgacon.h"
 #include "../include/keyboard.h"
@@ -904,12 +905,12 @@ void shell_run(void)
                     }
                     perf_last = k1;
                 } else {
-                    __asm__ volatile("hlt");
+                    sysstat_idle();
                 }
                 continue;
             }
             if (!shell_read_char(&ch)) {
-                __asm__ volatile("hlt");
+                sysstat_idle();
                 continue;
             }
             if ((ch == 't' || ch == 'T') && input_length == 0) {

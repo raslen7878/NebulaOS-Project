@@ -3,6 +3,7 @@
 #include "../include/serial.h"
 #include "../include/string.h"
 #include "../include/icon_loader.h"
+#include "../include/sysstat.h"
 #include "../include/rtc.h"
 #include "../include/wallpaper.h"
 #include "../include/ui_font.h"
@@ -1213,6 +1214,102 @@ int framebuffer_clock_widget_rect(uint32_t *x, uint32_t *y,
     return 1;
 }
 
+int framebuffer_visible(uint32_t x, uint32_t y, uint32_t w, uint32_t h)
+{
+    uint32_t tx, ty, tw, th;
+    if (!framebuffer_target_rect(&tx, &ty, &tw, &th))
+        return 1;
+    return x < tx + tw && tx < x + w && y < ty + th && ty < y + h;
+}
+
+int framebuffer_stats_widget_rect(uint32_t *x, uint32_t *y,
+                                  uint32_t *w, uint32_t *h)
+{
+    uint32_t cx, cy, cw, ch;
+    if (!framebuffer_clock_widget_rect(&cx, &cy, &cw, &ch))
+        return 0;
+    *x = cx;
+    *y = cy + ch + 10u;
+    *w = cw;
+    *h = 138u;
+    return 1;
+}
+
+/* A round gauge: `percent` of the ring is lit, clockwise from the top. */
+static void th_gauge(int32_t cx, int32_t cy, int percent, const char *label,
+                     uint32_t lit)
+{
+    uint32_t white = framebuffer_color(240u, 236u, 255u);
+    uint32_t track = framebuffer_color(62u, 40u, 120u);
+    char text[8], *p = text;
+    int32_t x, y;
+
+    for (y = -30; y <= 30; ++y)
+        for (x = -30; x <= 30; ++x) {
+            /* distance in quarter pixels; the ring runs from 23 to 29 */
+            int32_t d = (int32_t)th_isqrt((uint32_t)(x * x + y * y) * 16u);
+            int32_t edge = d - 92 < 116 - d ? d - 92 : 116 - d;
+            int32_t ax = x < 0 ? -x : x, ay = y < 0 ? -y : y, a, turn;
+            if (edge <= -2)
+                continue;
+            a = (edge + 2) * 64;
+            /* angle as 0..800 clockwise from 12 o'clock, 100 per octant */
+            turn = ax <= ay ? (ay ? ax * 100 / ay : 0) : 200 - ay * 100 / ax;
+            if (x >= 0)
+                turn = y < 0 ? turn : 400 - turn;
+            else
+                turn = y < 0 ? 800 - turn : 400 + turn;
+            th_blend((uint32_t)(cx + x), (uint32_t)(cy + y),
+                     percent > 0 && turn <= percent * 8 ? lit : track,
+                     a > 255 ? 255u : (uint32_t)a);
+        }
+
+    if (percent < 0) {
+        *p++ = '-';
+        *p++ = '-';
+    } else {
+        if (percent >= 100) *p++ = '1';
+        if (percent >= 10) *p++ = (char)('0' + percent / 10 % 10);
+        *p++ = (char)('0' + percent % 10);
+        *p++ = '%';
+    }
+    *p = '\0';
+    th_text((uint32_t)cx - th_text_width(text, 1) / 2u,
+            (uint32_t)cy - UI_FONT_HEIGHT / 2u, text, 1, white);
+    th_text((uint32_t)cx - th_text_width(label, 0) / 2u, (uint32_t)cy + 34u,
+            label, 0, framebuffer_color(190u, 180u, 230u));
+}
+
+static void th_stats_widget(void)
+{
+    const sysstat_t *s = sysstat_get();
+    uint32_t x, y, w, h, i, j;
+
+    if (!framebuffer_stats_widget_rect(&x, &y, &w, &h) ||
+        !framebuffer_visible(x, y, w, h))
+        return;
+    th_panel(x, y, w, h, 16u);
+    th_gauge((int32_t)x + 46, (int32_t)y + 40, s->cpu, "CPU",
+             framebuffer_color(150u, 90u, 255u));
+    th_gauge((int32_t)x + 125, (int32_t)y + 40, s->ram, "RAM",
+             framebuffer_color(40u, 200u, 225u));
+    th_gauge((int32_t)x + 204, (int32_t)y + 40, s->disk,
+             s->disk_in_ram ? "Disk (RAM)" : "Disk",
+             framebuffer_color(100u, 120u, 255u));
+
+    /* the CPU history, one step of 4 pixels per second */
+    for (i = 0u; i + 1u < SYSSTAT_HISTORY; ++i) {
+        int32_t a = (int32_t)s->history[i] * 22 / 100;
+        int32_t b = (int32_t)s->history[i + 1u] * 22 / 100;
+        for (j = 0u; j < 4u; ++j) {
+            int32_t v = a + (b - a) * (int32_t)j / 4;
+            uint32_t px = x + 29u + i * 4u + j, py = y + h - 8u - (uint32_t)v;
+            th_blend(px, py, framebuffer_color(180u, 120u, 255u), 255u);
+            th_blend(px, py - 1u, framebuffer_color(180u, 120u, 255u), 110u);
+        }
+    }
+}
+
 static void th_clock_widget(const rtc_time_t *t)
 {
     uint32_t x, y, w, h, cx, i, j;
@@ -1220,7 +1317,8 @@ static void th_clock_widget(const rtc_time_t *t)
     char text[24];
     char *p;
 
-    if (!framebuffer_clock_widget_rect(&x, &y, &w, &h))
+    if (!framebuffer_clock_widget_rect(&x, &y, &w, &h) ||
+        !framebuffer_visible(x, y, w, h))
         return;
     th_panel(x, y, w, h, 16u);
 
@@ -1304,6 +1402,7 @@ void framebuffer_draw_desktop_shell(void)
         th_text(width > tw + 52u ? width - tw - 52u : 4u,
                 (bar_h - UI_FONT_HEIGHT) / 2u, text, 1, white);
         th_clock_widget(&now);
+        th_stats_widget();
     }
 
     /* power button, top right: a ring with a gap and a bar through it */
@@ -1331,6 +1430,8 @@ void framebuffer_draw_desktop_shell(void)
     }
 
     th_dock_layout(&dx, &dy, &dw, &dh, &tile, &gap, &fx);
+    if (!framebuffer_visible(0u, dy, width, height - dy))
+        return;                         /* the dock is last */
     th_panel(dx, dy, dw, dh, 20u);
     th_round(dx + 24u, dy + dh - 2u, dw - 48u, 3u, 1u,
              framebuffer_color(210u, 170u, 255u), 255u);

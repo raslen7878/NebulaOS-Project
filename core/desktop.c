@@ -6232,7 +6232,7 @@ static int g_menu_open;
 static uint32_t g_menu_page;
 static char g_menu_query[SM_QUERY];
 static uint32_t g_menu_query_len;
-/* both last until reboot */
+/* favorites are kept on disk, the recent list lasts until reboot */
 static uint8_t g_menu_favorite[SM_APPS] = { 1u, 1u, 0u, 0u, 0u, 0u };
 static uint32_t g_menu_recent[SM_APPS], g_menu_recent_n;
 
@@ -6366,6 +6366,54 @@ static void sm_glyph(uint32_t kind, uint32_t cx, uint32_t cy, uint32_t color)
                 gui_blend_pixel(cx + (uint32_t)x, cy + (uint32_t)y, color,
                                 hits * 255u / 16u);
         }
+}
+
+#define SM_FAV_FILE "/etc/nebula/menu.cfg"
+
+/* one favorite per line, by icon key, so reordering the apps keeps them */
+static void sm_fav_save(void)
+{
+    char buf[SM_APPS * 16u];
+    uint32_t n = 0u, i, len;
+
+    for (i = 0u; i < SM_APPS; ++i) {
+        if (!g_menu_favorite[i])
+            continue;
+        len = (uint32_t)strlen(sm_icons[i]);
+        memcpy(buf + n, sm_icons[i], len);
+        n += len;
+        buf[n++] = '\n';
+    }
+    (void)fs_mkdir("/etc");
+    (void)fs_mkdir("/etc/nebula");
+    (void)fs_write_data(SM_FAV_FILE, buf, (int)n);
+}
+
+/* without the file the defaults stay; an empty file means no favorites */
+static void sm_fav_load(void)
+{
+    char buf[SM_APPS * 16u + 1u];
+    int fd, n, i, start = 0;
+    uint32_t a;
+
+    fd = fs_open(SM_FAV_FILE);
+    if (fd < 1)
+        return;
+    n = fs_read(fd, buf, (int)sizeof(buf) - 1);
+    (void)fs_close(fd);
+    if (n < 0)
+        return;
+    for (a = 0u; a < SM_APPS; ++a)
+        g_menu_favorite[a] = 0u;
+    for (i = 0; i < n; ++i) {
+        if (buf[i] != '\n')
+            continue;
+        buf[i] = '\0';
+        for (a = 0u; a < SM_APPS; ++a)
+            if (strcmp(buf + start, sm_icons[a]) == 0)
+                g_menu_favorite[a] = 1u;
+        start = i + 1;
+    }
 }
 
 static void desktop_draw_start_menu(void)
@@ -7789,6 +7837,7 @@ static void desktop_menu_right_click(uint32_t px, uint32_t py)
 
     if (app >= 0) {
         g_menu_favorite[app] ^= 1u;
+        sm_fav_save();
         desktop_menu_repaint();
     } else if (px < SM_X || px >= SM_X + SM_W || py < y || py >= y + SM_H) {
         desktop_menu_show(0);
@@ -7944,6 +7993,7 @@ void desktop_gui_poll(void)
             }
             nebula_ensure_system_dirs();
             (void)wallpaper_load_config();
+            sm_fav_load();
             /* the boot screen has no desktop icons yet: compose it once */
             if (!g_file_manager_open)
                 desktop_redraw_windows();

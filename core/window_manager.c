@@ -697,7 +697,8 @@ void window_manager_draw_taskbar(void)
         label[0] = (char)('0' + i + 1u);
         label[1] = win->type == WM_WINDOW_FILES ? 'F' :
                    win->type == WM_WINDOW_CALCULATOR ? 'C' :
-                   win->type == WM_WINDOW_DOCS ? 'D' : 'T';
+                   win->type == WM_WINDOW_DOCS ? 'D' :
+                   win->type == WM_WINDOW_CLOCK ? 'K' : 'T';
         label[2] = '\0';
         framebuffer_draw_text(x + (tab_w - 12u) / 2u,
                               g_tab_y + (g_tab_h - 7u * scale) / 2u,

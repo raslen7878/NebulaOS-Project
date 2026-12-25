@@ -913,6 +913,10 @@ void shell_run(void)
                 sysstat_idle();
                 continue;
             }
+            if (ch == 0x0B) {          /* Ctrl+K / Ctrl+Space: Nebula Search */
+                desktop_gui_handle_key(ch);
+                continue;
+            }
             if ((ch == 't' || ch == 'T') && input_length == 0) {
                 extern int desktop_gui_open_terminal(void);
                 if (desktop_gui_open_terminal())   /* T وحدها تفتح الترمنال */

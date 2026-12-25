@@ -221,6 +221,12 @@ int kbd_handle_scancode(uint8_t scancode)
         return 0;
     }
 
+    /* Ctrl+Space opens Nebula Search: same code as Ctrl+K */
+    if (ctrl_pressed && c == ' ') {
+        kbd_buffer_push(0x0B);
+        return 0;
+    }
+
     /* تطبيق Ctrl */
     if (ctrl_pressed && c >= 'a' && c <= 'z') {
         c = c - 'a' + 1;

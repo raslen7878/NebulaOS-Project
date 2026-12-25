@@ -20,7 +20,8 @@ typedef enum {
     WM_WINDOW_FILES = 1,
     WM_WINDOW_TERMINAL = 2,
     WM_WINDOW_CALCULATOR = 3,
-    WM_WINDOW_DOCS = 4
+    WM_WINDOW_DOCS = 4,
+    WM_WINDOW_CLOCK = 5
 } wm_window_type_t;
 
 typedef struct {

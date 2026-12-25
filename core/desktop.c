@@ -33,6 +33,7 @@
 #include "../apps/notes/notes.h"
 #include "../apps/calculator/calculator.h"
 #include "../apps/docs/docs.h"
+#include "../apps/clock/clock.h"
 
 /* the kernel's string.c has no strcat */
 static char *fm_strcat(char *dst, const char *src)
@@ -61,6 +62,9 @@ static uint32_t g_file_manager_window_id;
 static uint32_t g_terminal_window_id;
 static uint32_t g_calc_window_id;
 static uint32_t g_docs_window_id;
+static uint32_t g_clock_window_id;
+static clock_app_t g_clock;
+static int g_clock_last_sec = -1;
 static int g_file_manager_search_active;
 static char g_file_manager_search[FS_NAME_MAX];
 static uint32_t g_file_manager_search_length;
@@ -6187,7 +6191,8 @@ static void desktop_draw_switcher(void)
             continue;
         icon = win.type == WM_WINDOW_FILES ? "files" :
                win.type == WM_WINDOW_CALCULATOR ? "calculator" :
-               win.type == WM_WINDOW_DOCS ? "docs" : "terminal";
+               win.type == WM_WINDOW_DOCS ? "docs" :
+               win.type == WM_WINDOW_CLOCK ? "clock" : "terminal";
         gui_box(x, y, cw, SWITCH_CARD_H, 9u, selected ? C_ACCENT : C_LINE,
                 selected ? C_SELECT : C_FIELD);
         if (!icon_draw_named(icon, x + (cw - 36u) / 2u, y + 10u, 36u, 36u))
@@ -6213,17 +6218,17 @@ static void desktop_draw_switcher(void)
 #define SM_CELL_H   86u
 #define SM_GRID_X   (SM_SIDE + 5u)
 #define SM_GRID_Y   (SM_HEAD + 10u)
-#define SM_APPS     6u
+#define SM_APPS     7u
 #define SM_QUERY    20u
 
 enum { SM_ALL, SM_FAVORITES, SM_RECENT, SM_SETTINGS, SM_POWER, SM_PAGES };
 
 /* same order as the dock */
 static const char *const sm_names[SM_APPS] = {
-    "Files", "Terminal", "Notes", "Images", "Calculator", "Docs"
+    "Files", "Terminal", "Notes", "Images", "Calculator", "Docs", "Clock"
 };
 static const char *const sm_icons[SM_APPS] = {
-    "files", "terminal", "notes", "images", "calculator", "docs"
+    "files", "terminal", "notes", "images", "calculator", "docs", "clock"
 };
 static const char *const sm_pages[SM_PAGES] = {
     "All Apps", "Favorites", "Recent", "Settings", "Power"
@@ -6233,7 +6238,7 @@ static uint32_t g_menu_page;
 static char g_menu_query[SM_QUERY];
 static uint32_t g_menu_query_len;
 /* favorites are kept on disk, the recent list lasts until reboot */
-static uint8_t g_menu_favorite[SM_APPS] = { 1u, 1u, 0u, 0u, 0u, 0u };
+static uint8_t g_menu_favorite[SM_APPS] = { 1u, 1u, 0u, 0u, 0u, 0u, 0u };
 static uint32_t g_menu_recent[SM_APPS], g_menu_recent_n;
 
 static uint32_t sm_top(void)
@@ -6500,6 +6505,323 @@ static void desktop_draw_start_menu(void)
              3u * SM_CELL_W - 52u, 0, g_menu_query_len ? white : C_MUTED);
 }
 
+/* ---------- clock / calendar ---------- */
+
+static void desktop_refresh_rects(const wm_rect_t *a, const wm_rect_t *b);
+
+static void clock_fill_cb(int x, int y, int w, int h, unsigned c, int alpha)
+{
+    uint32_t col = gui_color((uint8_t)(c >> 16), (uint8_t)(c >> 8), (uint8_t)c);
+    if (alpha >= 255)
+        gui_fill((uint32_t)x, (uint32_t)y, (uint32_t)w, (uint32_t)h, col);
+    else
+        gui_blend_rect((uint32_t)x, (uint32_t)y, (uint32_t)w, (uint32_t)h,
+                       col, (uint32_t)alpha);
+}
+
+static void clock_text_cb(int x, int y, const char *s, unsigned c, int bold)
+{
+    gui_text((uint32_t)x, (uint32_t)y, s, 300u, bold,
+             gui_color((uint8_t)(c >> 16), (uint8_t)(c >> 8), (uint8_t)c));
+}
+
+static int clock_width_cb(const char *s, int bold)
+{
+    return (int)gui_text_width(s, bold);
+}
+
+static void desktop_clock_now(clock_time_t *out)
+{
+    rtc_time_t t;
+    rtc_read(&t);
+    out->year = t.year; out->month = t.month; out->day = t.day;
+    out->hour = t.hour; out->min = t.minute; out->sec = t.second;
+}
+
+static void desktop_clock_draw(const wm_window_t *win)
+{
+    const clock_gfx_t gfx = { clock_fill_cb, clock_text_cb, clock_width_cb };
+    clock_time_t now;
+    desktop_clock_now(&now);
+    clock_draw(&g_clock, &now, &gfx, (int)win->x, (int)win->y);
+    (void)icon_draw_named("clock", win->x + 12u, win->y + 6u, 28u, 28u);
+}
+
+static int desktop_clock_focused(void)
+{
+    return g_clock_window_id &&
+           window_manager_focused_id() == g_clock_window_id &&
+           !window_manager_is_minimized(g_clock_window_id);
+}
+
+static void desktop_clock_redraw(void)
+{
+    wm_rect_t r;
+    if (window_manager_get_rect(g_clock_window_id, &r) == 0)
+        desktop_refresh_rects(&r, NULL);
+}
+
+static void desktop_clock_month(int delta)
+{
+    clock_change_month(&g_clock, delta);
+    desktop_clock_redraw();
+}
+
+static void desktop_open_clock_window(void)
+{
+    clock_time_t now;
+    wm_rect_t r;
+    if (!g_window_manager_initialized) {
+        window_manager_init();
+        g_window_manager_initialized = 1;
+    }
+    desktop_clock_now(&now);
+    clock_init(&g_clock, &now);
+    g_clock_window_id = window_manager_open(WM_WINDOW_CLOCK, "Clock");
+    if (g_clock_window_id &&
+        window_manager_get_rect(g_clock_window_id, &r) == 0 && !r.w) {
+        (void)window_manager_set_rect(g_clock_window_id, 80u, 60u,
+                                      (uint32_t)CLOCK_W, (uint32_t)CLOCK_H);
+        (void)window_manager_set_min_size(g_clock_window_id,
+                                          (uint32_t)CLOCK_W, (uint32_t)CLOCK_H);
+    }
+}
+
+/* ---------- Nebula Search (Ctrl+K) ---------- */
+
+#define NS_W   460u
+#define NS_H   320u
+#define NS_MAX 6
+
+static void desktop_compose(uint32_t x, uint32_t y, uint32_t w, uint32_t h);
+static void desktop_redraw_windows(void);
+static void desktop_launch_app(uint32_t app);
+
+enum { NS_APP, NS_FILE, NS_DIR, NS_CALC, NS_TIMER };
+typedef struct { int kind, value; char text[200]; } ns_item_t;
+static ns_item_t ns_item[NS_MAX];
+static char ns_query[32];
+static int ns_open, ns_len, ns_count, ns_sel;
+
+static uint32_t ns_x(void) { return (framebuffer_get_width() - NS_W) / 2u; }
+
+static void ns_repaint(void)
+{
+    mouse_clear_cursor();
+    desktop_compose(ns_x(), 80u, NS_W, NS_H);
+    mouse_draw_cursor();
+}
+
+static int ns_match(const char *name)
+{
+    for (; *name; ++name) {
+        int k = 0;
+        while (k < ns_len && name[k] && file_manager_lower_ascii(name[k]) ==
+               file_manager_lower_ascii(ns_query[k]))
+            ++k;
+        if (k == ns_len)
+            return 1;
+    }
+    return 0;
+}
+
+static void ns_add(int kind, int value, const char *text)
+{
+    if (ns_count >= NS_MAX || strlen(text) >= sizeof(ns_item[0].text))
+        return;
+    ns_item[ns_count].kind = kind;
+    ns_item[ns_count].value = value;
+    strcpy(ns_item[ns_count++].text, text);
+}
+
+/* integer calculator: + - * / with precedence */
+static int ns_number(const char **p, int *out)
+{
+    int n = 0, digits = 0;
+    while (**p == ' ') ++*p;
+    while (**p >= '0' && **p <= '9' && digits < 9) {
+        n = n * 10 + (*(*p)++ - '0');
+        ++digits;
+    }
+    while (**p == ' ') ++*p;
+    *out = n;
+    return digits > 0;
+}
+
+static int ns_calc(const char *p, int *out)
+{
+    int sum = 0, term, n, sign = 1, ops = 0;
+    if (!ns_number(&p, &term))
+        return 0;
+    while (*p) {
+        char op = *p++;
+        if (!ns_number(&p, &n))
+            return 0;
+        ++ops;
+        if (op == '*') {
+            if (__builtin_mul_overflow(term, n, &term)) return 0;
+        } else if (op == '/') {
+            if (!n) return 0;
+            term /= n;
+        } else if (op == '+' || op == '-') {
+            if (__builtin_add_overflow(sum, sign * term, &sum)) return 0;
+            sign = op == '+' ? 1 : -1;
+            term = n;
+        } else {
+            return 0;
+        }
+    }
+    if (__builtin_add_overflow(sum, sign * term, out))
+        return 0;
+    return ops > 0;
+}
+
+/* walk the disk from "/", two folders deep */
+static void ns_files(void)
+{
+    int head = 0, tail = 1, j;
+    strcpy(g_deep_dir[0], "/");
+    g_deep_depth[0] = 0;
+    while (head < tail && ns_count < NS_MAX) {
+        const char *dir = g_deep_dir[head];
+        uint32_t depth = g_deep_depth[head++];
+        int count = fs_readdir(dir, g_deep_ent, FS_DIRENT_MAX);
+        for (j = 0; j < count; ++j) {
+            fs_dirent_t *e = &g_deep_ent[j];
+            char path[sizeof(g_deep_dir[0])];
+            if (e->name[0] == '.' ||
+                file_manager_make_child_path(dir, e->name, path, sizeof(path)) != 0)
+                continue;
+            if (ns_match(e->name))
+                ns_add(e->type == FS_TYPE_DIR ? NS_DIR : NS_FILE, 0, path);
+            if (e->type == FS_TYPE_DIR && depth < 2u && tail < 40) {
+                strcpy(g_deep_dir[tail], path);
+                g_deep_depth[tail++] = (uint8_t)(depth + 1u);
+            }
+        }
+    }
+}
+
+static void ns_update(void)
+{
+    uint32_t i;
+    int v;
+    ns_count = ns_sel = 0;
+    if (!ns_len)
+        return;
+    if (strncmp(ns_query, "timer ", 6) == 0) {
+        const char *p = ns_query + 6;
+        if (ns_number(&p, &v) && !*p && v >= 1 && v <= 99)
+            ns_add(NS_TIMER, v, "Start timer (minutes)");
+        return;
+    }
+    if (ns_calc(ns_query, &v)) {
+        char out[16], tmp[12];
+        unsigned u = v < 0 ? 0u - (unsigned)v : (unsigned)v;
+        int n = 0, k = 0;
+        do { tmp[n++] = (char)('0' + u % 10u); u /= 10u; } while (u);
+        out[k++] = '=';
+        out[k++] = ' ';
+        if (v < 0) out[k++] = '-';
+        while (n) out[k++] = tmp[--n];
+        out[k] = '\0';
+        ns_add(NS_CALC, v, out);
+        return;
+    }
+    for (i = 0u; i < SM_APPS; ++i)
+        if (ns_match(sm_names[i]))
+            ns_add(NS_APP, (int)i, sm_names[i]);
+    if (ns_len >= 2)
+        ns_files();
+}
+
+static void ns_run(void)
+{
+    ns_item_t it;
+    if (ns_sel >= ns_count || ns_item[ns_sel].kind == NS_CALC)
+        return;
+    it = ns_item[ns_sel];
+    ns_open = 0;
+    ns_repaint();
+    mouse_clear_cursor();
+    if (it.kind == NS_APP) {
+        desktop_launch_app((uint32_t)it.value);
+    } else if (it.kind == NS_TIMER) {
+        if (!g_clock.timer_set)
+            g_clock.al_hour = 7;
+        g_clock.timer_set = g_clock.timer_left = (unsigned)it.value * 6000u;
+        g_clock.timer_run = 1;
+        g_clock.last = pit_get_ticks();
+        desktop_open_clock_window();
+        g_clock.tab = 3;
+        desktop_redraw_windows();
+    } else {
+        /* a file opens the folder that holds it */
+        if (it.kind == NS_FILE) {
+            char *slash = it.text, *p;
+            for (p = it.text; *p; ++p)
+                if (*p == '/')
+                    slash = p;
+            slash[slash == it.text ? 1 : 0] = '\0';
+        }
+        desktop_launch_app(0u);
+        (void)file_manager_navigate(it.text, 1);
+        desktop_redraw_windows();
+    }
+    mouse_draw_cursor();
+}
+
+static void ns_key(char key)
+{
+    if (key == 0x1B || key == 0x0B) {
+        ns_open = 0;
+    } else if (key == '\n' || key == '\r') {
+        ns_run();
+        return;
+    } else if (key == '\t' || key == 0x0E) {       /* Tab or Down */
+        if (ns_count)
+            ns_sel = (ns_sel + 1) % ns_count;
+    } else if (key == 0x10) {                        /* Up */
+        if (ns_count)
+            ns_sel = (ns_sel + ns_count - 1) % ns_count;
+    } else if ((key == '\b' || key == 0x7F) && ns_len) {
+        ns_query[--ns_len] = '\0';
+        ns_update();
+    } else if (key >= ' ' && key < 0x7F && ns_len < (int)sizeof(ns_query) - 1) {
+        ns_query[ns_len++] = key;
+        ns_query[ns_len] = '\0';
+        ns_update();
+    }
+    ns_repaint();
+}
+
+static void ns_draw(void)
+{
+    uint32_t x = ns_x(), y = 80u;
+    int i;
+    if (!ns_open)
+        return;
+    gui_blend_rect(x, y, NS_W, NS_H, C_TITLE, 225u);
+    gui_fill(x, y, NS_W, 2u, C_ACCENT);
+    gui_fill(x + 12u, y + 14u, NS_W - 24u, 34u, C_FIELD);
+    gui_text(x + 22u, y + 23u, ns_len ? ns_query : "Search apps, files, 12*8, timer 5",
+             NS_W - 44u, 0, ns_len ? C_TEXT : C_MUTED);
+    for (i = 0; i < ns_count; ++i) {
+        uint32_t ry = y + 58u + (uint32_t)i * 38u;
+        if (i == ns_sel)
+            gui_fill(x + 12u, ry, NS_W - 24u, 34u, C_SELECT);
+        gui_text(x + 22u, ry + 9u, ns_item[i].text, NS_W - 120u, 0, C_TEXT);
+        gui_text(x + NS_W - 70u, ry + 9u,
+                 ns_item[i].kind == NS_APP ? "App" : ns_item[i].kind == NS_FILE ? "File" :
+                 ns_item[i].kind == NS_DIR ? "Folder" : ns_item[i].kind == NS_CALC ? "Calc" : "Clock",
+                 60u, 0, C_MUTED);
+    }
+    if (ns_len && !ns_count)
+        gui_text(x + 22u, y + 68u, "No results", 200u, 0, C_MUTED);
+    gui_text(x + 22u, y + NS_H - 24u, "Up/Down: select   Enter: open   Esc: close",
+             NS_W - 44u, 0, C_MUTED);
+}
+
 static void desktop_draw_windows(void)
 {
     uint32_t i;
@@ -6520,11 +6842,14 @@ static void desktop_draw_windows(void)
         } else if (window.type == WM_WINDOW_DOCS && docs_is_open()) {
             docs_set_pos(window.x, window.y);
             docs_draw();
+        } else if (window.type == WM_WINDOW_CLOCK && g_clock_window_id) {
+            desktop_clock_draw(&window);
         }
     }
     desktop_draw_start_menu();
     desktop_draw_snap_preview();
     desktop_draw_switcher();
+    ns_draw();
 }
 
 static void desktop_compose(uint32_t x, uint32_t y, uint32_t w, uint32_t h)
@@ -6787,6 +7112,8 @@ static void desktop_close_window(uint32_t id)
     } else if (id == g_docs_window_id) {
         docs_close();
         g_docs_window_id = 0;
+    } else if (id == g_clock_window_id) {
+        g_clock_window_id = 0;
     }
     window_manager_close(id);
     focus = window_manager_focused_id();
@@ -6830,7 +7157,7 @@ static int desktop_handle_window_click(uint32_t x, uint32_t y)
         uint32_t now = pit_get_ticks();
         /* two clicks on the title bar within 400 ms (the timer runs at
          * 100 Hz) maximize the window, or bring it back */
-        if (id != g_calc_window_id && id != g_docs_window_id && id == g_last_title_id && now - g_last_title_tick <= 40u &&
+        if (id != g_calc_window_id && id != g_docs_window_id && id != g_clock_window_id && id == g_last_title_id && now - g_last_title_tick <= 40u &&
             (x > g_last_title_x ? x - g_last_title_x : g_last_title_x - x) <= 6u &&
             (y > g_last_title_y ? y - g_last_title_y : g_last_title_y - y) <= 6u) {
             wm_rect_t before, after;
@@ -6849,7 +7176,7 @@ static int desktop_handle_window_click(uint32_t x, uint32_t y)
         (void)window_manager_begin_drag(id, x, y);
         return 1;
     }
-    if (id != g_calc_window_id && id != g_docs_window_id && window_manager_hit_is_resize(hit)) {
+    if (id != g_calc_window_id && id != g_docs_window_id && id != g_clock_window_id && window_manager_hit_is_resize(hit)) {
         (void)window_manager_begin_resize(id, hit, x, y);
         return 1;
     }
@@ -6873,7 +7200,7 @@ static void desktop_update_cursor_shape(void)
             hit = window_manager_hit_test((uint32_t)mx, (uint32_t)my, &id);
             if (!window_manager_hit_is_resize(hit))
                 hit = WM_HIT_NONE;
-            else if (id == g_calc_window_id || id == g_docs_window_id ||
+            else if (id == g_calc_window_id || id == g_docs_window_id || id == g_clock_window_id ||
                      id != window_manager_focused_id() ||
                      (id == g_file_manager_window_id &&
                       desktop_file_manager_modal()))
@@ -6898,7 +7225,7 @@ static void desktop_update_cursor_shape(void)
 /* show or hide the snap preview when the pointer enters/leaves an edge zone */
 static void desktop_update_snap_preview(uint32_t id, uint32_t mx, uint32_t my)
 {
-    wm_snap_t zone = id == g_calc_window_id || id == g_docs_window_id ?
+    wm_snap_t zone = id == g_calc_window_id || id == g_docs_window_id || id == g_clock_window_id ?
         WM_SNAP_NONE : window_manager_snap_zone(id, mx, my);
     wm_rect_t old_rect, new_rect;
     int had_old = g_snap_zone != WM_SNAP_NONE &&
@@ -7709,7 +8036,9 @@ static void desktop_menu_repaint(void)
 static void desktop_launch_app(uint32_t app)
 {
     sm_remember(app);
-    if (app == 5u) {
+    if (app == 6u) {
+        desktop_open_clock_window();
+    } else if (app == 5u) {
         desktop_open_docs_window();
     } else if (app == 4u) {
         desktop_open_calculator_window();
@@ -8008,13 +8337,39 @@ void desktop_gui_poll(void)
         if (!g_file_manager_open && !g_viewer_open && !notes_is_open() &&
             !image_viewer_is_open() &&
             !terminal_app_is_open() && !calculator_is_open() &&
-            !docs_is_open() && !g_file_manager_create_kind && !g_menu_open &&
+            !docs_is_open() && !g_clock_window_id && !g_file_manager_create_kind && !g_menu_open &&
             !wallpaper_active() &&
             tick - last_background_tick >= 8u) {
             last_background_tick = tick;
             mouse_clear_cursor();
             (void)framebuffer_animate_background(tick);
             mouse_draw_cursor();
+        }
+    }
+
+    {
+        static uint32_t last_tick;
+        uint32_t tick = pit_get_ticks();
+        if (tick - last_tick >= 20u) {      /* five checks a second */
+            clock_time_t now;
+            int fired;
+            last_tick = tick;
+            desktop_clock_now(&now);
+            fired = clock_tick(&g_clock, &now, tick);
+            if (fired) {                    /* show it even if it was closed */
+                int tab = g_clock.tab;
+                desktop_open_clock_window();
+                g_clock.tab = tab;
+                (void)window_manager_focus(g_clock_window_id);
+            }
+            if (g_clock_window_id &&
+                !window_manager_is_minimized(g_clock_window_id) &&
+                (fired || now.sec != g_clock_last_sec)) {
+                g_clock_last_sec = now.sec;
+                mouse_clear_cursor();
+                desktop_clock_redraw();
+                mouse_draw_cursor();
+            }
         }
     }
 
@@ -8054,6 +8409,7 @@ void desktop_gui_poll(void)
         }
         if (g_viewer_open || notes_is_open() || image_viewer_is_open() ||
             desktop_calculator_focused() || desktop_docs_focused() ||
+            desktop_clock_focused() ||
             (terminal_app_is_open() &&
              window_manager_focused_type() == WM_WINDOW_TERMINAL)) {
             mouse_draw_cursor();
@@ -8219,6 +8575,22 @@ void desktop_gui_poll(void)
                 desktop_menu_show(1);
             else
                 desktop_launch_app(dock_item);
+            return;
+        }
+    }
+    if (desktop_clock_focused()) {
+        uint32_t hit_id;
+        wm_rect_t r;
+        if (window_manager_hit_test((uint32_t)click_x, (uint32_t)click_y,
+                                    &hit_id) != WM_HIT_NONE &&
+            hit_id == g_clock_window_id &&
+            window_manager_get_rect(hit_id, &r) == 0) {
+            clock_time_t now;
+            desktop_clock_now(&now);
+            clock_click(&g_clock, &now, (int)((uint32_t)click_x - r.x),
+                        (int)((uint32_t)click_y - r.y));
+            desktop_clock_redraw();
+            mouse_draw_cursor();
             return;
         }
     }
@@ -8555,6 +8927,8 @@ int desktop_gui_open_terminal(void)
 
 int desktop_gui_wants_keyboard(void)
 {
+    if (ns_open)
+        return 1;
     /* with two or more windows the GUI also takes the keys, for Alt+Tab */
     if (window_manager_count() >= 2u)
         return 1;
@@ -8565,6 +8939,7 @@ int desktop_gui_wants_keyboard(void)
             !window_manager_is_minimized(g_file_manager_window_id)) ||
            g_viewer_open || notes_is_open() || image_viewer_is_open() ||
            desktop_calculator_focused() || desktop_docs_focused() ||
+            desktop_clock_focused() ||
            g_file_manager_search_active ||
            (g_file_manager_create_kind >= 1 && g_file_manager_create_kind <= 4) ||
            g_file_manager_create_kind == 6;
@@ -8574,6 +8949,18 @@ void desktop_gui_handle_key(char key)
 {
     int accepted = 0;
     uint32_t input_limit;
+    if (ns_open) {
+        ns_key(key);
+        return;
+    }
+    if (key == 0x0B && !g_switch_active && !g_menu_open && !g_viewer_open &&
+        !notes_is_open() && !image_viewer_is_open()) {
+        ns_open = 1;
+        ns_len = ns_count = ns_sel = 0;
+        ns_query[0] = '\0';
+        ns_repaint();
+        return;
+    }
     if (g_switch_active) {
         /* the strip is up: Tab moves the selection, Esc cancels, nothing
          * else reaches the windows */
@@ -8627,6 +9014,17 @@ void desktop_gui_handle_key(char key)
             notes_draw_update();
         else
             desktop_redraw_windows();
+        mouse_draw_cursor();
+        return;
+    }
+    if (desktop_clock_focused()) {
+        mouse_clear_cursor();
+        if (key == 27)
+            desktop_close_window(g_clock_window_id);
+        else if (key == ',')
+            desktop_clock_month(-1);
+        else if (key == '.')
+            desktop_clock_month(1);
         mouse_draw_cursor();
         return;
     }

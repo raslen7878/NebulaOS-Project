@@ -10,6 +10,7 @@
 #include "../../include/process.h"
 #include "../../include/process_ext.h"
 #include "../../include/user_console.h"
+#include "../../include/fs.h"
 
 /* core/shell.c: starts a program without waiting for it (1 started, 0 not a program, -1 failed) */
 extern int shell_start_program(shell_cmd_t *cmd, int *pid_out);
@@ -274,6 +275,50 @@ static void term_append_prompt(void)
     term_append("\n");
 }
 
+#define TERM_HISTORY_FILE "/etc/nebula/terminal.hist"
+
+/* one command per line, oldest first */
+static void term_history_save(void)
+{
+    static char buf[TERM_HISTORY_MAX * (TERM_INPUT_MAX + 1u)];
+    uint32_t i, len, n = 0u;
+
+    for (i = 0u; i < g_history_count; ++i) {
+        len = (uint32_t)strlen(g_history[i]);
+        memcpy(buf + n, g_history[i], len);
+        n += len;
+        buf[n++] = '\n';
+    }
+    (void)fs_mkdir("/etc");
+    (void)fs_mkdir("/etc/nebula");
+    (void)fs_write_data(TERM_HISTORY_FILE, buf, (int)n);
+}
+
+static void term_history_load(void)
+{
+    static char buf[TERM_HISTORY_MAX * (TERM_INPUT_MAX + 1u)];
+    static int loaded;
+    int fd, n, i, start = 0;
+
+    if (loaded)
+        return;
+    loaded = 1;
+    fd = fs_open(TERM_HISTORY_FILE);
+    if (fd < 0)
+        return;
+    n = fs_read(fd, buf, (int)sizeof(buf));
+    (void)fs_close(fd);
+    for (i = 0; i < n && g_history_count < TERM_HISTORY_MAX; ++i) {
+        if (buf[i] != '\n')
+            continue;
+        if (i > start && (uint32_t)(i - start) < TERM_INPUT_MAX) {
+            memcpy(g_history[g_history_count], buf + start, (uint32_t)(i - start));
+            g_history[g_history_count++][i - start] = '\0';
+        }
+        start = i + 1;
+    }
+}
+
 static void term_remember_command(void)
 {
     if (!g_input_length || term_input_is_sensitive())
@@ -285,6 +330,7 @@ static void term_remember_command(void)
     }
     strcpy(g_history[g_history_count++], g_input);
     g_history_position = g_history_count;
+    term_history_save();
 }
 
 /* Moves what the program printed into the scrollback. Returns 1 if there was something. */
@@ -454,6 +500,7 @@ void terminal_app_open(void)
         g_focused = 1;
         g_input_length = 0u;
         g_input[0] = '\0';
+        term_history_load();
         g_history_position = g_history_count;
         if (!g_output_length) {
             term_append("Type 'help' for shell commands; 'files [folder]' opens File Manager.\n\n");

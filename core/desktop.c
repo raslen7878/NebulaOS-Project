@@ -7731,10 +7731,12 @@ static void desktop_launch_app(uint32_t app)
     desktop_redraw_windows();
 }
 
-/* Disk writes are synchronous, so there is nothing to flush first. */
 static void desktop_power(int restart)
 {
     uint32_t i;
+    /* closing saves unsaved text; disk writes themselves are synchronous */
+    docs_close();
+    notes_close();
     __asm__ volatile("cli");
     if (restart) {
         for (i = 0u; i < 100000u && (inb(0x64) & 2u); ++i)

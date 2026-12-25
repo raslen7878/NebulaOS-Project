@@ -1,6 +1,7 @@
 /* NebulaOS Calculator: fixed point, 4 decimals, no FPU and no libgcc. */
 #include "calculator.h"
 #include "../../include/framebuffer.h"
+#include "../../include/fs.h"
 
 #define SCALE 10000u
 #define LIMIT 10000000000000000ull        /* 10^12 units */
@@ -48,6 +49,7 @@ static char g_op;
 static char g_expr[64];
 static char g_hist[HIST][96];
 static uint32_t g_nhist;
+static void history_save(void);
 
 /* 64-bit division without libgcc */
 static unsigned long long udiv(unsigned long long n, unsigned long long d,
@@ -559,6 +561,7 @@ static void equals(void)
     put(p, g_hist[0] + 95, left);
     if (g_nhist < HIST)
         ++g_nhist;
+    history_save();
     g_value = out;
 }
 
@@ -651,11 +654,58 @@ static void press(char k)
     }
 }
 
+#define HIST_FILE "/etc/nebula/calc.hist"
+
+/* one result per line, newest first */
+static void history_save(void)
+{
+    static char buf[HIST * 97u];
+    uint32_t i, n = 0u;
+    const char *p;
+
+    for (i = 0u; i < g_nhist; ++i) {
+        for (p = g_hist[i]; *p; ++p)
+            buf[n++] = *p;
+        buf[n++] = '\n';
+    }
+    (void)fs_mkdir("/etc");
+    (void)fs_mkdir("/etc/nebula");
+    (void)fs_write_data(HIST_FILE, buf, (int)n);
+}
+
+static void history_load(void)
+{
+    static char buf[HIST * 97u];
+    static int loaded;
+    uint32_t len = 0u;
+    int fd, n, i;
+
+    if (loaded)
+        return;
+    loaded = 1;
+    fd = fs_open(HIST_FILE);
+    if (fd < 0)
+        return;
+    n = fs_read(fd, buf, (int)sizeof(buf));
+    (void)fs_close(fd);
+    for (i = 0; i < n && g_nhist < HIST; ++i) {
+        if (buf[i] == '\n') {
+            if (len) {
+                g_hist[g_nhist++][len] = '\0';
+                len = 0u;
+            }
+        } else if (len < 95u) {
+            g_hist[g_nhist][len++] = buf[i];
+        }
+    }
+}
+
 int calculator_open(void)
 {
     if (!framebuffer_is_available() || framebuffer_get_width() < WIN_W ||
         framebuffer_get_height() < WIN_H)
         return -1;
+    history_load();
     if (!g_open) {
         reset();
         g_x = (framebuffer_get_width() - WIN_W) / 2u;

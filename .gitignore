@@ -29,3 +29,7 @@ tree.txt
 
 # Cache
 __pycache__/
+*.patch
+*.orig
+*.iso
+iso/boot/nebula.elf

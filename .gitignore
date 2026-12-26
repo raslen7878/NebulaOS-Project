@@ -33,3 +33,6 @@ __pycache__/
 *.orig
 *.iso
 iso/boot/nebula.elf
+*.rej
+*.orig
+*.bin

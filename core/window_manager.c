@@ -665,63 +665,54 @@ int window_manager_taskbar_hit_test(uint32_t x, uint32_t y, uint32_t *id)
 
 void window_manager_draw_taskbar(void)
 {
-    uint32_t width, height, scale, bar_h, status_w, center_w;
-    uint32_t start_x, end_x, gap = 4u, tab_w = 36u, i;
-    uint32_t bg, border, active, text, muted, dim;
+    uint32_t width, height, bar_h, centre, half, room, total, share, i, x;
+    const uint32_t gap = 6u;
+
     g_tab_count = 0;
     if (!framebuffer_is_available() || !g_count) return;
     width = framebuffer_get_width();
     height = framebuffer_get_height();
-    scale = (height >= 600u && width >= 600u) ? 2u : 1u;
     bar_h = height / 18u;
     if (bar_h < 30u) bar_h = 30u;
     if (bar_h > 50u) bar_h = 50u;
-    status_w = 12u * 6u * scale + 8u;
-    center_w = 11u * 6u * scale + 22u;
-    start_x = (width - center_w) / 2u + center_w + 10u;
-    end_x = width > status_w + 12u ? width - status_w - 12u : width;
-    if (end_x <= start_x) return;
-    while (tab_w > 22u && g_count * tab_w + (g_count - 1u) * gap > end_x - start_x)
-        --tab_w;
-    if (g_count * tab_w + (g_count - 1u) * gap > end_x - start_x) return;
-    bg = framebuffer_rgb(14u, 22u, 38u);
-    border = framebuffer_rgb(72u, 91u, 122u);
-    active = framebuffer_rgb(22u, 203u, 220u);
-    text = framebuffer_rgb(232u, 239u, 252u);
-    muted = framebuffer_rgb(143u, 158u, 184u);
-    dim = framebuffer_rgb(86u, 98u, 122u);
-    g_tab_y = (bar_h - 24u) / 2u;
-    g_tab_h = 24u;
+
+    /* centred, between the name on the left and the date on the right */
+    centre = width / 2u;
+    if (width < 500u) return;
+    half = centre - 160u < width - 210u - centre ? centre - 160u
+                                                  : width - 210u - centre;
+    room = 2u * half;
+
+    total = (g_count - 1u) * gap;
+    for (i = 0; i < g_count; ++i)
+        total += framebuffer_tab_width(g_windows[i].info.title);
+    share = 0u;                         /* 0: every tab has its own width */
+    if (total > room) {                 /* too many: icons only */
+        share = (room - (g_count - 1u) * gap) / g_count;
+        if (share > 40u) share = 40u;
+        if (share < 24u) return;
+        total = g_count * share + (g_count - 1u) * gap;
+    }
+
+    g_tab_h = bar_h >= 36u ? 30u : bar_h - 4u;
+    g_tab_y = (bar_h - g_tab_h) / 2u;
+    x = centre - total / 2u;
     /* tabs keep creation order, so they do not jump around when the focus
      * changes */
     for (i = 0; i < g_count; ++i) {
         const wm_window_t *win = &g_windows[i].info;
-        uint32_t x = start_x + i * (tab_w + gap);
-        uint32_t color;
-        char label[3];
-        int focused = win->id == g_focused && !win->minimized;
+        uint32_t w = share ? share : framebuffer_tab_width(win->title);
+        const char *icon = win->type == WM_WINDOW_FILES ? "files" :
+                           win->type == WM_WINDOW_CALCULATOR ? "calculator" :
+                           win->type == WM_WINDOW_DOCS ? "docs" :
+                           win->type == WM_WINDOW_CLOCK ? "clock" : "terminal";
         g_tab_x[i] = x;
-        g_tab_w[i] = tab_w;
+        g_tab_w[i] = w;
         g_tab_ids[i] = win->id;
-        color = focused ? active : border;
-        framebuffer_fill_rect(x, g_tab_y, tab_w, g_tab_h, bg);
-        draw_outline(x, g_tab_y, tab_w, g_tab_h, color);
-        label[0] = (char)('0' + i + 1u);
-        label[1] = win->type == WM_WINDOW_FILES ? 'F' :
-                   win->type == WM_WINDOW_CALCULATOR ? 'C' :
-                   win->type == WM_WINDOW_DOCS ? 'D' :
-                   win->type == WM_WINDOW_CLOCK ? 'K' : 'T';
-        label[2] = '\0';
-        framebuffer_draw_text(x + (tab_w - 12u) / 2u,
-                              g_tab_y + (g_tab_h - 7u * scale) / 2u,
-                              label, scale,
-                              focused ? text : (win->minimized ? dim : muted));
-        if (focused)
-            framebuffer_fill_rect(x + 5u, g_tab_y + g_tab_h - 3u,
-                                  tab_w - 10u, 2u, active);
-        else if (win->minimized)   /* a dot under a minimized window */
-            framebuffer_fill_rect(x + tab_w / 2u - 2u, g_tab_y + g_tab_h - 4u,
-                                  4u, 2u, dim);
+        framebuffer_draw_tab(x, g_tab_y, w, g_tab_h, icon, win->title,
+                             win->id == g_focused && !win->minimized,
+                             win->minimized);
+        x += w + gap;
         ++g_tab_count;
     }
 }

@@ -1355,6 +1355,40 @@ static void th_clock_widget(const rtc_time_t *t)
 }
 
 /* Top bar and floating dock. */
+uint32_t framebuffer_tab_width(const char *name)
+{
+    return 40u + th_text_width(name, 0) + 8u;
+}
+
+void framebuffer_draw_tab(uint32_t x, uint32_t y, uint32_t w, uint32_t h,
+                          const char *icon, const char *name,
+                          int focused, int minimized)
+{
+    uint32_t white = framebuffer_color(240u, 236u, 255u);
+    uint32_t faded = framebuffer_color(150u, 140u, 190u);
+    uint32_t accent = framebuffer_color(180u, 120u, 255u);
+    int named = w >= framebuffer_tab_width(name);
+    uint32_t ix = named ? x + 10u : x + (w - 20u) / 2u;
+
+    if (!framebuffer_visible(x, y, w, h))
+        return;
+    if (focused)
+        th_round(x, y, w, h, 9u, framebuffer_color(104u, 52u, 220u), 235u);
+    else
+        th_round(x, y, w, h, 9u, framebuffer_color(46u, 28u, 92u),
+                 minimized ? 110u : 200u);
+    if (!icon_draw_named(icon, ix, y + (h - 20u) / 2u, 20u, 20u))
+        th_round(ix, y + (h - 20u) / 2u, 20u, 20u, 5u, accent, 255u);
+    if (named)
+        th_text(x + 36u, y + (h - UI_FONT_HEIGHT) / 2u, name, 0,
+                minimized ? faded : white);
+    /* a line under the focused window, a short dash under a minimized one */
+    if (focused)
+        th_round(x + 10u, y + h - 3u, w - 20u, 2u, 1u, white, 230u);
+    else if (minimized)
+        th_round(x + w / 2u - 5u, y + h - 3u, 10u, 2u, 1u, faded, 255u);
+}
+
 void framebuffer_draw_desktop_shell(void)
 {
     uint32_t width, height, bar_h, scale, i;
@@ -1384,13 +1418,6 @@ void framebuffer_draw_desktop_shell(void)
         th_logo(27u, bar_h / 2u, bar_h / 4u);
     th_text(52u, (bar_h - UI_FONT_HEIGHT) / 2u, "NebulaOS", 1, white);
 
-    {
-        uint32_t box_w = 11u * 6u * scale + 22u;   /* window tabs start after this */
-        uint32_t box_x = width > box_w ? (width - box_w) / 2u : 0u;
-        th_round(box_x, 6u, box_w, bar_h - 12u, 8u, framebuffer_color(70u, 36u, 160u), 170u);
-        th_text(box_x + (box_w - th_text_width("Workspace 1", 1)) / 2u,
-                (bar_h - UI_FONT_HEIGHT) / 2u, "Workspace 1", 1, white);
-    }
 
     {
         rtc_time_t now;

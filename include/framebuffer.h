@@ -71,6 +71,12 @@ int framebuffer_dock_set_hover(int slot);
 int framebuffer_dock_slot_at(uint32_t x, uint32_t y);
 /* Everything the dock can paint, including a magnified icon and the glow. */
 void framebuffer_dock_area(uint32_t *x, uint32_t *y, uint32_t *w, uint32_t *h);
+/* One open window on the top bar. A tab narrower than its name shows only
+ * the icon. */
+uint32_t framebuffer_tab_width(const char *name);
+void framebuffer_draw_tab(uint32_t x, uint32_t y, uint32_t w, uint32_t h,
+                          const char *icon, const char *name,
+                          int focused, int minimized);
 int framebuffer_dock_hit_test(uint32_t x, uint32_t y, uint32_t *item_index);
 
 #endif /* NEBULA_FRAMEBUFFER_H */

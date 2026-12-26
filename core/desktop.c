@@ -19,6 +19,7 @@
 #include "../include/pit.h"
 #include "../include/wallpaper.h"
 #include "../include/sysstat.h"
+#include "../include/system.h"
 #include "../include/io.h"
 #include "../include/rtc.h"
 #include "../include/image.h"
@@ -6823,12 +6824,16 @@ static void ns_draw(void)
              NS_W - 44u, 0, C_MUTED);
 }
 
+/* left out of the composite while its opening animation gets the background */
+static uint32_t g_anim_hidden_id;
+
 static void desktop_draw_windows(void)
 {
     uint32_t i;
     wm_window_t window;
     for (i = 0; i < window_manager_count(); ++i) {
-        if (window_manager_get_at(i, &window) < 0 || window.minimized)
+        if (window_manager_get_at(i, &window) < 0 || window.minimized ||
+            (g_anim_hidden_id && window.id == g_anim_hidden_id))
             continue;
         if (window.type == WM_WINDOW_FILES && g_file_manager_open) {
             file_manager_render();
@@ -8033,9 +8038,105 @@ static void desktop_menu_repaint(void)
     desktop_compose(SM_X, sm_top(), SM_W, SM_H);
 }
 
+/* ---------- window opening animation ---------- */
+
+#define OPEN_ANIM_TICKS 18u             /* 180 ms */
+
+/* Draws one part of the desktop into `buffer` instead of the screen. */
+static void desktop_snapshot(uint32_t *buffer, const wm_rect_t *r)
+{
+    framebuffer_target_begin(buffer, r->x, r->y, r->w, r->h);
+    desktop_draw_backdrop();
+    desktop_draw_windows();
+    framebuffer_target_end();
+}
+
+/* a * t + b * (256 - t), for each colour channel */
+static uint32_t anim_mix(uint32_t a, uint32_t b, uint32_t t)
+{
+    uint32_t rb = (a & 0xFF00FFu) * t + (b & 0xFF00FFu) * (256u - t);
+    uint32_t g = (a & 0x00FF00u) * t + (b & 0x00FF00u) * (256u - t);
+    return ((rb >> 8) & 0xFF00FFu) | ((g >> 8) & 0x00FF00u);
+}
+
+/* The window grows from 90% to its size, rising a little and fading in.
+ * Both pictures are taken once; each frame only scales and mixes them, and
+ * progress follows the clock, so a slow machine just shows fewer frames. */
+static void desktop_animate_open(uint32_t id)
+{
+    wm_rect_t r;
+    uint32_t *below, *full, start, elapsed, frames = 0u;
+
+    if (window_manager_get_rect(id, &r) != 0 || r.x >= framebuffer_get_width() ||
+        r.y >= framebuffer_get_height())
+        return;
+    if (r.x + r.w > framebuffer_get_width())
+        r.w = framebuffer_get_width() - r.x;
+    if (r.y + r.h > framebuffer_get_height())
+        r.h = framebuffer_get_height() - r.y;
+    if (r.w < 100u || r.h < 100u || r.w > COMP_W)
+        return;
+    below = (uint32_t *)kmalloc(r.w * r.h * 4u);
+    full = (uint32_t *)kmalloc(r.w * r.h * 4u);
+    if (below && full) {                /* no memory: it just appears */
+        desktop_snapshot(full, &r);
+        g_anim_hidden_id = id;
+        desktop_snapshot(below, &r);
+        g_anim_hidden_id = 0u;
+
+        start = pit_get_ticks();
+        do {
+            uint32_t p, e, sw, sh, ox, oy, row, col, by, flags;
+
+            elapsed = pit_get_ticks() - start;
+            /* the frame limit guards against a clock that stands still */
+            if (elapsed >= OPEN_ANIM_TICKS || ++frames > 40u)
+                break;
+            p = (elapsed + 2u) * 256u / (OPEN_ANIM_TICKS + 2u);
+            e = 256u - (256u - p) * (256u - p) / 256u;      /* ease out */
+            sw = r.w * (230u + 26u * e / 256u) / 256u;
+            sh = r.h * (230u + 26u * e / 256u) / 256u;
+            ox = (r.w - sw) / 2u;
+            oy = (r.h - sh) / 2u + 12u * (256u - e) / 256u;
+
+            for (by = 0u; by < r.h; by += COMP_H) {
+                uint32_t bh = r.h - by < COMP_H ? r.h - by : COMP_H;
+                for (row = 0u; row < bh; ++row) {
+                    uint32_t y = by + row;
+                    uint32_t *out = g_comp + row * r.w;
+                    const uint32_t *bg = below + y * r.w;
+
+                    for (col = 0u; col < r.w; ++col)
+                        out[col] = bg[col];
+                    if (y >= oy && y < oy + sh) {
+                        const uint32_t *src = full + (y - oy) * r.h / sh * r.w;
+                        uint32_t fx = 0u, step = (r.w << 16) / sw;
+                        for (col = 0u; col < sw; ++col, fx += step)
+                            out[ox + col] = anim_mix(src[fx >> 16],
+                                                     out[ox + col], e);
+                    }
+                }
+                framebuffer_target_begin(g_comp, r.x, r.y + by, r.w, bh);
+                DESKTOP_IRQ_SAVE(flags);
+                mouse_clear_cursor();
+                framebuffer_target_present();
+                mouse_draw_cursor();
+                DESKTOP_IRQ_RESTORE(flags);
+                framebuffer_target_end();
+            }
+        } while (1);
+    }
+    if (below)
+        kfree(below);
+    if (full)
+        kfree(full);
+}
+
 /* app: position in the dock and in the start menu */
 static void desktop_launch_app(uint32_t app)
 {
+    uint32_t windows_before = window_manager_count();
+
     sm_remember(app);
     if (app == 6u) {
         desktop_open_clock_window();
@@ -8058,6 +8159,9 @@ static void desktop_launch_app(uint32_t app)
     } else if (app == 1u) {
         desktop_open_terminal_window();
     }
+    /* only for a window that was not there; Files has its own animation */
+    if (app != 0u && window_manager_count() > windows_before)
+        desktop_animate_open(window_manager_focused_id());
     desktop_redraw_windows();
 }
 

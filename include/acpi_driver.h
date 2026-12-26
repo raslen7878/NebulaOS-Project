@@ -58,6 +58,13 @@ typedef struct {
 int acpi_init(void);
 int acpi_detect(void);
 
+/* Real hardware: power off (S5) through the ACPI tables.
+   Returns only when it did not work (-1): the caller then tries the emulator ports. */
+int acpi_poweroff(void);
+int acpi_poweroff_ready(void);              /* 1 when the tables were found and S5 is known */
+int acpi_find_tables(void);
+int acpi_find_s5(const uint8_t *aml, uint32_t len, uint16_t *typa, uint16_t *typb);   /* typ already << 10 */
+
 /* CPU power management */
 int acpi_cpu_set_frequency(uint32_t cpu_id, uint32_t frequency_mhz);
 uint32_t acpi_cpu_get_frequency(uint32_t cpu_id);

@@ -1,6 +1,247 @@
 #include "acpi_driver.h"
 #include "logging.h"
 #include "system.h"
+#include "io.h"
+#include "serial.h"
+#include "paging.h"
+
+/* ============================================================
+   Real ACPI: find the tables and power the machine off (S5)
+
+   Needs only what every PC has: the RSDP, the RSDT, the FADT and the _S5_
+   object in the DSDT.  Machines whose PM1 control register is not in I/O
+   space ("hardware reduced" ACPI) are not handled; acpi_poweroff() then
+   returns -1 and the caller falls back to the emulator ports / a message.
+   ============================================================ */
+typedef struct __attribute__((packed)) {
+    char     sig[8];            /* "RSD PTR " */
+    uint8_t  checksum;          /* first 20 bytes */
+    char     oem[6];
+    uint8_t  revision;
+    uint32_t rsdt;              /* 32-bit physical address of the RSDT */
+} acpi_rsdp_t;
+
+typedef struct __attribute__((packed)) {
+    char     sig[4];
+    uint32_t length;
+    uint8_t  revision;
+    uint8_t  checksum;
+    char     oem[6];
+    char     oem_table[8];
+    uint32_t oem_rev;
+    uint32_t creator;
+    uint32_t creator_rev;
+} acpi_sdt_t;
+
+/* FADT byte offsets (ACPI spec, table 5.9) */
+#define FADT_DSDT          40
+#define FADT_SMI_CMD       48
+#define FADT_ACPI_ENABLE   52
+#define FADT_PM1A_CNT      64
+#define FADT_PM1B_CNT      68
+#define FADT_MIN_LEN       72
+#define PM1_SCI_EN         (1u << 0)
+#define PM1_SLP_EN         (1u << 13)
+#define ACPI_MAX_TABLE     (4u * 1024u * 1024u)   /* anything bigger is not a table */
+
+static struct {
+    int      parsed;            /* acpi_find_tables() ran */
+    int      ok;                /* and found everything needed to power off */
+    uint32_t rsdp, fadt, dsdt;
+    uint32_t smi_cmd;
+    uint8_t  acpi_enable;
+    uint16_t pm1a_cnt, pm1b_cnt;
+    uint16_t slp_typa, slp_typb;    /* already shifted to bits 10..12 */
+} g_hw;
+
+static uint8_t  rd8(uint32_t a)  { return *(volatile const uint8_t  *)a; }
+static uint32_t rd32(uint32_t a) { return *(volatile const uint32_t *)a; }
+
+static int sig_is(uint32_t a, const char *sig, int n)
+{
+    int i;
+    for (i = 0; i < n; i++)
+        if ((char)rd8(a + (uint32_t)i) != sig[i])
+            return 0;
+    return 1;
+}
+
+static int sum_ok(uint32_t a, uint32_t len)
+{
+    uint8_t sum = 0;
+    uint32_t i;
+    for (i = 0; i < len; i++)
+        sum = (uint8_t)(sum + rd8(a + i));
+    return sum == 0;
+}
+
+/* RSDP: 16-byte aligned, in the first KB of the EBDA or in 0xE0000..0xFFFFF */
+static uint32_t acpi_find_rsdp_in(uint32_t start, uint32_t end)
+{
+    uint32_t a;
+    for (a = start & ~15u; a + 20u <= end; a += 16u)
+        if (sig_is(a, "RSD PTR ", 8) && sum_ok(a, 20u))
+            return a;
+    return 0;
+}
+
+static uint32_t acpi_find_rsdp(void)
+{
+    /* BIOS data area word 0x40E = EBDA segment.  The address is passed through an
+       asm statement so the compiler does not treat it as a NULL-page access. */
+    uint32_t bda = 0x40Eu, ebda, r = 0;
+
+    __asm__ volatile("" : "+r"(bda));
+    ebda = (uint32_t)(*(volatile const uint16_t *)bda) << 4;
+    if (ebda >= 0x80000u && ebda < 0xA0000u)
+        r = acpi_find_rsdp_in(ebda, ebda + 1024u);
+    if (!r)
+        r = acpi_find_rsdp_in(0xE0000u, 0x100000u);      /* where nearly every BIOS puts it */
+    return r;
+}
+
+/* Looks for the \_S5 object in the AML of the DSDT and returns its two SLP_TYP
+   values.  AML:  08 _S5_ 12 <PkgLength> <NumElements> <SLP_TYPa> <SLP_TYPb> ...
+   An element is 0 (ZeroOp), 1 (OneOp), 0A xx (byte) or 0B xx xx (word). */
+static const uint8_t *aml_int(const uint8_t *p, const uint8_t *end, uint16_t *out)
+{
+    if (p >= end)
+        return 0;
+    if (*p == 0x0A && p + 1 < end) { *out = p[1];                                 return p + 2; }
+    if (*p == 0x0B && p + 2 < end) { *out = (uint16_t)(p[1] | (p[2] << 8));       return p + 3; }
+    if (*p == 0x00 || *p == 0x01)  { *out = *p;                                   return p + 1; }
+    if (*p < 0x40)                 { *out = *p;                                   return p + 1; }   /* bare byte */
+    return 0;
+}
+
+int acpi_find_s5(const uint8_t *aml, uint32_t len, uint16_t *typa, uint16_t *typb)
+{
+    const uint8_t *end = aml + len, *p;
+
+    if (!aml || len < 10u)
+        return -1;
+    for (p = aml + 2; p + 5 < end; p++) {
+        uint8_t lead;
+        uint16_t a, b;
+        const uint8_t *q;
+
+        if (p[0] != '_' || p[1] != 'S' || p[2] != '5' || p[3] != '_' || p[4] != 0x12)
+            continue;
+        /* it must be a Name: 08 _S5_  or  08 5C _S5_ */
+        if (!(p[-1] == 0x08 || (p[-1] == 0x5C && p[-2] == 0x08)))
+            continue;
+        q = p + 5;
+        if (q >= end)
+            return -1;
+        lead = *q;
+        q += ((lead >> 6) & 3u) + 1u;          /* PkgLength: 1..4 bytes */
+        q += 1;                                 /* NumElements */
+        q = aml_int(q, end, &a);
+        if (!q)
+            return -1;
+        q = aml_int(q, end, &b);
+        if (!q)
+            return -1;
+        *typa = (uint16_t)((a & 7u) << 10);
+        *typb = (uint16_t)((b & 7u) << 10);
+        return 0;
+    }
+    return -1;
+}
+
+/* Parses the tables once.  0 = everything needed for a power off was found. */
+int acpi_find_tables(void)
+{
+    uint32_t rsdt, n, i, len;
+
+    if (g_hw.parsed)
+        return g_hw.ok ? 0 : -1;
+    g_hw.parsed = 1;
+
+    g_hw.rsdp = acpi_find_rsdp();
+    if (!g_hw.rsdp) {
+        serial_write("[acpi] no RSDP found\n");
+        return -1;
+    }
+    rsdt = ((const acpi_rsdp_t *)g_hw.rsdp)->rsdt;
+    len = rsdt ? rd32(rsdt + 4) : 0;
+    if (!rsdt || !sig_is(rsdt, "RSDT", 4) || len < sizeof(acpi_sdt_t) ||
+        len > ACPI_MAX_TABLE || !sum_ok(rsdt, len)) {
+        serial_write("[acpi] RSDT missing or corrupt\n");
+        return -1;
+    }
+    n = (len - (uint32_t)sizeof(acpi_sdt_t)) / 4u;
+    for (i = 0; i < n; i++) {
+        uint32_t t = rd32(rsdt + (uint32_t)sizeof(acpi_sdt_t) + i * 4u);
+        if (t && sig_is(t, "FACP", 4)) {
+            uint32_t l = rd32(t + 4);
+            if (l >= FADT_MIN_LEN && l <= ACPI_MAX_TABLE && sum_ok(t, l)) {
+                g_hw.fadt = t;
+                break;
+            }
+        }
+    }
+    if (!g_hw.fadt) {
+        serial_write("[acpi] FADT not found\n");
+        return -1;
+    }
+    g_hw.dsdt        = rd32(g_hw.fadt + FADT_DSDT);
+    g_hw.smi_cmd     = rd32(g_hw.fadt + FADT_SMI_CMD);
+    g_hw.acpi_enable = rd8 (g_hw.fadt + FADT_ACPI_ENABLE);
+    g_hw.pm1a_cnt    = (uint16_t)rd32(g_hw.fadt + FADT_PM1A_CNT);
+    g_hw.pm1b_cnt    = (uint16_t)rd32(g_hw.fadt + FADT_PM1B_CNT);
+    if (!g_hw.pm1a_cnt) {
+        serial_write("[acpi] PM1a control block is not in I/O space: cannot power off\n");
+        return -1;
+    }
+
+    len = g_hw.dsdt ? rd32(g_hw.dsdt + 4) : 0;
+    if (!g_hw.dsdt || !sig_is(g_hw.dsdt, "DSDT", 4) || len < sizeof(acpi_sdt_t) ||
+        len > ACPI_MAX_TABLE || !sum_ok(g_hw.dsdt, len)) {
+        serial_write("[acpi] DSDT missing or corrupt\n");
+        return -1;
+    }
+    if (acpi_find_s5((const uint8_t *)g_hw.dsdt + sizeof(acpi_sdt_t),
+                     len - (uint32_t)sizeof(acpi_sdt_t), &g_hw.slp_typa, &g_hw.slp_typb) < 0) {
+        serial_write("[acpi] _S5_ not found in the DSDT\n");
+        return -1;
+    }
+    g_hw.ok = 1;
+    return 0;
+}
+
+/* Powers the machine off.  Returns only when it did not work (-1). */
+int acpi_poweroff(void)
+{
+    uint32_t i;
+
+    __asm__ volatile("cli");
+    paging_switch(0);                       /* kernel address space: the tables may sit in the user window */
+    if (acpi_find_tables() < 0)
+        return -1;
+
+    /* ACPI mode: the firmware may still own the power registers */
+    if (!(inw(g_hw.pm1a_cnt) & PM1_SCI_EN) && g_hw.smi_cmd && g_hw.acpi_enable) {
+        outb(g_hw.acpi_enable, (uint16_t)g_hw.smi_cmd);
+        for (i = 0; i < 3000000u && !(inw(g_hw.pm1a_cnt) & PM1_SCI_EN); i++)
+            outb(0, 0x80);                  /* ~1 us per I/O delay */
+    }
+    serial_write("[acpi] entering S5\n");
+    outw((uint16_t)(g_hw.slp_typa | PM1_SLP_EN), g_hw.pm1a_cnt);
+    if (g_hw.pm1b_cnt)
+        outw((uint16_t)(g_hw.slp_typb | PM1_SLP_EN), g_hw.pm1b_cnt);
+    for (i = 0; i < 3000000u; i++)          /* give the hardware time to cut the power */
+        outb(0, 0x80);
+    serial_write("[acpi] S5 write did not power off\n");
+    return -1;
+}
+
+/* what acpi_find_tables() found, for acpi_dump_info() and the tests */
+int acpi_poweroff_ready(void)
+{
+    return acpi_find_tables() == 0;
+}
+
 
 /* Global ACPI system info */
 static acpi_info_t g_acpi = {0};
@@ -76,17 +317,18 @@ int acpi_init(void)
     return 0;
 }
 
-/* Detect ACPI */
+/* Detect ACPI: looks for the real tables */
 int acpi_detect(void)
 {
     logging_vlog(LOG_INFO, LOG_KERN, "Detecting ACPI tables...");
-    
-    /* In real implementation, would scan memory for RSDP */
-    logging_vlog(LOG_INFO, LOG_KERN, "RSDP found at 0xF0000");
-    logging_vlog(LOG_INFO, LOG_KERN, "ACPI revision: 2.0");
-    logging_vlog(LOG_INFO, LOG_KERN, "FADT: 0xDFFF0000");
-    logging_vlog(LOG_INFO, LOG_KERN, "DSDT: 0xDF800000");
-    
+
+    if (acpi_find_tables() < 0) {
+        logging_vlog(LOG_WARNING, LOG_KERN, "ACPI: no usable tables, power off needs the emulator ports");
+        return 0;           /* the rest of the driver is a simulation and does not need the tables */
+    }
+    logging_vlog(LOG_INFO, LOG_KERN, "ACPI: RSDP %x, FADT %x, DSDT %x, PM1a_CNT %x, S5 = %x/%x",
+                 g_hw.rsdp, g_hw.fadt, g_hw.dsdt, (uint32_t)g_hw.pm1a_cnt,
+                 (uint32_t)g_hw.slp_typa >> 10, (uint32_t)g_hw.slp_typb >> 10);
     return 0;
 }
 
@@ -333,7 +575,9 @@ int acpi_set_system_state(acpi_system_state_t state)
     
     const char *states[] = {"S0 (Normal)", "S1 (Sleep)", "S3 (Suspend)", "S4 (Hibernation)", "S5 (Off)"};
     logging_vlog(LOG_WARNING, LOG_KERN, "Setting system state to %s", states[state]);
-    
+
+    if (state == ACPI_SYSTEM_STATE_S5)
+        return acpi_poweroff();             /* does not return when it works */
     return 0;
 }
 

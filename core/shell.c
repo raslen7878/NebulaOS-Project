@@ -14,6 +14,7 @@
 #include "../include/pit.h"
 #include "../include/sched/scheduler_test.h"
 #include "../include/desktop.h"
+#include "../include/acpi_driver.h"
 #include "../include/process.h"
 #include "../include/process_ext.h"
 #include "../include/user_exec.h"
@@ -807,6 +808,7 @@ int cmd_halt(int argc, char **argv)
     (void)argc; (void)argv;
     vgacon_print("Shutting down...\n");
     __asm__ volatile("cli");
+    acpi_poweroff();                    /* real ACPI power off; returns only when it failed */
     power_out16(0x604, 0x2000);         /* QEMU */
     power_out16(0xB004, 0x2000);        /* Bochs, old QEMU */
     power_out16(0x4004, 0x3400);        /* VirtualBox */

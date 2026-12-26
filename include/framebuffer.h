@@ -55,14 +55,22 @@ uint32_t framebuffer_dock_top(void);
 /* The clock card on the desktop. 0 when the screen is too small for it. */
 int framebuffer_clock_widget_rect(uint32_t *x, uint32_t *y,
                                   uint32_t *w, uint32_t *h);
-/* item_index: 0..5 are the apps in dock order, FRAMEBUFFER_DOCK_MENU is the
+/* item_index: 0..6 are the apps in dock order, FRAMEBUFFER_DOCK_MENU is the
  * start menu button. */
-#define FRAMEBUFFER_DOCK_MENU 6u
+/* must never equal an app index: it was 6, which is also the Clock app */
+#define FRAMEBUFFER_DOCK_MENU 100u
 /* CPU / RAM / Disk card under the clock. */
 int framebuffer_stats_widget_rect(uint32_t *x, uint32_t *y,
                                   uint32_t *w, uint32_t *h);
 /* 0 when a render target is active and the box lies wholly outside it. */
 int framebuffer_visible(uint32_t x, uint32_t y, uint32_t w, uint32_t h);
+/* Magnify the dock slot under the pointer (0 = menu button, -1 = none).
+ * Returns 1 when it changed and the dock area needs repainting. */
+int framebuffer_dock_set_hover(int slot);
+/* The slot under the point, or -1. */
+int framebuffer_dock_slot_at(uint32_t x, uint32_t y);
+/* Everything the dock can paint, including a magnified icon and the glow. */
+void framebuffer_dock_area(uint32_t *x, uint32_t *y, uint32_t *w, uint32_t *h);
 int framebuffer_dock_hit_test(uint32_t x, uint32_t y, uint32_t *item_index);
 
 #endif /* NEBULA_FRAMEBUFFER_H */

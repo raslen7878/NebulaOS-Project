@@ -975,6 +975,15 @@ void framebuffer_draw_background(void)
 }
 
 /* One place for the dock geometry: drawing and hit testing must agree. */
+#define DOCK_SEP 14u            /* extra room for the line after the launcher */
+
+static int g_dock_hover = -1;
+
+static uint32_t th_slot_x(uint32_t fx, uint32_t tile, uint32_t gap, uint32_t i)
+{
+    return fx + i * (tile + gap) + (i ? DOCK_SEP : 0u);
+}
+
 static void th_dock_layout(uint32_t *x, uint32_t *y, uint32_t *w, uint32_t *h,
                            uint32_t *tile, uint32_t *gap, uint32_t *first_x)
 {
@@ -983,12 +992,12 @@ static void th_dock_layout(uint32_t *x, uint32_t *y, uint32_t *w, uint32_t *h,
     *h = g_framebuffer.height - *y - 8u;
     *tile = *h >= 60u ? 46u : *h - 14u;
     *gap = 16u;
-    if (8u * *tile + 7u * *gap + 48u > width - 20u) {
+    if (8u * *tile + 7u * *gap + DOCK_SEP + 48u > width - 20u) {
         *gap = 4u;
-        if (8u * *tile + 7u * *gap + 48u > width - 20u)
-            *tile = (width - 68u - 7u * *gap) / 8u;
+        if (8u * *tile + 7u * *gap + DOCK_SEP + 48u > width - 20u)
+            *tile = (width - 68u - 7u * *gap - DOCK_SEP) / 8u;
     }
-    group = 8u * *tile + 7u * *gap;
+    group = 8u * *tile + 7u * *gap + DOCK_SEP;
     *w = group + 48u;
     *x = (width - *w) / 2u;
     *first_x = *x + 24u;
@@ -1435,22 +1444,52 @@ void framebuffer_draw_desktop_shell(void)
     th_panel(dx, dy, dw, dh, 20u);
     th_round(dx + 24u, dy + dh - 2u, dw - 48u, 3u, 1u,
              framebuffer_color(210u, 170u, 255u), 255u);
+    {
+        /* the glow the dock stands on, brightest at its lower edge */
+        int32_t mid = (int32_t)(dx + dw / 2u), half = (int32_t)(dw / 2u) + 24;
+        int32_t line = (int32_t)(dy + dh) - 1, gx, gy;
+        uint32_t violet = framebuffer_color(170u, 90u, 255u);
+
+        for (gy = line - 6; gy < (int32_t)height; ++gy) {
+            int32_t dist = gy > line ? gy - line : line - gy;
+            uint32_t row = dist < 9 ? (uint32_t)((9 - dist) * (9 - dist)) : 0u;
+            if (!row || !framebuffer_visible(0u, (uint32_t)gy, width, 1u))
+                continue;
+            for (gx = -half + 1; gx < half; ++gx) {
+                uint32_t fall = 256u - (uint32_t)(gx * gx) * 256u /
+                                (uint32_t)(half * half);
+                th_blend((uint32_t)(mid + gx), (uint32_t)gy, violet,
+                         row * 190u / 81u * fall / 256u);
+            }
+        }
+        /* separator between the launcher and the apps */
+        for (gy = (int32_t)dy + 14; gy < (int32_t)(dy + dh) - 14; ++gy)
+            th_blend(fx + tile + (gap + DOCK_SEP) / 2u, (uint32_t)gy, white, 80u);
+    }
+
     for (i = 0u; i < 8u; ++i) {
         /* slot 0 is the start menu button, the apps follow it */
-        uint32_t bx = fx + i * (tile + gap);
+        uint32_t bx = th_slot_x(fx, tile, gap, i);
         uint32_t ty = dy + (dh - tile) / 2u - 1u;
+        uint32_t size = tile;
+
+        if ((int)i == g_dock_hover) {       /* grow upwards, bottom fixed */
+            size = tile + 12u;
+            bx -= 6u;
+            ty -= 12u;
+        }
         if (i == 0u) {
             if (!icon_draw_named("launcher", bx + 1u, ty + 1u,
-                                 tile - 2u, tile - 2u))
-                th_icon(0u, bx + 4u, ty + 4u, tile - 8u);
+                                 size - 2u, size - 2u))
+                th_icon(0u, bx + 4u, ty + 4u, size - 8u);
         } else if (!icon_draw_named(dock_icon_names[i - 1u], bx + 1u, ty + 1u,
-                                    tile - 2u, tile - 2u)) {
-            /* no bitmap for this one: tile plus the icon drawn in code */
-            th_round(bx, ty, tile, tile, 10u, framebuffer_color(58u, 34u, 120u), 120u);
+                                    size - 2u, size - 2u)) {
+            /* no bitmap for this one: size plus the icon drawn in code */
+            th_round(bx, ty, size, size, 10u, framebuffer_color(58u, 34u, 120u), 120u);
             if (i < 5u)
-                th_icon(i, bx + 4u, ty + 4u, tile - 8u);
+                th_icon(i, bx + 4u, ty + 4u, size - 8u);
             else
-                framebuffer_draw_text(bx + tile / 2u - 5u, ty + tile / 2u - 7u,
+                framebuffer_draw_text(bx + size / 2u - 5u, ty + size / 2u - 7u,
                                       i == 5u ? "=" : i == 6u ? "D" : "K", 2u, white);
         }
     }
@@ -1482,21 +1521,51 @@ uint32_t framebuffer_dock_top(void)
     return g_framebuffer.height - dock_h - 8u;
 }
 
-int framebuffer_dock_hit_test(uint32_t px, uint32_t py, uint32_t *item_index)
+int framebuffer_dock_slot_at(uint32_t px, uint32_t py)
 {
-    uint32_t dx, dy, dw, dh, tile, gap, fx, ty, index;
+    uint32_t dx, dy, dw, dh, tile, gap, fx, ty, i;
 
     if (!g_framebuffer.available || g_framebuffer.width < 160u ||
         g_framebuffer.height < 100u)
-        return 0;
+        return -1;
     th_dock_layout(&dx, &dy, &dw, &dh, &tile, &gap, &fx);
     ty = dy + (dh - tile) / 2u - 1u;
-    if (py < ty || py >= ty + tile || px < fx)
-        return 0;
-    index = (px - fx) / (tile + gap);
-    if (index >= 8u || (px - fx) % (tile + gap) >= tile)
+    if (py < ty || py >= ty + tile)
+        return -1;
+    for (i = 0u; i < 8u; ++i) {
+        uint32_t bx = th_slot_x(fx, tile, gap, i);
+        if (px >= bx && px < bx + tile)
+            return (int)i;
+    }
+    return -1;
+}
+
+int framebuffer_dock_hit_test(uint32_t px, uint32_t py, uint32_t *item_index)
+{
+    int slot = framebuffer_dock_slot_at(px, py);
+
+    if (slot < 0)
         return 0;
     if (item_index)
-        *item_index = index == 0u ? FRAMEBUFFER_DOCK_MENU : index - 1u;
+        *item_index = slot == 0 ? FRAMEBUFFER_DOCK_MENU : (uint32_t)slot - 1u;
     return 1;
+}
+
+int framebuffer_dock_set_hover(int slot)
+{
+    if (slot == g_dock_hover)
+        return 0;
+    g_dock_hover = slot;
+    return 1;
+}
+
+void framebuffer_dock_area(uint32_t *x, uint32_t *y, uint32_t *w, uint32_t *h)
+{
+    uint32_t dx, dy, dw, dh, tile, gap, fx;
+
+    th_dock_layout(&dx, &dy, &dw, &dh, &tile, &gap, &fx);
+    *x = dx > 30u ? dx - 30u : 0u;
+    *y = dy - 16u;
+    *w = dw + 60u;
+    *h = g_framebuffer.height - *y;
 }

@@ -34,6 +34,7 @@
 #include "../apps/calculator/calculator.h"
 #include "../apps/docs/docs.h"
 #include "../apps/clock/clock.h"
+#include "../include/acpi_driver.h"
 
 /* the kernel's string.c has no strcat */
 static char *fm_strcat(char *dst, const char *src)
@@ -8079,10 +8080,11 @@ static void desktop_power(int restart)
             __asm__ volatile("lidt %0; int3" : : "m"(none));
         }
     } else {
+        acpi_poweroff();                    /* ACPI S5: real PCs and QEMU; returns only when it failed */
         outw(0x2000u, 0x604);               /* QEMU */
         outw(0x2000u, 0xB004);              /* Bochs, old QEMU */
         outw(0x3400u, 0x4004);              /* VirtualBox */
-        /* a real PC needs ACPI, which the kernel does not parse yet */
+        /* none of them worked: leave the screen with a message */
         framebuffer_fill_rect(0u, 0u, framebuffer_get_width(),
                               framebuffer_get_height(), gui_color(5u, 2u, 16u));
         gui_text_centered(0u, framebuffer_get_height() / 2u,
@@ -8202,6 +8204,27 @@ static void desktop_menu_key(char key)
     desktop_menu_repaint();
 }
 
+/* Magnify the dock icon under the pointer, unless something covers the dock. */
+static void desktop_update_dock_hover(void)
+{
+    int mx, my, slot = -1;
+    uint32_t id, x, y, w, h;
+
+    /* full-screen apps hide the dock: leave the screen alone */
+    if (notes_is_open() || image_viewer_is_open())
+        return;
+    mouse_get_position(&mx, &my);
+    if (mx >= 0 && my >= 0 && !mouse_left_down() &&
+        window_manager_hit_test((uint32_t)mx, (uint32_t)my, &id) == WM_HIT_NONE)
+        slot = framebuffer_dock_slot_at((uint32_t)mx, (uint32_t)my);
+    if (framebuffer_dock_set_hover(slot)) {
+        framebuffer_dock_area(&x, &y, &w, &h);
+        mouse_clear_cursor();
+        desktop_compose(x, y, w, h);
+        mouse_draw_cursor();
+    }
+}
+
 void desktop_gui_poll(void)
 {
     int click_x, click_y;
@@ -8265,6 +8288,7 @@ void desktop_gui_poll(void)
         desktop_finish_drag();
     }
     desktop_update_cursor_shape();
+    desktop_update_dock_hover();
 
     /* the clock: look once a second, repaint the top bar when the minute
      * changes (full-screen apps cover it, so leave them alone) */

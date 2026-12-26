@@ -23,6 +23,12 @@
 ├── apply_step6b_makefile.sh
 ├── apply_step6_makefile.sh
 ├── apps
+│   ├── calculator
+│   │   ├── calculator.c
+│   │   └── calculator.h
+│   ├── docs
+│   │   ├── docs.c
+│   │   └── docs.h
 │   ├── doc_viewer
 │   │   ├── doc_viewer.c
 │   │   └── doc_viewer.h
@@ -241,15 +247,24 @@
 │           └── nebula_ui.o
 ├── archive_orphans.sh
 ├── assets
+│   ├── Desktop
+│   │   └── icon
+│   │       ├── brand.bmp
+│   │       ├── home.bmp
+│   │       └── trash.bmp
 │   └── icons
 │       └── apps
+│           ├── calculator.bmp
 │           ├── desktop.bmp
+│           ├── docs.bmp
+│           ├── docs.png
 │           ├── documents.bmp
 │           ├── downloads.bmp
 │           ├── files.bmp
 │           ├── folder.bmp
 │           ├── guest.bmp
 │           ├── images.bmp
+│           ├── launcher.bmp
 │           ├── music.bmp
 │           ├── notes.bmp
 │           ├── pictures.bmp
@@ -263,6 +278,8 @@
 ├── boot
 │   ├── boot.S
 │   └── multiboot.c
+├── calculator.bmp
+├── calculator.png
 ├── core
 │   ├── access_predictor.c
 │   ├── access_predictor.h
@@ -301,6 +318,7 @@
 │   ├── ram_monitor.h
 │   ├── security_attestation.c
 │   ├── shell.c
+│   ├── shell.c.rej
 │   ├── smart_memory_optimizations.c
 │   ├── smart_memory_optimizations.h
 │   ├── smart_memory_system.c
@@ -308,6 +326,7 @@
 │   ├── smart_power_manager.c
 │   ├── spinlock.c
 │   ├── storage.c
+│   ├── sysstat.c
 │   ├── system_info.c
 │   ├── system_integration.c
 │   ├── thermal_monitor.c
@@ -334,6 +353,8 @@
 │   │               └── protocol
 │   │                   └── game
 │   └── CandleLight
+├── desktop-dirty.patch
+├── desktop-redraw.patch
 ├── diffs
 │   ├── context_switch.asm.diff
 │   ├── process.c.diff
@@ -390,18 +411,8 @@
 ├── fs
 │   └── ext2.c
 ├── grub.independent.cfg
+├── home.png
 ├── icons
-│   ├── Desktop.png
-│   ├── Documents.png
-│   ├── Downloads.png
-│   ├── Folder.png
-│   ├── Guest.png
-│   ├── Music.png
-│   ├── Pictures.png
-│   ├── preview.png
-│   ├── Root.png
-│   ├── User.png
-│   └── Videos.png
 ├── img1.jpg
 ├── img2.jpg
 ├── img3.jpg
@@ -720,6 +731,7 @@
 │   ├── cpu_ram_bridge.h
 │   ├── data_bridge.h
 │   ├── decoy_fs.h
+│   ├── default_wallpaper.h
 │   ├── desktop.h
 │   ├── device_manager.h
 │   ├── disk
@@ -800,6 +812,7 @@
 │   ├── sys
 │   │   └── syscall.h
 │   ├── syscalls_complete.h
+│   ├── sysstat.h
 │   ├── system.h
 │   ├── system_info.h
 │   ├── tcp.h
@@ -913,6 +926,14 @@
 │   │           ├── vgacon.h
 │   │           ├── vt.h
 │   │           └── window_manager.h
+│   ├── core
+│   │   ├── process.c
+│   │   └── user_space.c
+│   ├── diffs
+│   │   ├── context_switch.asm.diff
+│   │   ├── process.c.diff
+│   │   ├── syscall.c.diff
+│   │   └── user_space.c.diff
 │   ├── examples
 │   │   ├── all_api_demo.cpp
 │   │   ├── api_showcase.cpp
@@ -946,10 +967,12 @@
 │   │   │   ├── mouse.h
 │   │   │   ├── path.h
 │   │   │   ├── screen.h
+│   │   │   ├── theme.h
 │   │   │   ├── types.h
 │   │   │   ├── ui
 │   │   │   │   ├── button.h
 │   │   │   │   ├── checkbox.h
+│   │   │   │   ├── choice.h
 │   │   │   │   ├── image.h
 │   │   │   │   ├── input.h
 │   │   │   │   ├── label.h
@@ -958,9 +981,14 @@
 │   │   │   │   ├── slider.h
 │   │   │   │   └── switch.h
 │   │   │   └── window.h
-│   │   └── nebula.h
+│   │   ├── nebula.h
+│   │   └── user_proc.h
+│   ├── kernel
+│   │   └── sched
+│   │       └── context_switch.asm
 │   ├── Makefile
 │   ├── README.md
+│   ├── README.txt
 │   ├── src
 │   │   └── c
 │   │       ├── color.c
@@ -971,11 +999,14 @@
 │   │       ├── mouse.c
 │   │       ├── path.c
 │   │       ├── screen.c
+│   │       ├── theme.c
 │   │       ├── ui
 │   │       │   ├── button.c
 │   │       │   ├── button_internal.h
 │   │       │   ├── checkbox.c
 │   │       │   ├── checkbox_internal.h
+│   │       │   ├── choice.c
+│   │       │   ├── choice_internal.h
 │   │       │   ├── element_internal.h
 │   │       │   ├── image.c
 │   │       │   ├── image_internal.h
@@ -989,6 +1020,8 @@
 │   │       │   ├── switch.c
 │   │       │   └── switch_internal.h
 │   │       └── window.c
+│   ├── sys
+│   │   └── syscall.c
 │   ├── system
 │   │   ├── ai
 │   │   │   ├── include
@@ -1015,6 +1048,9 @@
 │   │   │   ├── notes
 │   │   │   │   ├── notes.c
 │   │   │   │   └── notes.h
+│   │   │   ├── registry
+│   │   │   │   ├── hello.c
+│   │   │   │   └── registry.c
 │   │   │   └── terminal
 │   │   │       ├── terminal.c
 │   │   │       ├── terminal.c.bak
@@ -1030,6 +1066,7 @@
 │   │   ├── assets
 │   │   │   └── icons
 │   │   │       └── apps
+│   │   │           ├── hello.bmp
 │   │   │           └── README.md
 │   │   ├── boot
 │   │   │   ├── boot.S
@@ -1128,6 +1165,7 @@
 │   │   │   ├── anti_tamper.h
 │   │   │   ├── app_files.h
 │   │   │   ├── app_manager.h
+│   │   │   ├── app_registry.h
 │   │   │   ├── ar9485.h
 │   │   │   ├── behavior_detect.h
 │   │   │   ├── bios.h
@@ -1304,20 +1342,51 @@
 │   │       ├── fix_app_manager.py
 │   │       └── makefile_remove.py
 │   └── tests
+├── nebula-api-v2.zip
+├── nebula-api-v3.zip
+├── nebula-api-v4.zip
+├── nebula-api-v5.zip
+├── nebula-apps-registry.zip
+├── nebula-apps.zip
+├── nebula-autodraw.zip
 ├── nebula_base.tar.gz
+├── nebula-button-input.zip
+├── nebula-calculator-dock.zip
+├── nebula-calculator-v2.zip
+├── nebula-calculator-v3.zip
+├── nebula-calculator-v4.zip
+├── nebula-calculator-v5.zip
+├── nebula-calculator.zip
+├── nebula-checkbox-switch.zip
 ├── nebula-clock.patch
 ├── nebula-clock-widget.patch
+├── nebula-default-wallpaper.patch
+├── nebula-desktop-icon-dir.patch
+├── nebula-desktop-theme.zip
 ├── nebula-dock-4apps.patch
 ├── nebula-dock-icons.patch
+├── nebula-docs-v2.zip
+├── nebula-docs-v3.zip
+├── nebula-docs.zip
 ├── nebula-icons-clean.zip
 ├── nebula-icons.zip
 ├── nebula.iso
+├── nebula-launcher-icon.zip
+├── nebula-menu-design.patch
+├── nebula-menu-icons.zip
+├── nebula-new-widgets.zip
 ├── NebulaOS-step12.zip
 ├── NebulaOS-step4.zip
 ├── NebulaOS_window_manager_v2.zip
 ├── NebulaOS_window_manager.zip
+├── nebula-panel-label-window.zip
 ├── nebula.png
 ├── nebula-purple-theme.patch
+├── nebula-slider-progress.zip
+├── nebula-src.zip
+├── nebula-start-menu.patch
+├── nebula-themes.zip
+├── nebula-ui.zip
 ├── network
 │   ├── ethernet.c
 │   ├── ip.c
@@ -1352,6 +1421,7 @@
 ├── serial_iso.log
 ├── serial.log
 ├── shell.patch
+├── shell-perf.patch
 ├── sys
 │   ├── syscall.c
 │   └── tty
@@ -1398,6 +1468,7 @@
 │       ├── showfile.c
 │       ├── spy.c
 │       └── ulib.h
+├── trash.png
 ├── tree.txt
 ├── usb.log
 ├── usb-squares-off.patch
@@ -1411,4 +1482,4 @@
 │       └── formal_system.v
 └── xfwm4-source.tar.gz
 
-245 directories, 1167 files
+255 directories, 1228 files

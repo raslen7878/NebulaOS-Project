@@ -4,6 +4,7 @@
 #include "ui/checkbox_internal.h"
 #include "ui/switch_internal.h"
 #include "ui/slider_internal.h"
+#include "ui/choice_internal.h"
 
 static nebula_event_t g_queue[NEBULA_EVENT_QUEUE_CAPACITY];
 static nebula_u32 g_head, g_count;
@@ -126,11 +127,13 @@ nebula_bool event_poll(nebula_event_t *out_event)
     *out_event = g_queue[g_head];
     g_head = (g_head + 1u) % NEBULA_EVENT_QUEUE_CAPACITY;
     --g_count;
-    ui_button_dispatch_event(out_event);
-    ui_input_dispatch_event(out_event);
-    ui_checkbox_dispatch_event(out_event);
-    ui_switch_dispatch_event(out_event);
-    ui_slider_dispatch_event(out_event);
+    if (!ui_choice_dispatch_event(out_event)) {
+        ui_button_dispatch_event(out_event);
+        ui_input_dispatch_event(out_event);
+        ui_checkbox_dispatch_event(out_event);
+        ui_switch_dispatch_event(out_event);
+        ui_slider_dispatch_event(out_event);
+    }
     return NEBULA_TRUE;
 }
 

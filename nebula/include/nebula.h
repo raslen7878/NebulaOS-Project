@@ -4,6 +4,7 @@
 /* Public umbrella header: include this once to expose every Nebula API. */
 #include "nebula/types.h"
 #include "nebula/color.h"
+#include "nebula/theme.h"
 #include "nebula/file.h"
 #include "nebula/directory.h"
 #include "nebula/path.h"
@@ -21,5 +22,6 @@
 #include "nebula/ui/slider.h"
 #include "nebula/ui/progress.h"
 #include "nebula/ui/image.h"
+#include "nebula/ui/choice.h"
 
 #endif

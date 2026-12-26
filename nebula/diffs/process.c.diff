@@ -1,0 +1,79 @@
+--- orig/process.c	2026-12-22 08:33:55.480448269 +0100
++++ pkg/core/process.c	2026-12-22 08:33:56.106471951 +0100
+@@ -11,6 +11,26 @@
+ #include "storage.h"
+ #include "loader/elf.h"
+ #include "vmm.h"
++#include "paging.h"
++#include "gdt.h"
++
++/* core/user_space.c */
++extern void user_switch_to_user_mode(process_t *proc);
++
++/* Release the user address space of a process (user pages, page tables,
++   directory). Safe to call on the running process: the CPU is moved to the
++   kernel directory first. */
++static void process_free_address_space(process_t *proc)
++{
++    void *dir = proc->page_directory;
++
++    if (!proc->is_user_process || !dir)
++        return;
++    if (paging_enabled() && vmm_get_current_page_directory() == dir)
++        vmm_switch_page_directory(NULL);
++    vmm_destroy_page_directory((page_directory_t *)dir);
++    proc->page_directory = NULL;
++}
+ 
+ static void process_idle_entry(void)
+ {
+@@ -110,6 +130,8 @@
+     if (g_current_process < 0 || g_current_process >= MAX_PROCESSES)
+         for (;;) __asm__ volatile("cli; hlt");
+     proc = &g_processes[g_current_process];
++    if (proc->is_user_process)
++        user_switch_to_user_mode(proc);     /* iret to ring 3, never returns */
+     entry = (void (*)(void))proc->eip;
+     if (entry)
+         entry();
+@@ -236,6 +258,9 @@
+         }
+     }
+ 
++    /* user memory can go now: we only need the kernel stack from here on */
++    process_free_address_space(proc);
++
+     /* The current stack cannot be freed until another process is running;
+        process_wait reclaims zombie stacks after switching away. */
+     /* إشعار العملية الأب */
+@@ -270,6 +295,7 @@
+ 
+                 /* تنظيف العملية */
+                 int exit_code = child->exit_code;
++                process_free_address_space(child);
+                 if (child->stack_base)
+                     kfree((void *)child->stack_base);
+                 if (child->heap_start)
+@@ -370,6 +396,14 @@
+     next = &g_processes[next_idx];
+     next->state = PROCESS_RUNNING;
+     g_current_process = next_idx;
++
++    /* ring 3 -> ring 0 transitions of the next process land on ITS kernel
++       stack, and it must run in its own address space */
++    tss_set_kernel_stack((next->stack_base + next->stack_size) & ~0xFu);
++    if (paging_enabled())
++        vmm_switch_page_directory(next->is_user_process ?
++                                  (page_directory_t *)next->page_directory : NULL);
++
+     process_switch_context(current, next);
+     if (flags & 0x200u)
+         __asm__ volatile("sti" ::: "memory");
+@@ -551,6 +585,7 @@
+ 
+     proc->state = PROCESS_ZOMBIE;
+     proc->exit_code = -1;
++    process_free_address_space(proc);
+     if (proc->stack_base) {
+         kfree((void *)proc->stack_base);
+         proc->stack_base = 0;

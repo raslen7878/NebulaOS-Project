@@ -2,8 +2,8 @@
  *  NebulaOS Types - Basic Types
  */
 
-#ifndef NEBULA_TYPES_H
-#define NEBULA_TYPES_H
+#ifndef NEBULA_KERNEL_TYPES_H
+#define NEBULA_KERNEL_TYPES_H
 
 /* Integer types */
 typedef signed char         int8_t;
@@ -72,4 +72,4 @@ typedef struct regs {
 #define YELLOW              14
 #define WHITE               15
 
-#endif /* NEBULA_TYPES_H */
+#endif /* NEBULA_KERNEL_TYPES_H */

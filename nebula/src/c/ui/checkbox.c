@@ -1,6 +1,7 @@
 #include "../../../include/nebula/ui/checkbox.h"
 #include "../../../include/nebula/event.h"
 #include "../../../include/nebula/screen.h"
+#include "../../../include/nebula/theme.h"
 #include "../../../include/nebula/color.h"
 #include "checkbox_internal.h"
 
@@ -102,14 +103,22 @@ void ui_checkbox_draw(nebula_checkbox_t *checkbox)
         return;
     x = (nebula_i32)info.x + checkbox->x;
     y = (nebula_i32)info.y + checkbox->y;
-    screen_draw_rect(x, y, CHECKBOX_BOX_SIZE, CHECKBOX_BOX_SIZE,
-                     checkbox->enabled ? COLOR_CYAN : COLOR_GRAY);
-    if (checkbox->checked)
-        screen_draw_rect(x + 4, y + 4, 8u, 8u,
-                         checkbox->enabled ? COLOR_CYAN : COLOR_GRAY);
+    const nebula_theme_t *t = theme_get();
+    nebula_color_t mark = checkbox->enabled ? t->accent : t->text_muted;
+    theme_draw_box(x, y, CHECKBOX_BOX_SIZE, CHECKBOX_BOX_SIZE, t->radius / 2u,
+                   checkbox->checked ? mark : t->background,
+                   checkbox->enabled ? t->accent : t->border);
+    if (checkbox->checked) {
+        /* tick: a short stroke down, then a long stroke up, 2 px thick */
+        nebula_i32 i;
+        for (i = 0; i < 3; ++i)
+            screen_draw_rect(x + 3 + i, y + 7 + i, 2u, 2u, t->accent_text);
+        for (i = 0; i < 6; ++i)
+            screen_draw_rect(x + 6 + i, y + 9 - i, 2u, 2u, t->accent_text);
+    }
     screen_draw_text(x + (nebula_i32)CHECKBOX_BOX_SIZE + 8, y + 4,
                      checkbox->text, 1u,
-                     checkbox->enabled ? COLOR_WHITE : COLOR_GRAY);
+                     checkbox->enabled ? t->text : t->text_muted);
 }
 
 void ui_checkbox_dispatch_event(const nebula_event_t *event)
@@ -147,4 +156,39 @@ void ui_checkbox_internal_move(void *element, nebula_i32 x, nebula_i32 y)
 {
     struct nebula_checkbox *checkbox = (struct nebula_checkbox *)element;
     if (valid_checkbox(checkbox)) { checkbox->x = x; checkbox->y = y; }
+}
+
+/* ---- per-window helpers used by the desktop ------------------------------ */
+void ui_checkbox_draw_window(nebula_window_t *window)
+{
+    nebula_u32 i;
+    for (i = 0u; i < UI_CHECKBOX_MAX; ++i)
+        if (g_checkboxes[i].active && g_checkboxes[i].window == window)
+            ui_checkbox_draw(&g_checkboxes[i]);
+}
+
+/* (x, y) in screen coordinates */
+void ui_checkbox_click_window(nebula_window_t *window, nebula_i32 x, nebula_i32 y)
+{
+    nebula_u32 i;
+    window_info_t info;
+    if (!window_get_info(window, &info)) return;
+    x -= (nebula_i32)info.x;
+    y -= (nebula_i32)info.y;
+    for (i = 0u; i < UI_CHECKBOX_MAX; ++i) {
+        struct nebula_checkbox *w = &g_checkboxes[i];
+        if (!w->active || w->window != window || !w->enabled ||
+            x < w->x || y < w->y) continue;
+        if ((nebula_u32)(x - w->x) < CHECKBOX_ROW_WIDTH &&
+            (nebula_u32)(y - w->y) < CHECKBOX_BOX_SIZE + 8u)
+            w->checked = w->checked ? NEBULA_FALSE : NEBULA_TRUE;
+    }
+}
+
+void ui_checkbox_release_window(nebula_window_t *window)
+{
+    nebula_u32 i;
+    for (i = 0u; i < UI_CHECKBOX_MAX; ++i)
+        if (g_checkboxes[i].active && g_checkboxes[i].window == window)
+            ui_checkbox_destroy(&g_checkboxes[i]);
 }

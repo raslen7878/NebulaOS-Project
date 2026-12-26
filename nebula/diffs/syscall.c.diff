@@ -1,0 +1,198 @@
+--- orig/syscall.c	2026-12-22 08:33:55.676485899 +0100
++++ pkg/sys/syscall.c	2026-12-22 08:34:32.815325382 +0100
+@@ -12,6 +12,8 @@
+ #include "../include/sched/scheduler.h"
+ #include "../include/process.h"
+ #include "../include/ipc.h"
++#include "../include/paging.h"
++#include "../include/serial.h"
+ 
+ #define NULL ((void*)0)
+ 
+@@ -56,16 +58,59 @@
+    Implementation Functions
+    ============================================================ */
+ 
++/* ============================================================
++   Pointers coming from ring 3 are never trusted: the page tables of the
++   calling process are checked before the kernel touches them.
++   ============================================================ */
++static int caller_is_user(void)
++{
++    return g_current_process >= 0 && g_current_process < MAX_PROCESSES &&
++           g_processes[g_current_process].is_user_process;
++}
++
++static int user_buf_ok(uint32_t ptr, uint32_t len, int write)
++{
++    if (!caller_is_user())
++        return 1;       /* kernel callers pass kernel pointers */
++    return paging_user_range_ok(paging_current_directory(), ptr, len, write);
++}
++
++#define USER_WRITE_MAX 4096u    /* per call, so one syscall cannot hog the CPU */
++
+ /* SYS_write - كتابة إلى stdout */
+ static int sys_write(uint32_t fd, uint32_t buf, uint32_t count, uint32_t a3, uint32_t a4)
+ {
+     (void)a3; (void)a4;
+ 
+-    if (fd == 1) {  /* stdout */
++    if (fd != 1 && fd != 2)
++        return -1;  /* fd غير معروف */
++
++    if (!caller_is_user())
+         return vgacon_write((const char *)buf, count);
+-    }
+ 
+-    return -1;  /* fd غير معروف */
++    if (count > USER_WRITE_MAX)
++        count = USER_WRITE_MAX;
++    if (!user_buf_ok(buf, count, 0))
++        return -1;
++
++    /* user output goes to serial (the framebuffer GUI hides VGA text) and VGA */
++    {
++        char chunk[129];
++        uint32_t done = 0;
++        while (done < count) {
++            uint32_t n = count - done;
++            uint32_t i;
++            if (n > 128u)
++                n = 128u;
++            for (i = 0; i < n; i++)
++                chunk[i] = ((const char *)buf)[done + i];
++            chunk[n] = '\0';
++            serial_write(chunk);
++            vgacon_write(chunk, n);
++            done += n;
++        }
++    }
++    return (int)count;
+ }
+ 
+ /* SYS_read - قراءة من stdin */
+@@ -110,6 +155,8 @@
+ {
+     int exit_code;
+     (void)a1; (void)a2; (void)a3; (void)a4;
++    if (status_ptr && !user_buf_ok(status_ptr, sizeof(int), 1))
++        return -1;
+     exit_code = process_wait(-1);
+     if ((int *)status_ptr && exit_code >= 0) {
+         *(int *)status_ptr = exit_code;
+@@ -120,6 +167,8 @@
+ /* SYS_execve - تنفيذ برنامج جديد */
+ static int sys_execve(uint32_t filename, uint32_t argv, uint32_t envp, uint32_t a3, uint32_t a4)
+ {
++    if (caller_is_user())
++        return -1;     /* pointer arguments not validated yet */
+     (void)a3; (void)a4;
+     return process_execve((const char *)filename, (char *const *)argv, (char *const *)envp);
+ }
+@@ -128,12 +177,16 @@
+ static int sys_pipe(uint32_t pipefd_ptr, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4)
+ {
+     (void)a1; (void)a2; (void)a3; (void)a4;
++    if (!user_buf_ok(pipefd_ptr, 2 * sizeof(int), 1))
++        return -1;
+     return ipc_pipe((int *)pipefd_ptr);
+ }
+ 
+ /* SYS_shmget - إنشاء أو الحصول على shared memory segment */
+ static int sys_shmget(uint32_t key, uint32_t size, uint32_t shmflg, uint32_t a3, uint32_t a4)
+ {
++    if (caller_is_user())
++        return -1;     /* pointer arguments not validated yet */
+     (void)a3; (void)a4;
+     return ipc_shmget(key, size, shmflg);
+ }
+@@ -141,6 +194,8 @@
+ /* SYS_shmat - ربط shared memory segment */
+ static int sys_shmat(uint32_t shmid, uint32_t shmaddr, uint32_t shmflg, uint32_t a3, uint32_t a4)
+ {
++    if (caller_is_user())
++        return -1;     /* pointer arguments not validated yet */
+     (void)a3; (void)a4;
+     return (int)ipc_shmat(shmid, (const void *)shmaddr, shmflg);
+ }
+@@ -148,6 +203,8 @@
+ /* SYS_shmdt - إلغاء ربط shared memory segment */
+ static int sys_shmdt(uint32_t shmaddr, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4)
+ {
++    if (caller_is_user())
++        return -1;     /* pointer arguments not validated yet */
+     (void)a1; (void)a2; (void)a3; (void)a4;
+     return ipc_shmdt((const void *)shmaddr);
+ }
+@@ -155,6 +212,8 @@
+ /* SYS_shmctl - التحكم في shared memory segment */
+ static int sys_shmctl(uint32_t shmid, uint32_t cmd, uint32_t buf, uint32_t a3, uint32_t a4)
+ {
++    if (caller_is_user())
++        return -1;     /* pointer arguments not validated yet */
+     (void)a3; (void)a4;
+     return ipc_shmctl(shmid, cmd, (void *)buf);
+ }
+@@ -162,6 +221,8 @@
+ /* SYS_msgget - إنشاء أو الحصول على message queue */
+ static int sys_msgget(uint32_t key, uint32_t msgflg, uint32_t a2, uint32_t a3, uint32_t a4)
+ {
++    if (caller_is_user())
++        return -1;     /* pointer arguments not validated yet */
+     (void)a2; (void)a3; (void)a4;
+     return ipc_msgget(key, msgflg);
+ }
+@@ -169,6 +230,8 @@
+ /* SYS_msgsnd - إرسال رسالة */
+ static int sys_msgsnd(uint32_t msqid, uint32_t msgp, uint32_t msgsz, uint32_t msgflg, uint32_t a4)
+ {
++    if (caller_is_user())
++        return -1;     /* pointer arguments not validated yet */
+     (void)a4;
+     return ipc_msgsnd(msqid, (const void *)msgp, msgsz, msgflg);
+ }
+@@ -176,12 +239,16 @@
+ /* SYS_msgrcv - استقبال رسالة */
+ static int sys_msgrcv(uint32_t msqid, uint32_t msgp, uint32_t msgsz, uint32_t msgtyp, uint32_t msgflg)
+ {
++    if (caller_is_user())
++        return -1;     /* pointer arguments not validated yet */
+     return ipc_msgrcv(msqid, (void *)msgp, msgsz, (long)msgtyp, msgflg);
+ }
+ 
+ /* SYS_msgctl - التحكم في message queue */
+ static int sys_msgctl(uint32_t msqid, uint32_t cmd, uint32_t buf, uint32_t a3, uint32_t a4)
+ {
++    if (caller_is_user())
++        return -1;     /* pointer arguments not validated yet */
+     (void)a3; (void)a4;
+     return ipc_msgctl(msqid, cmd, (void *)buf);
+ }
+@@ -189,6 +256,8 @@
+ /* SYS_semget - إنشاء أو الحصول على semaphore */
+ static int sys_semget(uint32_t key, uint32_t nsems, uint32_t semflg, uint32_t a3, uint32_t a4)
+ {
++    if (caller_is_user())
++        return -1;     /* pointer arguments not validated yet */
+     (void)a3; (void)a4;
+     return ipc_semget(key, nsems, semflg);
+ }
+@@ -196,6 +265,8 @@
+ /* SYS_semop - عمليات semaphore */
+ static int sys_semop(uint32_t semid, uint32_t sops, uint32_t nsops, uint32_t a3, uint32_t a4)
+ {
++    if (caller_is_user())
++        return -1;     /* pointer arguments not validated yet */
+     (void)a3; (void)a4;
+     return ipc_semop(semid, (void *)sops, nsops);
+ }
+@@ -203,6 +274,8 @@
+ /* SYS_semctl - التحكم في semaphore */
+ static int sys_semctl(uint32_t semid, uint32_t semnum, uint32_t cmd, uint32_t arg, uint32_t a4)
+ {
++    if (caller_is_user())
++        return -1;     /* pointer arguments not validated yet */
+     (void)a4;
+     return ipc_semctl(semid, semnum, cmd, (void *)arg);
+ }

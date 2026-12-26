@@ -16,7 +16,6 @@
 #include "gdt.h"
 #include "trapframe.h"
 #include "process_ext.h"
-#include "trace.h"
 
 /* core/user_space.c */
 extern void user_switch_to_user_mode(process_t *proc);
@@ -548,16 +547,6 @@ void process_schedule(void)
     int current_idx, next_idx, offset;
     process_t *current, *next;
 
-    {
-        static uint32_t calls, printed;
-        ++calls;
-        if ((calls % 100u) == 0 && printed < 6) {
-            ++printed;
-            TRACE_D("[trace] schedule() calls=", calls);
-            TRACE_D("[trace]   process_count=", g_process_count);
-            TRACE_D("[trace]   current slot =", g_current_process);
-        }
-    }
     if (g_process_count <= 0 || g_current_process < 0 ||
         g_current_process >= MAX_PROCESSES)
         return;
@@ -592,16 +581,6 @@ void process_schedule(void)
     }
 
     next = &g_processes[next_idx];
-    {
-        static uint32_t sw;
-        if (sw < 40) {
-            ++sw;
-            TRACE_D("[trace] switch ", current->pid);
-            TRACE_D("[trace]   -> pid ", next->pid);
-            TRACE_D("[trace]   user=", next->is_user_process);
-            TRACE_H("[trace]   eip=", next->regs.eip);
-        }
-    }
     next->state = PROCESS_RUNNING;
     g_current_process = next_idx;
 
@@ -652,12 +631,23 @@ void process_print_info(void)
    From ring 3 (int 0x80) this is a real fork: the child gets a deep copy of
    the address space and resumes in ring 3 right after the syscall with
    eax = 0. Kernel callers keep the old behaviour. */
+#define FORK_RESERVED_SLOTS 8
+
 static int process_fork_user(process_t *parent)
 {
     uint32_t flags = irq_save();
-    int pid, pslot = SLOT_OF(parent), cslot;
+    int pid, pslot = SLOT_OF(parent), cslot, used = 0, i;
     process_t *child;
     void *dir;
+
+    /* fork-bomb guard: always keep a few slots for the shell, the GUI and kill */
+    for (i = 0; i < MAX_PROCESSES; i++)
+        if (g_processes[i].state != PROCESS_UNUSED)
+            used++;
+    if (used >= MAX_PROCESSES - FORK_RESERVED_SLOTS) {
+        irq_restore(flags);
+        return -1;
+    }
 
     pid = process_create(NULL, DEFAULT_STACK_SIZE);
     if (pid < 0) {

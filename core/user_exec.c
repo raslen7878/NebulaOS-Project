@@ -16,12 +16,12 @@
 #include "process_ext.h"
 #include "trapframe.h"
 #include "paging.h"
+#include "uaccess.h"
 #include "vmm.h"
 #include "gdt.h"
 #include "fs.h"
 #include "string.h"
 #include "serial.h"
-#include "trace.h"
 
 #define USER_STACK_SIZE   (64u * 1024u)
 #define USER_STACK_TOP    USER_SPACE_END
@@ -82,7 +82,9 @@ int user_copy_string(char *dst, uint32_t max, uint32_t user_src)
         if (i == 0 || (addr & (PAGE_SIZE - 1u)) == 0)
             if (!paging_user_range_ok(dir, addr, 1, 0))
                 return -1;
+        uaccess_begin();
         dst[i] = *(const char *)addr;
+        uaccess_end();
         if (dst[i] == '\0')
             return (int)i;
     }
@@ -144,7 +146,9 @@ static int user_ptr_at(uint32_t array, uint32_t index, uint32_t *out)
 
     if (addr < array || !paging_user_range_ok(paging_current_directory(), addr, 4, 0))
         return -1;
+    uaccess_begin();
     *out = *(const uint32_t *)addr;
+    uaccess_end();
     return 0;
 }
 
@@ -392,8 +396,12 @@ static int spawn_elf(const char *path, char *const argv[], char *const envp[], i
     uint32_t flags;
     int pid, slot;
 
-    if (!path || path[0] != '/' || !paging_enabled())
+    if (!path || path[0] != '/')
         return -1;
+    if (!paging_enabled()) {
+        serial_write("[exec] refused: paging is not active in hardware, a user program would run unprotected\n");
+        return -1;
+    }
 
     flags = irq_off();
     if (args_from_kernel(&g_args, path, argv, envp) < 0)
@@ -439,10 +447,6 @@ static int spawn_elf(const char *path, char *const argv[], char *const envp[], i
     uconsole_set(slot, console);             /* before it can run its first write */
     proc->is_kernel_process = 0;
     proc->is_user_process = 1;               /* last: the scheduler may now run it */
-    TRACE_D("[trace] spawned user pid ", pid);
-    TRACE_H("[trace]   entry eip=", proc->regs.eip);
-    TRACE_H("[trace]   user esp =", proc->regs.esp);
-    TRACE_D("[trace]   console  =", console);
     irq_back(flags);
     return pid;
 

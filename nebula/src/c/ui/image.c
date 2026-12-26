@@ -199,3 +199,19 @@ void ui_image_internal_move(void *element, nebula_i32 x, nebula_i32 y)
     struct nebula_image *image = (struct nebula_image *)element;
     if (valid_image(image)) { image->x = x; image->y = y; }
 }
+
+void ui_image_draw_window(nebula_window_t *window)
+{
+    nebula_u32 i;
+    for (i = 0u; i < UI_IMAGE_MAX; ++i)
+        if (g_images[i].active && g_images[i].window == window)
+            ui_image_draw(&g_images[i]);
+}
+
+void ui_image_release_window(nebula_window_t *window)
+{
+    nebula_u32 i;
+    for (i = 0u; i < UI_IMAGE_MAX; ++i)
+        if (g_images[i].active && g_images[i].window == window)
+            ui_image_destroy(&g_images[i]);
+}

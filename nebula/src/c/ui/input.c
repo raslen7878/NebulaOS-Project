@@ -1,6 +1,7 @@
 #include "../../../include/nebula/ui/input.h"
 #include "../../../include/nebula/event.h"
 #include "../../../include/nebula/screen.h"
+#include "../../../include/nebula/theme.h"
 #include "../../../include/nebula/color.h"
 #include "element_internal.h"
 
@@ -9,7 +10,7 @@
 struct nebula_input {
     nebula_window_t *window;
     nebula_i32 x, y;
-    nebula_u32 width, height, max_length, length;
+    nebula_u32 width, height, max_length, length, cursor;
     int active;
     char text[NEBULA_INPUT_TEXT_MAX + 1u];
     char placeholder[NEBULA_INPUT_PLACEHOLDER_MAX + 1u];
@@ -59,6 +60,7 @@ nebula_input_t *ui_input_create(nebula_window_t *window,
     g_inputs[i].height = height;
     g_inputs[i].max_length = NEBULA_INPUT_TEXT_MAX;
     g_inputs[i].length = 0u;
+    g_inputs[i].cursor = 0u;
     g_inputs[i].active = 1;
     g_inputs[i].text[0] = '\0';
     g_inputs[i].placeholder[0] = '\0';
@@ -93,6 +95,7 @@ nebula_bool ui_input_set_text(nebula_input_t *input, const char *text)
     if (!valid_input(input) || !text) return NEBULA_FALSE;
     copy_bounded(input->text, sizeof(input->text), text,
                  input->max_length, &input->length);
+    input->cursor = input->length;
     return NEBULA_TRUE;
 }
 
@@ -114,8 +117,40 @@ nebula_bool ui_input_set_max_length(nebula_input_t *input,
     if (input->length > max_length) {
         input->length = max_length;
         input->text[max_length] = '\0';
+        if (input->cursor > max_length) input->cursor = max_length;
     }
     return NEBULA_TRUE;
+}
+
+/* characters that fit in the box, 6 px each */
+static nebula_u32 input_fit(const struct nebula_input *input)
+{
+    return input->width > 16u ? (input->width - 16u) / 6u : 0u;
+}
+
+/* first visible character: scrolls so that the cursor stays in the box */
+static nebula_u32 input_start(const struct nebula_input *input)
+{
+    nebula_u32 fit = input_fit(input);
+    return input->cursor > fit ? input->cursor - fit : 0u;
+}
+
+/* px is measured from the left edge of the box */
+static void input_place_cursor(struct nebula_input *input, nebula_i32 px)
+{
+    nebula_u32 at = input_start(input) +
+                    (px > 5 ? (nebula_u32)(px - 5) / 6u : 0u);
+    input->cursor = at > input->length ? input->length : at;
+}
+
+/* removes the character at `at` */
+static void input_remove(struct nebula_input *input, nebula_u32 at)
+{
+    nebula_u32 i;
+    if (at >= input->length) return;
+    for (i = at; i < input->length; ++i)
+        input->text[i] = input->text[i + 1u];
+    --input->length;
 }
 
 void ui_input_draw(nebula_input_t *input)
@@ -125,13 +160,22 @@ void ui_input_draw(nebula_input_t *input)
     if (!valid_input(input) || !window_get_info(input->window, &info)) return;
     x = (nebula_i32)info.x + input->x;
     y = (nebula_i32)info.y + input->y;
-    screen_draw_rect(x, y, input->width, input->height,
-                     g_focused_input == input ? COLOR_CYAN : COLOR_DARK_PANEL);
-    screen_draw_rect(x + 2, y + 2, input->width - 4u, input->height - 4u,
-                     COLOR_DARK_BACKGROUND);
-    screen_draw_text(x + 8, y + (nebula_i32)(input->height / 2u) - 4,
-                     input->length ? input->text : input->placeholder, 1u,
-                     input->length ? COLOR_WHITE : COLOR_GRAY);
+    const nebula_theme_t *t = theme_get();
+    theme_draw_box(x, y, input->width, input->height, t->radius, t->background,
+                   g_focused_input == input ? t->accent : t->border);
+    char visible[NEBULA_INPUT_TEXT_MAX + 1u];
+    nebula_u32 fit = input_fit(input), start = input_start(input), n;
+    const char *source = input->length ? input->text + start
+                                       : input->placeholder;
+    nebula_i32 text_y = y + (nebula_i32)(input->height / 2u) - 4;
+    for (n = 0u; n < fit && n < NEBULA_INPUT_TEXT_MAX && source[n]; ++n)
+        visible[n] = source[n];
+    visible[n] = '\0';
+    screen_draw_text(x + 8, text_y, visible, 1u,
+                     input->length ? t->text : t->text_muted);
+    if (g_focused_input == input)
+        screen_draw_rect(x + 8 + (nebula_i32)((input->cursor - start) * 6u),
+                         text_y - 2, 1u, 12u, t->accent);
 }
 
 void ui_input_dispatch_event(const nebula_event_t *event)
@@ -151,20 +195,31 @@ void ui_input_dispatch_event(const nebula_event_t *event)
                 (nebula_u32)(event->x - left) < input->width &&
                 (nebula_u32)(event->y - top) < input->height) {
                 g_focused_input = input;
+                input_place_cursor(input, event->x - left);
                 break;
             }
         }
     } else if (event->type == EVENT_TEXT_INPUT && g_focused_input &&
                valid_input(g_focused_input)) {
         char c = event->character;
-        if ((c == '\b' || c == 0x7F) && g_focused_input->length) {
-            --g_focused_input->length;
-            g_focused_input->text[g_focused_input->length] = '\0';
-        } else if (c >= 32 && c != 127 &&
-                   g_focused_input->length < g_focused_input->max_length) {
-            g_focused_input->text[g_focused_input->length++] = c;
-            g_focused_input->text[g_focused_input->length] = '\0';
+        struct nebula_input *in = g_focused_input;
+        if (c == '\b' && in->cursor) {
+            input_remove(in, --in->cursor);
+        } else if (c >= 32 && c != 127 && in->length < in->max_length) {
+            nebula_u32 j;
+            for (j = in->length + 1u; j > in->cursor; --j)
+                in->text[j] = in->text[j - 1u];
+            in->text[in->cursor++] = c;
+            ++in->length;
         }
+    } else if (event->type == EVENT_KEY_DOWN && valid_input(g_focused_input)) {
+        struct nebula_input *in = g_focused_input;
+        if (event->key == NEBULA_KEY_LEFT && in->cursor) --in->cursor;
+        else if (event->key == NEBULA_KEY_RIGHT && in->cursor < in->length)
+            ++in->cursor;
+        else if (event->key == NEBULA_KEY_HOME) in->cursor = 0u;
+        else if (event->key == NEBULA_KEY_END) in->cursor = in->length;
+        else if (event->key == NEBULA_KEY_DELETE) input_remove(in, in->cursor);
     }
 }
 
@@ -183,4 +238,64 @@ void ui_input_internal_move(void *element, nebula_i32 x, nebula_i32 y)
 {
     struct nebula_input *input = (struct nebula_input *)element;
     if (valid_input(input)) { input->x = x; input->y = y; }
+}
+
+/* ---- per-window helpers used by the desktop ------------------------------ */
+void ui_input_draw_window(nebula_window_t *window)
+{
+    nebula_u32 i;
+    for (i = 0u; i < UI_INPUT_MAX; ++i)
+        if (g_inputs[i].active && g_inputs[i].window == window)
+            ui_input_draw(&g_inputs[i]);
+}
+
+/* A click focuses the input under it, or takes the focus away. */
+void ui_input_click_window(nebula_window_t *window, nebula_i32 x, nebula_i32 y)
+{
+    nebula_u32 i;
+    window_info_t info;
+    if (!window_get_info(window, &info)) return;
+    x -= (nebula_i32)info.x;
+    y -= (nebula_i32)info.y;
+    g_focused_input = 0;
+    for (i = 0u; i < UI_INPUT_MAX; ++i) {
+        struct nebula_input *in = &g_inputs[i];
+        if (in->active && in->window == window && x >= in->x && y >= in->y &&
+            (nebula_u32)(x - in->x) < in->width &&
+            (nebula_u32)(y - in->y) < in->height) {
+            g_focused_input = in;
+            input_place_cursor(in, x - in->x);
+        }
+    }
+}
+
+/* 1 if the focused input of this window took the key */
+int ui_input_key_window(nebula_window_t *window, char key)
+{
+    nebula_event_t event = {0};
+    if (!valid_input(g_focused_input) || g_focused_input->window != window)
+        return 0;
+    event.type = EVENT_KEY_DOWN;
+    /* the codes the kernel keyboard driver sends for the editing keys */
+    switch (key) {
+    case 0x01: event.key = NEBULA_KEY_HOME; break;
+    case 0x02: event.key = NEBULA_KEY_LEFT; break;
+    case 0x05: event.key = NEBULA_KEY_END; break;
+    case 0x06: event.key = NEBULA_KEY_RIGHT; break;
+    case 0x7F: event.key = NEBULA_KEY_DELETE; break;
+    default:
+        if (key != '\b' && (key < 32 || key > 126)) return 0;
+        event.type = EVENT_TEXT_INPUT;
+        event.character = key;
+    }
+    ui_input_dispatch_event(&event);
+    return 1;
+}
+
+void ui_input_release_window(nebula_window_t *window)
+{
+    nebula_u32 i;
+    for (i = 0u; i < UI_INPUT_MAX; ++i)
+        if (g_inputs[i].active && g_inputs[i].window == window)
+            ui_input_destroy(&g_inputs[i]);
 }

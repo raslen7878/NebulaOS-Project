@@ -161,6 +161,14 @@ static char apply_shift_symbol(char c)
    ============================================================ */
 static bool extended = false;   /* وصلنا prefix 0xE0 */
 
+/* Held keys: [0] plain scancodes, [1] E0-prefixed ones */
+static volatile uint8_t g_key_down[2][128];
+
+int kbd_key_is_pressed(uint8_t scancode, int is_extended)
+{
+    return g_key_down[is_extended != 0][scancode & 0x7F];
+}
+
 int kbd_handle_scancode(uint8_t scancode)
 {
     char c;
@@ -172,6 +180,8 @@ int kbd_handle_scancode(uint8_t scancode)
     }
     was_extended = extended;
     extended = false;
+
+    g_key_down[was_extended][scancode & 0x7F] = (scancode & 0x80) == 0;
 
     /* Preserve Escape as an input event for the Nebula event queue. */
     if (!was_extended && scancode == 0x01) {

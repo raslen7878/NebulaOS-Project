@@ -476,7 +476,7 @@ if (nvidia_fb_init() == 0) {
 
     /* Run the standalone SDK showcase once before handing control to shell. */
     window_manager_init();
-    nebula_api_demo_run();
+    /* nebula_api_demo_run(); disabled: ESC cannot exit it (kbd stub) */
 
     vgacon_print("\nBoot session ready. Use 'login' from the shell when needed.\n");
     serial_write_line("[nebula] boot login skipped; shell login remains available");

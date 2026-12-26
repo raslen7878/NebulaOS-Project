@@ -1,10 +1,21 @@
 #include "../../include/nebula/window.h"
+#include "ui/button_internal.h"
+#include "ui/input_internal.h"
+#include "ui/checkbox_internal.h"
+#include "ui/switch_internal.h"
+#include "ui/slider_internal.h"
+#include "ui/element_internal.h"
+#include "ui/choice_internal.h"
 #include "../../backend/project/include/window_manager.h"
 
 struct nebula_window {
     nebula_u32 id;
     int active;
     char title[NEBULA_WINDOW_TITLE_MAX];
+    nebula_u32 type;
+    nebula_window_draw_t draw;
+    nebula_window_click_t click;
+    nebula_window_key_t key;
 };
 
 static struct nebula_window g_windows[WINDOW_MANAGER_MAX_WINDOWS];
@@ -38,12 +49,130 @@ static struct nebula_window *find_window(const nebula_window_t *window)
     return 0;
 }
 
+/* The user can close a window from its title bar: free those slots. */
+static void release_closed(void)
+{
+    nebula_u32 i;
+    wm_rect_t rect;
+    for (i = 0u; i < WINDOW_MANAGER_MAX_WINDOWS; ++i)
+        if (g_windows[i].active &&
+            window_manager_get_rect(g_windows[i].id, &rect) < 0) {
+            ui_button_release_window(&g_windows[i]);
+            ui_input_release_window(&g_windows[i]);
+            ui_checkbox_release_window(&g_windows[i]);
+            ui_switch_release_window(&g_windows[i]);
+            ui_slider_release_window(&g_windows[i]);
+            ui_progress_release_window(&g_windows[i]);
+            ui_label_release_window(&g_windows[i]);
+            ui_panel_release_window(&g_windows[i]);
+            ui_image_release_window(&g_windows[i]);
+            ui_choice_release_window(&g_windows[i]);
+            g_windows[i].active = 0;
+        }
+}
+
+nebula_bool window_set_handlers(nebula_window_t *window,
+                                nebula_window_draw_t draw,
+                                nebula_window_click_t click,
+                                nebula_window_key_t key)
+{
+    struct nebula_window *entry = find_window(window);
+    if (!entry) return NEBULA_FALSE;
+    entry->draw = draw;
+    entry->click = click;
+    entry->key = key;
+    return NEBULA_TRUE;
+}
+
+nebula_bool window_lookup_type(nebula_u32 type, const char **title,
+                               nebula_window_draw_t *draw,
+                               nebula_window_click_t *click,
+                               nebula_window_key_t *key)
+{
+    nebula_u32 i;
+    for (i = 0u; i < WINDOW_MANAGER_MAX_WINDOWS; ++i)
+        if (g_windows[i].active && g_windows[i].type == type) {
+            *title = g_windows[i].title;
+            *draw = g_windows[i].draw;
+            *click = g_windows[i].click;
+            *key = g_windows[i].key;
+            return NEBULA_TRUE;
+        }
+    return NEBULA_FALSE;
+}
+
+void window_draw_widgets(nebula_u32 type)
+{
+    nebula_u32 i;
+    for (i = 0u; i < WINDOW_MANAGER_MAX_WINDOWS; ++i)
+        if (g_windows[i].active && g_windows[i].type == type)
+        {
+            /* panels are backgrounds, so they go first; then the
+             * display widgets, then the clickable ones on top */
+            ui_panel_draw_window(&g_windows[i]);
+            ui_image_draw_window(&g_windows[i]);
+            ui_label_draw_window(&g_windows[i]);
+            ui_progress_draw_window(&g_windows[i]);
+            ui_button_draw_window(&g_windows[i]);
+            ui_input_draw_window(&g_windows[i]);
+            ui_checkbox_draw_window(&g_windows[i]);
+            ui_switch_draw_window(&g_windows[i]);
+            ui_slider_draw_window(&g_windows[i]);
+            ui_choice_draw_window(&g_windows[i]);
+        }
+}
+
+void window_click_widgets(nebula_u32 type, int x, int y)
+{
+    nebula_u32 i;
+    for (i = 0u; i < WINDOW_MANAGER_MAX_WINDOWS; ++i)
+        if (g_windows[i].active && g_windows[i].type == type) {
+            /* first: an open dropdown covers the widgets under it */
+            if (ui_choice_click_window(&g_windows[i], x, y)) return;
+            ui_input_click_window(&g_windows[i], x, y);
+            ui_checkbox_click_window(&g_windows[i], x, y);
+            ui_switch_click_window(&g_windows[i], x, y);
+            ui_slider_click_window(&g_windows[i], x, y);
+            ui_button_click_window(&g_windows[i], x, y);
+            return;
+        }
+}
+
+int window_key_widgets(nebula_u32 type, char key)
+{
+    nebula_u32 i;
+    for (i = 0u; i < WINDOW_MANAGER_MAX_WINDOWS; ++i)
+        if (g_windows[i].active && g_windows[i].type == type)
+            return ui_input_key_window(&g_windows[i], key);
+    return 0;
+}
+
+int window_release_widgets(void)
+{
+    ui_slider_release_drag();
+    return ui_button_release_press();
+}
+
+int window_animate_widgets(void)
+{
+    int moved = ui_switch_animate();
+    moved |= ui_progress_animate();
+    return moved;
+}
+
+int window_drag_widgets(int x, int y)
+{
+    (void)y;                    /* sliders are horizontal */
+    return ui_slider_drag(x);
+}
+
 nebula_window_t *window_create(const char *title,
                                nebula_u32 width, nebula_u32 height)
 {
     nebula_u32 i, id;
     if (!title || !title[0] || !width || !height)
         return 0;
+    release_closed();
     for (i = 0u; i < WINDOW_MANAGER_MAX_WINDOWS; ++i)
         if (!g_windows[i].active) break;
     if (i == WINDOW_MANAGER_MAX_WINDOWS) return 0;
@@ -51,7 +180,11 @@ nebula_window_t *window_create(const char *title,
     /* The current manager identifies built-in windows by type. Give each
        SDK window a distinct type value so multiple app windows can coexist. */
     if (g_next_app_type == 0xFFFFFFFFu) return 0;
-    id = window_manager_open((wm_window_type_t)g_next_app_type++, title);
+    g_windows[i].type = g_next_app_type++;
+    g_windows[i].draw = 0;
+    g_windows[i].click = 0;
+    g_windows[i].key = 0;
+    id = window_manager_open((wm_window_type_t)g_windows[i].type, title);
     if (!id) return 0;
     g_windows[i].id = id;
     g_windows[i].active = 1;
@@ -68,6 +201,16 @@ void window_destroy(nebula_window_t *window)
 {
     struct nebula_window *entry = find_window(window);
     if (!entry) return;
+    ui_button_release_window(entry);
+    ui_input_release_window(entry);
+    ui_checkbox_release_window(entry);
+    ui_switch_release_window(entry);
+    ui_slider_release_window(entry);
+    ui_progress_release_window(entry);
+    ui_label_release_window(entry);
+    ui_panel_release_window(entry);
+    ui_image_release_window(entry);
+    ui_choice_release_window(entry);
     window_manager_close(entry->id);
     entry->active = 0;
     entry->id = 0u;

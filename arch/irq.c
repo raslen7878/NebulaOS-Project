@@ -5,12 +5,17 @@
  *  trap frame on the stack.
  */
 
-#include "../include/trace.h"
 #include "../include/types.h"
 #include "../include/io.h"
 #include "../include/serial.h"
 #include "../include/trapframe.h"
 #include "../include/panic.h"
+#include "../include/uaccess.h"
+
+/* SMEP/SMAP state (set by uaccess_init() in mm/paging.c).  Defined here because
+   every kernel build links irq.c, including the early ones without paging. */
+int g_uaccess_smap;
+int g_uaccess_smep;
 
 extern void pic_send_eoi(uint8_t irq);
 extern void syscall_handler(uint32_t *regs);   /* sys/syscall.c */
@@ -48,6 +53,8 @@ void irq_handler(registers_t *regs)
     uint32_t irq;
     int eoi_sent = 0;
 
+    uaccess_end();      /* user code may have set EFLAGS.AC: never run the kernel with it */
+
     if (regs->int_no < 32u || regs->int_no >= 48u)
         return;
     irq = regs->int_no - 32u;
@@ -72,15 +79,6 @@ void irq_handler(registers_t *regs)
         eoi_sent = 1;
     }
 
-    if (irq == 0 && (regs->cs & 3u) == 3u) {
-        static uint32_t seen;
-        if (seen < 12) {
-            ++seen;
-            TRACE_H("[trace] timer hit USER code: eip=", regs->eip);
-            TRACE_H("[trace]   user esp=", regs->useresp);
-            TRACE_H("[trace]   eflags  =", regs->eflags);
-        }
-    }
     if (irq_routines[irq] != 0)
         irq_routines[irq](regs);
 
@@ -93,6 +91,7 @@ void unhandled_interrupt_handler(registers_t *regs)
 {
     static uint32_t count;
 
+    uaccess_end();      /* clac */
     if (count++ < 8) {
         serial_write("[irq] unhandled vector ");
         serial_write_dec(regs->int_no);
@@ -105,6 +104,7 @@ void unhandled_interrupt_handler(registers_t *regs)
    ============================================================ */
 void syscall_dispatch(registers_t *regs)
 {
+    uaccess_end();      /* clac */
     /* syscall_handler wants an array: [0]=number/result, [1..5]=args */
     uint32_t args[6];
 
@@ -142,14 +142,7 @@ void exception_set_user_fault_hook(user_fault_hook_t hook)
 
 void exception_handler(registers_t *regs)
 {
-    if ((regs->cs & 3u) == 3u) {
-        uint32_t cr2 = 0;
-        __asm__ volatile("mov %%cr2, %0" : "=r"(cr2));
-        TRACE_D("[trace] EXCEPTION from ring 3: vector ", regs->int_no);
-        TRACE_H("[trace]   eip=", regs->eip);
-        TRACE_H("[trace]   err=", regs->err_code);
-        TRACE_H("[trace]   cr2=", cr2);
-    }
+    uaccess_end();      /* clac */
     /* #DB and #BP are not errors: log and resume. */
     if (regs->int_no == 1u || regs->int_no == 3u) {
         serial_write(regs->int_no == 3u ? "[bp] eip=" : "[db] eip=");

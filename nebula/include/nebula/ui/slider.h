@@ -21,6 +21,8 @@ nebula_bool ui_slider_set_range(nebula_slider_t *slider,
 nebula_bool ui_slider_set_enabled(nebula_slider_t *slider,
                                   nebula_bool enabled);
 void ui_slider_draw(nebula_slider_t *slider);
+/* Writes the value to the right of the widget (leave about 40 px free). */
+nebula_bool ui_slider_set_show_value(nebula_slider_t *slider, nebula_bool show);
 
 #ifdef __cplusplus
 }

@@ -1,9 +1,7 @@
-Terminal: repaint only the input line when you type (2 strips instead of 26)
+sec3 = ONE file: core/shell.c
 
-From the NebulaOS folder:
-    cp NebulaOS-termdirty/apps/terminal/terminal.c apps/terminal/terminal.c
-    patch -p1 < NebulaOS-termdirty/desktop-dirty.patch
-    make
+It is the clean shell.c (no temporary [perf] output) but it KEEPS your own changes from the repo:
+  #include "../include/sysstat.h"   and   sysstat_idle() instead of hlt in the shell loop.
+(The shell.c inside NebulaOS-sec2.zip dropped them by mistake: replace it with this one.)
 
-Needs the earlier desktop-redraw.patch (NebulaOS-redraw) already applied - it is.
-terminal.c here contains the NebulaOS-termfast changes too, so it replaces that one.
+  cp NebulaOS-sec3/core/shell.c core/shell.c  &&  make

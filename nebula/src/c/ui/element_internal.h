@@ -24,6 +24,15 @@ void ui_slider_internal_move(void *element, nebula_i32 x, nebula_i32 y);
 int ui_progress_internal_info(void *element, nebula_window_t **window,
                               nebula_i32 *x, nebula_i32 *y);
 void ui_progress_internal_move(void *element, nebula_i32 x, nebula_i32 y);
+int ui_progress_animate(void);
+void ui_progress_release_window(nebula_window_t *window);
+void ui_label_release_window(nebula_window_t *window);
+void ui_panel_release_window(nebula_window_t *window);
+void ui_panel_draw_window(nebula_window_t *window);
+void ui_label_draw_window(nebula_window_t *window);
+void ui_progress_draw_window(nebula_window_t *window);
+void ui_image_draw_window(nebula_window_t *window);
+void ui_image_release_window(nebula_window_t *window);
 int ui_image_internal_info(void *element, nebula_window_t **window,
                            nebula_i32 *x, nebula_i32 *y);
 void ui_image_internal_move(void *element, nebula_i32 x, nebula_i32 y);

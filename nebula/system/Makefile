@@ -108,6 +108,14 @@ NEBULA_DEMO_OBJ = $(BUILD_DIR)/nebula_api_demo.o
 CORE_OBJS += $(NEBULA_OBJS) $(NEBULA_DEMO_OBJ)
 ALL_OBJS = $(BOOT_ASM_OBJS) $(BOOT_C_OBJS) $(KERNEL_OBJS) $(DRIVER_OBJS) $(LIB_OBJS) $(CORE_OBJS) $(ICON_OBJS) $(SECURITY_OBJS) $(TEST_OBJS) $(ARCH_OBJS) $(ARCH_ASM_OBJS) $(MM_OBJS) $(SYS_OBJS) $(LOADER_OBJS)
 
+# Registry apps: every .c file in apps/registry is built
+REG_OBJS = $(patsubst apps/registry/%.c,$(BUILD_DIR)/reg/%.o,$(wildcard apps/registry/*.c))
+ALL_OBJS += $(REG_OBJS)
+
+$(BUILD_DIR)/reg/%.o: apps/registry/%.c include/app_registry.h
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+
 # Targets
 ELF_TARGET = $(BUILD_DIR)/nebula.elf
 BIN_TARGET = $(BUILD_DIR)/nebula.bin

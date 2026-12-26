@@ -127,7 +127,12 @@ int ipc_shmget(uint32_t key, uint32_t size, int flags)
     int existing = find_keyed_segment(g_shm_segments, MAX_SHM_SEGMENTS, key);
     (void)flags;
 
-    if (existing >= 0) return g_shm_segments[existing].id;
+    if (existing >= 0) {
+        /* an existing segment must be at least as large as the caller expects,
+           otherwise the caller would write past the end of it */
+        if (size > g_shm_segments[existing].size) return -1;
+        return g_shm_segments[existing].id;
+    }
     if (size == 0 || size > SHM_MAX_SIZE) return -1;
     for (index = 0; index < MAX_SHM_SEGMENTS; index++) {
         if (!g_shm_segments[index].id) {
@@ -281,8 +286,9 @@ int ipc_semop(int semid, void *sops, uint32_t nsops)
     delta = *(int *)sops;
     for (index = 0; index < MAX_SEMAPHORES; index++) {
         if (g_semaphores[index].id == semid) {
-            if (g_semaphores[index].value + delta < 0) return -1;
-            g_semaphores[index].value += delta;
+            long long sum = (long long)g_semaphores[index].value + (long long)delta;
+            if (sum < 0 || sum > 0x7FFFFFFFLL) return -1;     /* no signed overflow */
+            g_semaphores[index].value = (int)sum;
             return 0;
         }
     }

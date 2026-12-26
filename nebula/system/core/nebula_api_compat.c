@@ -3,13 +3,6 @@
 #include "../include/keyboard.h"
 #include "../apps/terminal/terminal.h"
 
-int kbd_key_is_pressed(uint8_t scancode, int extended)
-{
-    (void)scancode;
-    (void)extended;
-    return 0;
-}
-
 int mouse_get_state(mouse_state_t *state)
 {
     if (!state) return 0;

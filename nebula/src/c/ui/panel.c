@@ -1,5 +1,6 @@
 #include "../../../include/nebula/ui/panel.h"
 #include "../../../include/nebula/screen.h"
+#include "../../../include/nebula/theme.h"
 #include "element_internal.h"
 
 #define UI_PANEL_MAX 16u
@@ -14,8 +15,10 @@ struct nebula_panel {
     nebula_window_t *window;
     nebula_i32 x, y;
     nebula_u32 width, height, child_count;
-    int active;
+    int active, border;
+    char title[32];
     nebula_color_t background;
+    int custom_color;
     panel_child_t children[UI_PANEL_CHILDREN_MAX];
 };
 
@@ -72,7 +75,9 @@ nebula_panel_t *ui_panel_create(nebula_window_t *window,
     g_panels[i].width = width; g_panels[i].height = height;
     g_panels[i].child_count = 0u;
     g_panels[i].active = 1;
-    g_panels[i].background = COLOR_DARK_PANEL;
+    g_panels[i].border = 0;
+    g_panels[i].title[0] = '\0';
+    g_panels[i].custom_color = 0;
     return &g_panels[i];
 }
 
@@ -122,6 +127,7 @@ nebula_bool ui_panel_set_background(nebula_panel_t *panel, nebula_color_t color)
 {
     if (!valid_panel(panel)) return NEBULA_FALSE;
     panel->background = color;
+    panel->custom_color = 1;
     return NEBULA_TRUE;
 }
 
@@ -151,11 +157,58 @@ nebula_bool ui_panel_set_size(nebula_panel_t *panel,
     return NEBULA_TRUE;
 }
 
+nebula_bool ui_panel_set_border(nebula_panel_t *panel, nebula_bool show)
+{
+    if (!valid_panel(panel)) return NEBULA_FALSE;
+    panel->border = show != 0;
+    return NEBULA_TRUE;
+}
+
+nebula_bool ui_panel_set_title(nebula_panel_t *panel, const char *title)
+{
+    nebula_u32 i = 0u;
+    if (!valid_panel(panel)) return NEBULA_FALSE;
+    while (title && title[i] && i + 1u < sizeof(panel->title)) {
+        panel->title[i] = title[i];
+        ++i;
+    }
+    panel->title[i] = '\0';
+    return NEBULA_TRUE;
+}
+
+void ui_panel_release_window(nebula_window_t *window)
+{
+    nebula_u32 i;
+    for (i = 0u; i < UI_PANEL_MAX; ++i)
+        if (g_panels[i].active && g_panels[i].window == window)
+            ui_panel_destroy(&g_panels[i]);
+}
+
 void ui_panel_draw(nebula_panel_t *panel)
 {
     window_info_t info;
     if (!valid_panel(panel) || !window_get_info(panel->window, &info)) return;
-    screen_draw_rect((nebula_i32)info.x + panel->x,
-                     (nebula_i32)info.y + panel->y,
-                     panel->width, panel->height, panel->background);
+    const nebula_theme_t *t = theme_get();
+    nebula_i32 x = (nebula_i32)info.x + panel->x;
+    nebula_i32 y = (nebula_i32)info.y + panel->y;
+    nebula_color_t fill = panel->custom_color ? panel->background : t->surface;
+    theme_draw_box(x, y, panel->width, panel->height, t->radius, fill,
+                   panel->border ? t->border : fill);
+    if (panel->title[0] && panel->height >= 24u && panel->width > 16u) {
+        char visible[32];
+        nebula_u32 fit = (panel->width - 16u) / 6u, i;
+        for (i = 0u; i < fit && i < 31u && panel->title[i]; ++i)
+            visible[i] = panel->title[i];
+        visible[i] = '\0';
+        screen_draw_text(x + 8, y + 8, visible, 1u, t->text);
+        screen_draw_rect(x + 1, y + 22, panel->width - 2u, 1u, t->border);
+    }
+}
+
+void ui_panel_draw_window(nebula_window_t *window)
+{
+    nebula_u32 i;
+    for (i = 0u; i < UI_PANEL_MAX; ++i)
+        if (g_panels[i].active && g_panels[i].window == window)
+            ui_panel_draw(&g_panels[i]);
 }

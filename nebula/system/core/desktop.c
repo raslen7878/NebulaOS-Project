@@ -24,7 +24,9 @@
 #include "../include/window_manager.h"
 #include "../include/keyboard.h"
 #include "../include/icon_loader.h"
+#include "../include/app_registry.h"
 #include "../include/app_files.h"
+#include "../../include/nebula/theme.h"
 #include "../apps/terminal/terminal.h"
 #include "../apps/image_viewer/image_viewer.h"
 #include "../apps/notes/notes.h"
@@ -361,20 +363,35 @@ static uint32_t gui_color(uint8_t r, uint8_t g, uint8_t b)
     return framebuffer_rgb(r, g, b);
 }
 
-/* Theme: "event horizon" */
-#define C_WINDOW    gui_color(8u, 8u, 11u)
-#define C_TITLE     gui_color(13u, 13u, 18u)
-#define C_SIDEBAR   gui_color(12u, 12u, 16u)
-#define C_SURFACE   gui_color(5u, 5u, 8u)
-#define C_FIELD     gui_color(3u, 3u, 5u)
-#define C_LINE      gui_color(36u, 33u, 48u)
-#define C_HOVER     gui_color(25u, 22u, 36u)
-#define C_SELECT    gui_color(22u, 15u, 40u)
-#define C_ACCENT    gui_color(139u, 92u, 246u)
-#define C_TEXT      gui_color(206u, 202u, 218u)
-#define C_MUTED     gui_color(108u, 102u, 126u)
-#define C_DANGER    gui_color(184u, 50u, 74u)
-#define C_SHADOW    gui_color(1u, 1u, 2u)
+/* Colours come from the active Nebula theme (nebula/src/c/theme.c). */
+static uint32_t gui_theme(nebula_color_t c)
+{
+    return gui_color(c.r, c.g, c.b);
+}
+
+/* percent of b mixed into a */
+static uint32_t gui_mix(nebula_color_t a, nebula_color_t b, uint32_t percent)
+{
+    uint32_t keep = 100u - percent;
+    return gui_color((uint8_t)((a.r * keep + b.r * percent) / 100u),
+                     (uint8_t)((a.g * keep + b.g * percent) / 100u),
+                     (uint8_t)((a.b * keep + b.b * percent) / 100u));
+}
+
+#define T         (theme_get())
+#define C_WINDOW  gui_mix(T->background, T->surface, 40u)
+#define C_TITLE   gui_theme(T->surface)
+#define C_SIDEBAR gui_mix(T->background, T->surface, 70u)
+#define C_SURFACE gui_theme(T->background)
+#define C_FIELD   gui_theme(T->background)
+#define C_LINE    gui_theme(T->border)
+#define C_HOVER   gui_mix(T->background, T->accent, 12u)
+#define C_SELECT  gui_mix(T->background, T->accent, 22u)
+#define C_ACCENT  gui_theme(T->accent)
+#define C_TEXT    gui_theme(T->text)
+#define C_MUTED   gui_theme(T->text_muted)
+#define C_DANGER  gui_color(184u, 50u, 74u)
+#define C_SHADOW  gui_color(1u, 1u, 2u)
 
 /* Everything draws through the framebuffer, which may be redirected into a
  * RAM strip by the compositor (see desktop_compose). */
@@ -5898,11 +5915,82 @@ static uint32_t g_comp[COMP_W * COMP_H];
 #define DESKTOP_IRQ_RESTORE(flags) ((void)(flags))
 #endif
 
+/* ---- registry apps (apps/registry) ---------------------------------------- */
+#define APP_ICON_X    16u
+#define APP_ICON_Y    64u
+#define APP_ICON_CELL 72u
+
+static const desktop_app_t *desktop_app_of(wm_window_type_t type)
+{
+    uint32_t i = (uint32_t)type - APP_WINDOW_BASE;
+    static desktop_app_t api;       /* a window made with window_create() */
+    if ((uint32_t)type >= APP_WINDOW_BASE)
+        return i < g_desktop_app_count ? g_desktop_apps[i] : NULL;
+    if (!window_lookup_type((nebula_u32)type, &api.title, &api.draw,
+                            &api.click, &api.key))
+        return NULL;
+    api.icon = "window";
+    return &api;
+}
+
+static void desktop_draw_app_icons(void)
+{
+    uint32_t i;
+    for (i = 0u; i < g_desktop_app_count; ++i) {
+        const desktop_app_t *app = g_desktop_apps[i];
+        uint32_t y = APP_ICON_Y + i * APP_ICON_CELL;
+        if (!icon_draw_named(app->icon, APP_ICON_X + 8u, y, 40u, 40u))
+            gui_box(APP_ICON_X + 8u, y, 40u, 40u, 9u, C_ACCENT, C_FIELD);
+        gui_text_centered(APP_ICON_X, y + 46u, 56u, app->title, 1, C_TEXT);
+    }
+}
+
+/* Shadow on the right and bottom, fading out. It stays inside
+ * WM_SHADOW_W x WM_SHADOW_H, the area that gets repainted. */
+static void desktop_draw_window_shadow(const wm_rect_t *r)
+{
+    uint32_t x, y;
+    for (y = r->y + WM_SHADOW_H; y < r->y + r->h + WM_SHADOW_H; ++y) {
+        uint32_t fy = y < r->y + r->h ? WM_SHADOW_H : r->y + r->h + WM_SHADOW_H - y;
+        for (x = r->x + WM_SHADOW_W; x < r->x + r->w + WM_SHADOW_W; ++x) {
+            uint32_t fx;
+            if (y < r->y + r->h && x < r->x + r->w) {
+                x = r->x + r->w - 1u;       /* skip what the window covers */
+                continue;
+            }
+            fx = x < r->x + r->w ? WM_SHADOW_W : r->x + r->w + WM_SHADOW_W - x;
+            gui_blend_pixel(x, y, C_SHADOW,
+                            120u * fx * fy / (WM_SHADOW_W * WM_SHADOW_H));
+        }
+    }
+}
+
+static void desktop_draw_app_window(const desktop_app_t *app, uint32_t id,
+                                    wm_window_type_t type)
+{
+    wm_rect_t r;
+    if (window_manager_get_rect(id, &r) != 0 || r.w < 80u || r.h <= WM_TITLE_H)
+        return;
+    desktop_draw_window_shadow(&r);
+    gui_box(r.x, r.y, r.w, r.h, 9u,
+            id == window_manager_focused_id() ? C_ACCENT : C_LINE, C_FIELD);
+    gui_text(r.x + 14u, r.y + 12u, app->title, r.w - 100u, 1, C_TEXT);
+    /* minimize and close, each on its own button */
+    gui_round_rect(r.x + r.w - WM_CLOSE_W - 27u, r.y + 9u, 18u, 18u, 6u, C_HOVER);
+    framebuffer_fill_rect(r.x + r.w - WM_CLOSE_W - 23u, r.y + 17u, 10u, 2u, C_TEXT);
+    gui_round_rect(r.x + r.w - 30u, r.y + 9u, 18u, 18u, 6u, C_DANGER);
+    gui_cross(r.x + r.w - 26u, r.y + 14u, gui_color(255u, 255u, 255u));
+    if (app->draw)
+        app->draw((int)r.x, (int)(r.y + WM_TITLE_H), r.w, r.h - WM_TITLE_H);
+    window_draw_widgets((nebula_u32)type);   /* no-op for registry apps */
+}
+
 static void desktop_draw_backdrop(void)
 {
     if (!wallpaper_draw())
         framebuffer_draw_background();
     framebuffer_draw_desktop_shell();
+    desktop_draw_app_icons();
     window_manager_draw_taskbar();
 }
 
@@ -6011,7 +6099,8 @@ static void desktop_draw_switcher(void)
         const char *icon;
         if (!desktop_switch_info(g_switch_ids[i], &win))
             continue;
-        icon = win.type == WM_WINDOW_FILES ? "files" : "terminal";
+        icon = desktop_app_of(win.type) ? desktop_app_of(win.type)->icon :
+               win.type == WM_WINDOW_FILES ? "files" : "terminal";
         gui_box(x, y, cw, SWITCH_CARD_H, 9u, selected ? C_ACCENT : C_LINE,
                 selected ? C_SELECT : C_FIELD);
         if (!icon_draw_named(icon, x + (cw - 36u) / 2u, y + 10u, 36u, 36u))
@@ -6037,6 +6126,10 @@ static void desktop_draw_windows(void)
         } else if (window.type == WM_WINDOW_TERMINAL && terminal_app_is_open()) {
             terminal_app_set_focused(window.id == window_manager_focused_id());
             terminal_app_draw();
+            desktop_draw_grip(window.id);
+        } else if (desktop_app_of(window.type)) {
+            desktop_draw_app_window(desktop_app_of(window.type), window.id,
+                                    window.type);
             desktop_draw_grip(window.id);
         }
     }
@@ -6440,6 +6533,53 @@ static void desktop_drag_step(void)
     }
     /* also when the window itself did not move: the pointer may be at the edge */
     desktop_update_snap_preview(id, (uint32_t)mx, (uint32_t)my);
+}
+
+static void desktop_open_app(uint32_t index)
+{
+    const desktop_app_t *app = g_desktop_apps[index];
+    wm_rect_t rect;
+    uint32_t id;
+    if (!g_window_manager_initialized) {
+        window_manager_init();
+        g_window_manager_initialized = 1;
+    }
+    id = window_manager_open((wm_window_type_t)(APP_WINDOW_BASE + index), app->title);
+    if (id && window_manager_get_rect(id, &rect) == 0 && !rect.w) {
+        (void)window_manager_set_rect(id, 120u + index * 24u, 90u + index * 24u,
+                                      app->width, app->height);
+        (void)window_manager_set_min_size(id, 240u, 160u);
+    }
+}
+
+/* click inside a registry app window, or on its desktop icon */
+static int desktop_apps_click(uint32_t x, uint32_t y)
+{
+    uint32_t id, i;
+    wm_hit_t hit = window_manager_hit_test(x, y, &id);
+    if (hit != WM_HIT_NONE) {
+        const desktop_app_t *app = desktop_app_of(window_manager_focused_type());
+        wm_rect_t r;
+        if (!app || id != window_manager_focused_id() ||
+            window_manager_get_rect(id, &r) != 0)
+            return 0;
+        if (app->click && y >= r.y + WM_TITLE_H)
+            app->click((int)(x - r.x), (int)(y - r.y - WM_TITLE_H));
+        if (y >= r.y + WM_TITLE_H)
+            window_click_widgets((nebula_u32)window_manager_focused_type(),
+                                 (int)x, (int)y);
+        desktop_redraw_windows();
+        return 1;
+    }
+    for (i = 0u; i < g_desktop_app_count; ++i) {
+        uint32_t top = APP_ICON_Y + i * APP_ICON_CELL;
+        if (x >= APP_ICON_X && x < APP_ICON_X + 56u && y >= top && y < top + 64u) {
+            desktop_open_app(i);
+            desktop_redraw_windows();
+            return 1;
+        }
+    }
+    return 0;
 }
 
 static void desktop_open_terminal_window(void)
@@ -7147,6 +7287,26 @@ void desktop_gui_poll(void)
         }
         desktop_finish_drag();
     }
+    /* API widget animations: one frame every 2 timer ticks (20 ms) */
+    {
+        static uint32_t last_frame;
+        uint32_t now = pit_get_ticks();
+        if (now - last_frame >= 2u) {
+            last_frame = now;
+            if (window_animate_widgets())
+                desktop_redraw_windows();
+        }
+    }
+    /* dragging an API slider */
+    if (mouse_left_down()) {
+        int px, py;
+        mouse_get_position(&px, &py);
+        if (window_drag_widgets(px, py))
+            desktop_redraw_windows();
+    }
+    /* a pressed API button pops back up when the mouse is released */
+    if (!mouse_left_down() && window_release_widgets())
+        desktop_redraw_windows();
     desktop_update_cursor_shape();
 
     /* the terminal animates straight on the screen, so only when it is the
@@ -7170,6 +7330,9 @@ void desktop_gui_poll(void)
                 g_window_manager_initialized = 1;
             }
             nebula_ensure_system_dirs();
+            mouse_clear_cursor();
+            desktop_redraw_windows();     /* show the app icons at boot */
+            mouse_draw_cursor();
             if (wallpaper_load_config() == 0 && !g_file_manager_open) {
                 mouse_clear_cursor();
                 file_manager_restore_desktop();
@@ -7184,7 +7347,7 @@ void desktop_gui_poll(void)
         if (!g_file_manager_open && !g_viewer_open && !notes_is_open() &&
             !image_viewer_is_open() &&
             !terminal_app_is_open() && !g_file_manager_create_kind &&
-            !wallpaper_active() &&
+            !wallpaper_active() && !window_manager_visible_count() &&
             tick - last_background_tick >= 8u) {
             last_background_tick = tick;
             mouse_clear_cursor();
@@ -7363,6 +7526,10 @@ void desktop_gui_poll(void)
                 desktop_open_terminal_window();
             }
             desktop_redraw_windows();
+            return;
+        }
+        if (desktop_apps_click((uint32_t)click_x, (uint32_t)click_y)) {
+            mouse_draw_cursor();
             return;
         }
     }
@@ -7680,7 +7847,8 @@ int desktop_gui_wants_keyboard(void)
     /* with two or more windows the GUI also takes the keys, for Alt+Tab */
     if (window_manager_count() >= 2u)
         return 1;
-    return (terminal_app_is_open() &&
+    return desktop_app_of(window_manager_focused_type()) ||
+           (terminal_app_is_open() &&
             !window_manager_is_minimized(g_terminal_window_id)) ||
            (g_file_manager_open && g_file_manager_window_id &&
             window_manager_focused_id() == g_file_manager_window_id &&
@@ -7742,6 +7910,17 @@ void desktop_gui_handle_key(char key)
             notes_draw_update();
         else
             desktop_redraw_windows();
+        mouse_draw_cursor();
+        return;
+    }
+    if (desktop_app_of(window_manager_focused_type())) {
+        const desktop_app_t *app = desktop_app_of(window_manager_focused_type());
+        /* a focused text field of an API window takes the key first */
+        if (!window_key_widgets((nebula_u32)window_manager_focused_type(), key) &&
+            app->key)
+            app->key(key);
+        mouse_clear_cursor();
+        desktop_redraw_windows();
         mouse_draw_cursor();
         return;
     }

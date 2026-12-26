@@ -7,6 +7,7 @@
 #include "../include/gdt.h"
 #include "../include/serial.h"
 #include "../include/string.h"
+#include "../include/uaccess.h"
 
 #define PDE_P    0x001u
 #define PDE_RW   0x002u
@@ -48,9 +49,39 @@ static uint32_t *new_zeroed_page(void)
     return (uint32_t *)phys;
 }
 
+#define CR0_PG 0x80000000u
+#define CR0_WP 0x00010000u
+
+/* Reads CR0 instead of trusting the flag. Another driver once rewrote CR0 with a 16-bit
+ * mask and silently switched paging off while this flag still said "on": user programs then
+ * ran on physical addresses with no memory protection at all. If PG is off, nothing may
+ * treat paging as available (no user process is started, no page directory is loaded). */
 int paging_enabled(void)
 {
-    return g_enabled;
+    uint32_t cr0;
+    static int warned_pg, warned_wp;
+
+    if (!g_enabled)
+        return 0;
+    __asm__ volatile("mov %%cr0, %0" : "=r"(cr0));
+    if (!(cr0 & CR0_PG)) {
+        if (!warned_pg) {
+            warned_pg = 1;
+            serial_write("[paging] ERROR: CR0.PG is off (CR0=");
+            serial_write_hex(cr0);
+            serial_write("). Something cleared it after paging_init(). User mode is disabled.\n");
+        }
+        return 0;
+    }
+    if (!(cr0 & CR0_WP)) {             /* the kernel relies on write protection: put it back */
+        if (!warned_wp) {
+            warned_wp = 1;
+            serial_write("[paging] WARNING: CR0.WP was cleared, setting it again\n");
+        }
+        cr0 |= CR0_WP;
+        __asm__ volatile("mov %0, %%cr0" :: "r"(cr0) : "memory");
+    }
+    return 1;
 }
 
 int paging_init(void)
@@ -90,6 +121,60 @@ int paging_init(void)
     tss_set_df_cr3((uint32_t)g_kernel_pd);
 
     serial_write("[paging] enabled, kernel identity map 4 GB, user space 1 GB-2 GB\n");
+    uaccess_init();
+    return 0;
+}
+
+/* ------------------------------------------------------------
+   SMEP / SMAP
+   CPUID.(EAX=7,ECX=0):EBX bit 7 = SMEP, bit 20 = SMAP
+   ------------------------------------------------------------ */
+void uaccess_init(void)
+{
+    uint32_t max_leaf, a, b = 0, c, d, cr4;
+
+    __asm__ volatile("cpuid" : "=a"(max_leaf), "=b"(b), "=c"(c), "=d"(d) : "a"(0));
+    b = 0;
+    if (max_leaf >= 7u)
+        __asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(7), "c"(0));
+    g_uaccess_smep = (b >> 7) & 1u;
+    g_uaccess_smap = (b >> 20) & 1u;
+
+    __asm__ volatile("mov %%cr4, %0" : "=r"(cr4));
+    if (g_uaccess_smep)
+        cr4 |= (1u << 20);
+    if (g_uaccess_smap)
+        cr4 |= (1u << 21);
+    __asm__ volatile("mov %0, %%cr4" :: "r"(cr4) : "memory");
+    g_uaccess_smap = g_uaccess_smap;                  /* (set above; clac below needs SMAP, else #UD) */
+    uaccess_end();                                    /* clac, only when SMAP exists: start with AC clear */
+    (void)a; (void)c; (void)d;
+
+    serial_write(g_uaccess_smep ? "[uaccess] SMEP on\n" : "[uaccess] SMEP not supported by this CPU (QEMU: use -cpu max)\n");
+    serial_write(g_uaccess_smap ? "[uaccess] SMAP on\n" : "[uaccess] SMAP not supported by this CPU (QEMU: use -cpu max)\n");
+}
+
+int copy_from_user(void *dst, uint32_t usrc, uint32_t n)
+{
+    if (!n)
+        return 0;
+    if (!paging_user_range_ok(paging_current_directory(), usrc, n, 0))
+        return -1;
+    uaccess_begin();
+    memcpy(dst, (const void *)usrc, n);
+    uaccess_end();
+    return 0;
+}
+
+int copy_to_user(uint32_t udst, const void *src, uint32_t n)
+{
+    if (!n)
+        return 0;
+    if (!paging_user_range_ok(paging_current_directory(), udst, n, 1))
+        return -1;
+    uaccess_begin();
+    memcpy((void *)udst, src, n);
+    uaccess_end();
     return 0;
 }
 
@@ -277,7 +362,7 @@ int paging_user_range_ok(page_directory_t *dir, uint32_t virt, uint32_t len, int
 {
     uint32_t end, page;
 
-    if (!g_enabled || !dir)
+    if (!paging_enabled() || !dir)      /* fail closed: also checks CR0.PG in hardware */
         return 0;
     if (len == 0)
         return 1;

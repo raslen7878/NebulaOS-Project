@@ -13,6 +13,7 @@
 #include "../include/string.h"
 #include "../include/process.h"
 #include "../include/vgacon.h"
+#include "../include/serial.h"
 
 /* ============================================================
    ELF Structures (من ELF spec)
@@ -104,6 +105,34 @@ static int elf_validate(elf32_ehdr_t *hdr)
     if (hdr->e_type != ELF_TYPE_EXEC && hdr->e_type != ELF_TYPE_DYN)
         return -4;
 
+    /* little endian, current version */
+    if (hdr->e_ident[5] != 1 || hdr->e_ident[6] != 1)
+        return -5;
+
+    return 0;
+}
+
+/* [off, off+size) lies inside the n bytes that were really read (64-bit math, no wrap) */
+static int elf_in_file(uint32_t off, uint64_t size, uint32_t n)
+{
+    return (uint64_t)off + size <= (uint64_t)n;
+}
+
+/* validate header + the tables later code will walk; n = bytes read from the file */
+static int elf_check_tables(const elf32_ehdr_t *hdr, uint32_t n, int need_sections)
+{
+    if (n < sizeof(elf32_ehdr_t))
+        return -6;
+    if (hdr->e_phnum && hdr->e_phentsize != sizeof(elf32_phdr_t))
+        return -7;
+    if (!elf_in_file(hdr->e_phoff, (uint64_t)hdr->e_phnum * sizeof(elf32_phdr_t), n))
+        return -8;
+    if (need_sections) {
+        if (hdr->e_shnum && hdr->e_shentsize != sizeof(elf32_shdr_t))
+            return -9;
+        if (!elf_in_file(hdr->e_shoff, (uint64_t)hdr->e_shnum * sizeof(elf32_shdr_t), n))
+            return -10;
+    }
     return 0;
 }
 
@@ -138,6 +167,20 @@ static int elf_load_segment(uint32_t file_offset, uint32_t file_size,
    (مستخرج من binfmt_elf.c - load_elf_binary)
    ============================================================ */
 int elf_load(const char *path, uint32_t *entry_point)
+{
+    /* DISABLED on purpose.  This loader copied PT_LOAD segments straight to
+       p_vaddr as a *physical* address: any file on disk could overwrite the
+       kernel.  User programs are loaded by user_process_create_elf() /
+       user_exec (own address space, per-page checks).  Nothing may use this
+       path any more. */
+    (void)path; (void)entry_point;
+    serial_write("[elf] elf_load() is disabled: use the user-mode loader\n");
+    return -1;
+}
+
+/* kept only so the old code below still compiles; it is unreachable */
+__attribute__((unused))
+static int elf_load_legacy(const char *path, uint32_t *entry_point)
 {
     elf32_ehdr_t *hdr;
     int ret;
@@ -185,13 +228,18 @@ int elf_get_info(const char *path, elf_info_t *info)
     elf32_ehdr_t *hdr;
     int ret;
 
+    if (!path || !info)
+        return -1;
+
     ret = fat32_read_file(path, (char *)g_elf_buffer, sizeof(g_elf_buffer));
-    if (ret < 0)
+    if (ret < (int)sizeof(elf32_ehdr_t))
         return -1;
 
     hdr = (elf32_ehdr_t *)g_elf_buffer;
 
     if (elf_validate(hdr) < 0)
+        return -2;
+    if (elf_check_tables(hdr, (uint32_t)ret, 0) < 0)
         return -2;
 
     info->entry = hdr->e_entry;
@@ -207,15 +255,11 @@ int elf_get_info(const char *path, elf_info_t *info)
    ============================================================ */
 int elf_execute(const char *path)
 {
-    uint32_t entry;
-    int ret;
-
-    /* تحميل ELF */
-    ret = elf_load(path, &entry);
-    if (ret < 0)
-        return ret;
-
-    return process_create((void (*)(void))entry, DEFAULT_STACK_SIZE);
+    /* DISABLED: it created a *kernel-mode* process at the ELF entry point,
+       i.e. ring-0 code straight from a file.  Use user_process_create_elf(). */
+    (void)path;
+    serial_write("[elf] elf_execute() is disabled: it would run file code in ring 0\n");
+    return -1;
 }
 
 /* ============================================================
@@ -228,13 +272,17 @@ int elf_list_sections(const char *path)
     int ret;
     int i;
 
+    if (!path)
+        return -1;
     ret = fat32_read_file(path, (char *)g_elf_buffer, sizeof(g_elf_buffer));
-    if (ret < 0)
+    if (ret < (int)sizeof(elf32_ehdr_t))
         return -1;
 
     hdr = (elf32_ehdr_t *)g_elf_buffer;
 
     if (elf_validate(hdr) < 0)
+        return -2;
+    if (elf_check_tables(hdr, (uint32_t)ret, 1) < 0)
         return -2;
 
     /* قراءة section headers */

@@ -23,6 +23,8 @@ nebula_bool ui_progress_set_color(nebula_progress_t *progress,
 nebula_bool ui_progress_set_indeterminate(nebula_progress_t *progress,
                                           nebula_bool enabled);
 void ui_progress_draw(nebula_progress_t *progress);
+/* Writes the value to the right of the widget (leave about 40 px free). */
+nebula_bool ui_progress_set_show_value(nebula_progress_t *progress, nebula_bool show);
 
 #ifdef __cplusplus
 }

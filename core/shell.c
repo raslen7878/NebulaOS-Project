@@ -206,7 +206,7 @@ int cmd_help(int argc, char **argv)
 {
     (void)argc;
     (void)argv;
-    vgacon_print("help clear ls cd pwd cat echo mkdir touch write rm cp mv ping diskinfo diskls uptime schedtest\n");
+    vgacon_print("help clear ls cd pwd cat echo mkdir touch write rm cp mv ping diskinfo diskls uptime schedtest reboot shutdown\n");
     vgacon_print("run <file.elf> [args]   (or just the file name)  start a program, Ctrl+C stops it\n");
     vgacon_print("redirect output with:  command > file   or   command >> file\n");
     vgacon_print("whoami id login logout su useradd groupadd groups\n");
@@ -624,7 +624,7 @@ static const char *const g_builtin_names[] = {
     "echo", "help", "clear", "ls", "cd", "pwd", "cat", "mkdir", "touch", "write",
     "rm", "cp", "mv", "whoami", "id", "login", "logout", "su", "useradd",
     "groupadd", "groups", "ping", "diskinfo", "diskls", "uptime", "usb",
-    "schedtest", 0
+    "schedtest", "reboot", "shutdown", 0
 };
 
 static int shell_is_builtin(const char *name)
@@ -771,8 +771,55 @@ int shell_start_program(shell_cmd_t *cmd, int *pid_out)
     return *pid_out < 0 ? -1 : 1;
 }
 
+/* --- power: begin --- */
+static void power_out8(unsigned short port, unsigned char v)
+{
+    __asm__ volatile("outb %0, %1" :: "a"(v), "Nd"(port));
+}
+
+static void power_out16(unsigned short port, unsigned short v)
+{
+    __asm__ volatile("outw %0, %1" :: "a"(v), "Nd"(port));
+}
+
+static unsigned char power_in8(unsigned short port)
+{
+    unsigned char v;
+    __asm__ volatile("inb %1, %0" : "=a"(v) : "Nd"(port));
+    return v;
+}
+
+int cmd_reboot(int argc, char **argv)
+{
+    int i;
+
+    (void)argc; (void)argv;
+    vgacon_print("Rebooting...\n");
+    __asm__ volatile("cli");
+    for (i = 0; i < 100000 && (power_in8(0x64) & 2); i++) { }
+    power_out8(0x64, 0xFE);             /* reset through the keyboard controller */
+    for (;;) __asm__ volatile("hlt");
+    return 0;
+}
+
+int cmd_halt(int argc, char **argv)
+{
+    (void)argc; (void)argv;
+    vgacon_print("Shutting down...\n");
+    __asm__ volatile("cli");
+    power_out16(0x604, 0x2000);         /* QEMU */
+    power_out16(0xB004, 0x2000);        /* Bochs, old QEMU */
+    power_out16(0x4004, 0x3400);        /* VirtualBox */
+    vgacon_print("It is now safe to turn off your computer.\n");
+    for (;;) __asm__ volatile("hlt");
+    return 0;
+}
+/* --- power: end --- */
+
 static int shell_dispatch(shell_cmd_t *cmd)
 {
+    if (strcmp(cmd->cmd, "reboot") == 0) return cmd_reboot(cmd->argc, cmd->args);
+    if (strcmp(cmd->cmd, "shutdown") == 0) return cmd_halt(cmd->argc, cmd->args);
     if (strcmp(cmd->cmd, "echo") == 0) return cmd_echo(cmd->argc, cmd->args);
     if (strcmp(cmd->cmd, "help") == 0) return cmd_help(cmd->argc, cmd->args);
     if (strcmp(cmd->cmd, "clear") == 0) return cmd_clear(cmd->argc, cmd->args);
@@ -854,19 +901,6 @@ int shell_execute(shell_cmd_t *cmd)
     return result;
 }
 
-/* ---- temporary timing helper (remove when the lag is fixed) ---- */
-static void perf_report(const char *what, uint32_t ticks, uint32_t *lines)
-{
-    if (*lines >= 300u)
-        return;
-    ++*lines;
-    serial_write("[perf] ");
-    serial_write(what);
-    serial_write(": ");
-    serial_write_dec(ticks * 10u);
-    serial_write(" ms\n");
-}
-
 void shell_run(void)
 {
     char input[SHELL_MAX_CMD_LEN];
@@ -879,31 +913,10 @@ void shell_run(void)
         input_length = 0;
         input[0] = '\0';
         while (1) {
-            uint32_t perf_t0 = pit_get_ticks(), perf_t1;
-            static uint32_t perf_last, perf_lines;
-            if (perf_last && perf_t0 - perf_last >= 20u)       /* 200 ms or more between two turns of this loop */
-                perf_report("loop gap (CPU busy elsewhere or interrupts off)", perf_t0 - perf_last, &perf_lines);
             desktop_gui_poll();
-            perf_t1 = pit_get_ticks();
-            if (perf_t1 - perf_t0 >= 5u)                       /* 50 ms or more */
-                perf_report("desktop_gui_poll", perf_t1 - perf_t0, &perf_lines);
-            perf_last = perf_t1;
             if (desktop_gui_wants_keyboard()) {
                 if (kbd_getchar_nonblock(&ch)) {
-                    uint32_t k0 = pit_get_ticks(), k1;
                     desktop_gui_handle_key(ch);
-                    k1 = pit_get_ticks();
-                    if (perf_lines < 300u) {
-                        ++perf_lines;
-                        serial_write("[perf] key 0x");
-                        serial_write_hex((uint32_t)(unsigned char)ch);
-                        serial_write(" handled at tick ");
-                        serial_write_dec(k0);
-                        serial_write(", handler took ");
-                        serial_write_dec((k1 - k0) * 10u);
-                        serial_write(" ms\n");
-                    }
-                    perf_last = k1;
                 } else {
                     sysstat_idle();
                 }
@@ -911,10 +924,6 @@ void shell_run(void)
             }
             if (!shell_read_char(&ch)) {
                 sysstat_idle();
-                continue;
-            }
-            if (ch == 0x0B) {          /* Ctrl+K / Ctrl+Space: Nebula Search */
-                desktop_gui_handle_key(ch);
                 continue;
             }
             if ((ch == 't' || ch == 'T') && input_length == 0) {

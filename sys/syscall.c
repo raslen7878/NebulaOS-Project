@@ -18,7 +18,7 @@
 #include "../include/user_files.h"
 #include "../include/user_console.h"
 #include "../include/user_exec.h"
-#include "../include/trace.h"
+#include "../include/uaccess.h"
 
 #define NULL ((void*)0)
 
@@ -110,8 +110,9 @@ static int sys_write(uint32_t fd, uint32_t buf, uint32_t count, uint32_t a3, uin
             uint32_t i;
             if (n > 128u)
                 n = 128u;
-            for (i = 0; i < n; i++)
-                chunk[i] = ((const char *)buf)[done + i];
+            (void)i;
+            if (copy_from_user(chunk, buf + done, n) < 0)
+                return done ? (int)done : -1;
             chunk[n] = '\0';
             serial_write(chunk);
             if (uconsole_is(g_current_process))
@@ -137,7 +138,16 @@ static int sys_read(uint32_t fd, uint32_t buf, uint32_t count, uint32_t a3, uint
         count = USER_READ_MAX;
     if (!user_buf_ok(buf, count, 1))
         return -1;
-    return ufile_read(g_current_process, (int)fd, (void *)buf, count);
+    {
+        /* read into a kernel buffer, then copy out: the file system must never
+           write into user memory itself (SMAP).  Syscalls run with IF=0, so one
+           static buffer is safe. */
+        static char kbuf[USER_READ_MAX];
+        int n = ufile_read(g_current_process, (int)fd, kbuf, count);
+        if (n > 0 && copy_to_user(buf, kbuf, (uint32_t)n) < 0)
+            return -1;
+        return n;
+    }
 }
 
 /* SYS_open - open(path, flags, mode): read-only for now (O_RDONLY = 0), absolute paths */
@@ -210,7 +220,7 @@ static int sys_wait(uint32_t status_ptr, uint32_t a1, uint32_t a2, uint32_t a3, 
         return -1;
     pid = process_wait_status(-1, &status, 0);
     if (pid > 0 && status_ptr)
-        *(int *)status_ptr = status;
+        (void)copy_to_user(status_ptr, &status, sizeof(status));
     return pid;     /* PID of the child, -1 when there is none */
 }
 
@@ -224,7 +234,7 @@ static int sys_waitpid(uint32_t pid, uint32_t status_ptr, uint32_t options, uint
         return -1;
     r = process_wait_status((int)pid, &status, (int)options);
     if (r > 0 && status_ptr)
-        *(int *)status_ptr = status;
+        (void)copy_to_user(status_ptr, &status, sizeof(status));
     return r;
 }
 
@@ -241,6 +251,10 @@ static int sys_execve(uint32_t filename, uint32_t argv, uint32_t envp, uint32_t 
 static int sys_pipe(uint32_t pipefd_ptr, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4)
 {
     (void)a1; (void)a2; (void)a3; (void)a4;
+    if (caller_is_user())
+        return -1;     /* pipes live in one global table that a user program can never
+                          free again (close() goes to the per-process files), so a loop
+                          of pipe() would exhaust it for the whole system */
     if (!user_buf_ok(pipefd_ptr, 2 * sizeof(int), 1))
         return -1;
     return ipc_pipe((int *)pipefd_ptr);
@@ -364,14 +378,6 @@ static int sys_brk(uint32_t new_brk, uint32_t a1, uint32_t a2, uint32_t a3, uint
    ============================================================ */
 void syscall_handler(uint32_t *regs)
 {
-    {
-        static uint32_t n;
-        if (n < 60) {
-            ++n;
-            TRACE_D("[trace] syscall pid=", g_current_process >= 0 ? g_processes[g_current_process].pid : -1);
-            TRACE_D("[trace]   number=", regs[0]);
-        }
-    }
     uint32_t sys_nr = regs[0];  /* eax */
 
     if (sys_nr >= MAX_SYSCALLS || syscall_table[sys_nr] == NULL) {

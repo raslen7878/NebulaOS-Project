@@ -639,6 +639,18 @@ int window_manager_snap(uint32_t id, wm_snap_t zone, wm_rect_t *before, wm_rect_
     return 1;
 }
 
+int window_manager_tab_center(uint32_t id, uint32_t *x, uint32_t *y)
+{
+    uint32_t i;
+    for (i = 0; i < g_tab_count; ++i)
+        if (g_tab_ids[i] == id) {
+            *x = g_tab_x[i] + g_tab_w[i] / 2u;
+            *y = g_tab_y + g_tab_h / 2u;
+            return 1;
+        }
+    return 0;
+}
+
 int window_manager_taskbar_hit_test(uint32_t x, uint32_t y, uint32_t *id)
 {
     uint32_t i;

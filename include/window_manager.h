@@ -140,6 +140,8 @@ int window_manager_snap(uint32_t id, wm_snap_t zone, wm_rect_t *before, wm_rect_
 int window_manager_is_snapped(uint32_t id);
 
 /* Taskbar tabs in the top bar */
+/* centre of the window's tab on the top bar; 0 if it has none */
+int window_manager_tab_center(uint32_t id, uint32_t *x, uint32_t *y);
 int window_manager_taskbar_hit_test(uint32_t x, uint32_t y, uint32_t *id);
 void window_manager_draw_taskbar(void);
 

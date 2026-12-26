@@ -7061,8 +7061,11 @@ static int desktop_file_manager_modal(void)
            g_file_manager_context_open;
 }
 
+static void desktop_animate_restore(uint32_t id);
+
 static void desktop_focus_window(uint32_t id)
 {
+    int was_minimized = window_manager_is_minimized(id);
     wm_rect_t now, before;
     uint32_t previous = window_manager_focused_id();
     int have_before = previous && previous != id &&
@@ -7073,9 +7076,26 @@ static void desktop_focus_window(uint32_t id)
         g_file_manager_context_open = 0;      /* a menu belongs to a focused window */
         g_file_manager_search_active = 0;
     }
+    if (was_minimized)
+        desktop_animate_restore(id);
     if (desktop_window_rect(id, &now) == 0)
         desktop_refresh_rects(&now, have_before ? &before : NULL);
     desktop_refresh_taskbar();
+}
+
+static uint32_t *desktop_grab(wm_rect_t *r);
+static void desktop_animate_close(uint32_t *image, const wm_rect_t *r);
+static void desktop_animate_tab(uint32_t id, uint32_t *image,
+                                const wm_rect_t *r, int restoring);
+
+static void desktop_close_terminal_gone(void)
+{
+    wm_rect_t r;
+    uint32_t *image = NULL;
+    if (desktop_window_rect(g_terminal_window_id, &r) == 0)
+        image = desktop_grab(&r);
+    window_manager_close(g_terminal_window_id);
+    desktop_animate_close(image, &r);
 }
 
 static void desktop_minimize_window(uint32_t id)
@@ -7084,8 +7104,19 @@ static void desktop_minimize_window(uint32_t id)
     uint32_t focus;
     if (id == g_file_manager_window_id && desktop_file_manager_modal())
         return;
-    if (desktop_window_rect(id, &gone) != 0 || window_manager_minimize(id) != 0)
+    wm_rect_t shot;
+    uint32_t *image = NULL;
+    if (desktop_window_rect(id, &gone) != 0)
         return;
+    shot = gone;
+    if (id == window_manager_focused_id())      /* nothing covers it */
+        image = desktop_grab(&shot);
+    if (window_manager_minimize(id) != 0) {
+        if (image)
+            kfree(image);
+        return;
+    }
+    desktop_animate_tab(id, image, &shot, 0);
     if (id == g_file_manager_window_id) {
         g_file_manager_context_open = 0;
         g_file_manager_search_active = 0;
@@ -7100,8 +7131,13 @@ static void desktop_close_window(uint32_t id)
 {
     wm_rect_t gone, next;
     uint32_t focus;
+    wm_rect_t shot;
+    uint32_t *image = NULL;
     if (desktop_window_rect(id, &gone) != 0)
         return;
+    shot = gone;
+    if (id == window_manager_focused_id())
+        image = desktop_grab(&shot);
     if (id == g_file_manager_window_id && g_file_picker_active)
         file_picker_finish(NULL);
     if (id == g_file_manager_window_id) {
@@ -7122,6 +7158,7 @@ static void desktop_close_window(uint32_t id)
         g_clock_window_id = 0;
     }
     window_manager_close(id);
+    desktop_animate_close(image, &shot);
     focus = window_manager_focused_id();
     desktop_refresh_rects(&gone, focus && desktop_window_rect(focus, &next) == 0
                                      ? &next : NULL);
@@ -8038,9 +8075,9 @@ static void desktop_menu_repaint(void)
     desktop_compose(SM_X, sm_top(), SM_W, SM_H);
 }
 
-/* ---------- window opening animation ---------- */
+/* ---------- window animations: open, close, minimize, restore ---------- */
 
-#define OPEN_ANIM_TICKS 18u             /* 180 ms */
+#define ANIM_TICKS 18u                  /* 180 ms */
 
 /* Draws one part of the desktop into `buffer` instead of the screen. */
 static void desktop_snapshot(uint32_t *buffer, const wm_rect_t *r)
@@ -8051,6 +8088,35 @@ static void desktop_snapshot(uint32_t *buffer, const wm_rect_t *r)
     framebuffer_target_end();
 }
 
+static int desktop_clip_rect(wm_rect_t *r)
+{
+    uint32_t sw = framebuffer_get_width(), sh = framebuffer_get_height();
+    if (r->x >= sw || r->y >= sh)
+        return 0;
+    if (r->x + r->w > sw) r->w = sw - r->x;
+    if (r->y + r->h > sh) r->h = sh - r->y;
+    return r->w >= 100u && r->h >= 100u && r->w <= COMP_W;
+}
+
+/* A copy of what the screen shows there now: the window that is about to go.
+ * NULL (no memory, odd size) just means no animation. */
+static uint32_t *desktop_grab(wm_rect_t *r)
+{
+    uint32_t *image, x, y;
+
+    if (!desktop_clip_rect(r))
+        return NULL;
+    image = (uint32_t *)kmalloc(r->w * r->h * 4u);
+    if (!image)
+        return NULL;
+    mouse_clear_cursor();
+    for (y = 0u; y < r->h; ++y)
+        for (x = 0u; x < r->w; ++x)
+            image[y * r->w + x] = framebuffer_get_pixel(r->x + x, r->y + y);
+    mouse_draw_cursor();
+    return image;
+}
+
 /* a * t + b * (256 - t), for each colour channel */
 static uint32_t anim_mix(uint32_t a, uint32_t b, uint32_t t)
 {
@@ -8059,64 +8125,86 @@ static uint32_t anim_mix(uint32_t a, uint32_t b, uint32_t t)
     return ((rb >> 8) & 0xFF00FFu) | ((g >> 8) & 0x00FF00u);
 }
 
-/* The window grows from 90% to its size, rising a little and fading in.
- * Both pictures are taken once; each frame only scales and mixes them, and
- * progress follows the clock, so a slow machine just shows fewer frames. */
-static void desktop_animate_open(uint32_t id)
+/* Moves the picture of a window between its place and a smaller, fainter
+ * copy centred on (tx, ty): towards the window when `appearing`, away from it
+ * otherwise. `scale0` and `alpha0` (of 256) describe that far end. Both
+ * pictures are taken once; progress follows the clock, so a slow machine just
+ * shows fewer frames. Frees `image`. */
+static void desktop_animate(uint32_t *image, const wm_rect_t *win,
+                            int32_t tx, int32_t ty, uint32_t scale0,
+                            uint32_t alpha0, int appearing)
 {
-    wm_rect_t r;
-    uint32_t *below, *full, start, elapsed, frames = 0u;
+    int32_t cx = (int32_t)(win->x + win->w / 2u);
+    int32_t cy = (int32_t)(win->y + win->h / 2u);
+    int32_t x0, y0, x1, y1;
+    uint32_t *below, start, frames = 0u;
+    wm_rect_t area;
 
-    if (window_manager_get_rect(id, &r) != 0 || r.x >= framebuffer_get_width() ||
-        r.y >= framebuffer_get_height())
-        return;
-    if (r.x + r.w > framebuffer_get_width())
-        r.w = framebuffer_get_width() - r.x;
-    if (r.y + r.h > framebuffer_get_height())
-        r.h = framebuffer_get_height() - r.y;
-    if (r.w < 100u || r.h < 100u || r.w > COMP_W)
-        return;
-    below = (uint32_t *)kmalloc(r.w * r.h * 4u);
-    full = (uint32_t *)kmalloc(r.w * r.h * 4u);
-    if (below && full) {                /* no memory: it just appears */
-        desktop_snapshot(full, &r);
-        g_anim_hidden_id = id;
-        desktop_snapshot(below, &r);
-        g_anim_hidden_id = 0u;
+    /* everything the picture can cross */
+    x0 = tx - (int32_t)(win->w * scale0 / 512u) - 1;
+    y0 = ty - (int32_t)(win->h * scale0 / 512u) - 1;
+    x1 = tx + (int32_t)(win->w * scale0 / 512u) + 1;
+    y1 = ty + (int32_t)(win->h * scale0 / 512u) + 1;
+    if ((int32_t)win->x < x0) x0 = (int32_t)win->x;
+    if ((int32_t)win->y < y0) y0 = (int32_t)win->y;
+    if ((int32_t)(win->x + win->w) > x1) x1 = (int32_t)(win->x + win->w);
+    if ((int32_t)(win->y + win->h) > y1) y1 = (int32_t)(win->y + win->h);
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    area.x = (uint32_t)x0;
+    area.y = (uint32_t)y0;
+    area.w = (uint32_t)(x1 - x0);
+    area.h = (uint32_t)(y1 - y0);
 
+    below = desktop_clip_rect(&area)
+            ? (uint32_t *)kmalloc(area.w * area.h * 4u) : NULL;
+    if (below) {
+        desktop_snapshot(below, &area);
         start = pit_get_ticks();
-        do {
-            uint32_t p, e, sw, sh, ox, oy, row, col, by, flags;
+        for (;;) {
+            uint32_t elapsed = pit_get_ticks() - start, t, p, scale, alpha;
+            uint32_t sw, sh, by, flags;
+            int32_t left, top;
 
-            elapsed = pit_get_ticks() - start;
             /* the frame limit guards against a clock that stands still */
-            if (elapsed >= OPEN_ANIM_TICKS || ++frames > 40u)
+            if (elapsed >= ANIM_TICKS || ++frames > 40u)
                 break;
-            p = (elapsed + 2u) * 256u / (OPEN_ANIM_TICKS + 2u);
-            e = 256u - (256u - p) * (256u - p) / 256u;      /* ease out */
-            sw = r.w * (230u + 26u * e / 256u) / 256u;
-            sh = r.h * (230u + 26u * e / 256u) / 256u;
-            ox = (r.w - sw) / 2u;
-            oy = (r.h - sh) / 2u + 12u * (256u - e) / 256u;
+            t = (elapsed + 2u) * 256u / (ANIM_TICKS + 2u);
+            /* p: 256 = the window as it is. Fast at first, then settling. */
+            p = 256u - (256u - t) * (256u - t) / 256u;
+            if (!appearing)
+                p = 256u - p;
+            scale = scale0 + (256u - scale0) * p / 256u;
+            alpha = alpha0 + (256u - alpha0) * p / 256u;
+            sw = win->w * scale / 256u;
+            sh = win->h * scale / 256u;
+            if (!sw || !sh)
+                break;
+            left = tx + (cx - tx) * (int32_t)p / 256 - (int32_t)(sw / 2u) - x0;
+            top = ty + (cy - ty) * (int32_t)p / 256 - (int32_t)(sh / 2u) - y0;
 
-            for (by = 0u; by < r.h; by += COMP_H) {
-                uint32_t bh = r.h - by < COMP_H ? r.h - by : COMP_H;
+            for (by = 0u; by < area.h; by += COMP_H) {
+                uint32_t bh = area.h - by < COMP_H ? area.h - by : COMP_H;
+                uint32_t row, col;
                 for (row = 0u; row < bh; ++row) {
-                    uint32_t y = by + row;
-                    uint32_t *out = g_comp + row * r.w;
-                    const uint32_t *bg = below + y * r.w;
+                    int32_t y = (int32_t)(by + row);
+                    uint32_t *out = g_comp + row * area.w;
+                    const uint32_t *bg = below + (uint32_t)y * area.w;
 
-                    for (col = 0u; col < r.w; ++col)
+                    for (col = 0u; col < area.w; ++col)
                         out[col] = bg[col];
-                    if (y >= oy && y < oy + sh) {
-                        const uint32_t *src = full + (y - oy) * r.h / sh * r.w;
-                        uint32_t fx = 0u, step = (r.w << 16) / sw;
-                        for (col = 0u; col < sw; ++col, fx += step)
-                            out[ox + col] = anim_mix(src[fx >> 16],
-                                                     out[ox + col], e);
+                    if (y >= top && y < top + (int32_t)sh) {
+                        const uint32_t *src = image +
+                            (uint32_t)(y - top) * win->h / sh * win->w;
+                        uint32_t fx = 0u, step = (win->w << 16) / sw;
+                        int32_t at = left;
+                        for (col = 0u; col < sw; ++col, fx += step, ++at)
+                            if (at >= 0 && at < (int32_t)area.w)
+                                out[at] = anim_mix(src[fx >> 16], out[at],
+                                                   alpha);
                     }
                 }
-                framebuffer_target_begin(g_comp, r.x, r.y + by, r.w, bh);
+                framebuffer_target_begin(g_comp, area.x, area.y + by, area.w, bh);
                 DESKTOP_IRQ_SAVE(flags);
                 mouse_clear_cursor();
                 framebuffer_target_present();
@@ -8124,12 +8212,68 @@ static void desktop_animate_open(uint32_t id)
                 DESKTOP_IRQ_RESTORE(flags);
                 framebuffer_target_end();
             }
-        } while (1);
-    }
-    if (below)
+        }
         kfree(below);
-    if (full)
-        kfree(full);
+    }
+    kfree(image);
+}
+
+/* grow from 90% and fade in, rising a little */
+static void desktop_animate_open(uint32_t id)
+{
+    wm_rect_t r;
+    uint32_t *image;
+
+    if (window_manager_get_rect(id, &r) != 0 || !desktop_clip_rect(&r))
+        return;
+    image = (uint32_t *)kmalloc(r.w * r.h * 4u);
+    if (!image)
+        return;
+    desktop_snapshot(image, &r);
+    g_anim_hidden_id = id;
+    desktop_animate(image, &r, (int32_t)(r.x + r.w / 2u),
+                    (int32_t)(r.y + r.h / 2u) + 12, 230u, 0u, 1);
+    g_anim_hidden_id = 0u;
+}
+
+/* shrink a little and fade out; `image` was grabbed before the close */
+static void desktop_animate_close(uint32_t *image, const wm_rect_t *r)
+{
+    if (image)
+        desktop_animate(image, r, (int32_t)(r->x + r->w / 2u),
+                        (int32_t)(r->y + r->h / 2u) + 12, 220u, 0u, 0);
+}
+
+/* into its tab on the top bar, or back out of it */
+static void desktop_animate_tab(uint32_t id, uint32_t *image,
+                                const wm_rect_t *r, int restoring)
+{
+    uint32_t tx, ty;
+
+    if (!image)
+        return;
+    if (!window_manager_tab_center(id, &tx, &ty)) {
+        kfree(image);
+        return;
+    }
+    desktop_animate(image, r, (int32_t)tx, (int32_t)ty, 20u, 64u, restoring);
+}
+
+/* a window coming back from the top bar */
+static void desktop_animate_restore(uint32_t id)
+{
+    wm_rect_t r;
+    uint32_t *image;
+
+    if (window_manager_get_rect(id, &r) != 0 || !desktop_clip_rect(&r))
+        return;
+    image = (uint32_t *)kmalloc(r.w * r.h * 4u);
+    if (!image)
+        return;
+    desktop_snapshot(image, &r);
+    g_anim_hidden_id = id;
+    desktop_animate_tab(id, image, &r, 1);
+    g_anim_hidden_id = 0u;
 }
 
 /* app: position in the dock and in the start menu */
@@ -8750,7 +8894,7 @@ void desktop_gui_poll(void)
         if (terminal_app_is_open()) {
             desktop_draw_terminal();
         } else {
-            window_manager_close(g_terminal_window_id);
+            desktop_close_terminal_gone();
             g_terminal_window_id = 0;
             desktop_redraw_windows();
         }
@@ -9198,7 +9342,7 @@ void desktop_gui_handle_key(char key)
         else if (terminal_app_is_open())
             desktop_redraw_windows();
         else {
-            window_manager_close(g_terminal_window_id);
+            desktop_close_terminal_gone();
             g_terminal_window_id = 0;
             desktop_redraw_windows();
         }

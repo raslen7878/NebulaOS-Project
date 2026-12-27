@@ -706,6 +706,7 @@ void window_manager_draw_taskbar(void)
                            win->type == WM_WINDOW_CALCULATOR ? "calculator" :
                            win->type == WM_WINDOW_DOCS ? "docs" :
                            win->type == WM_WINDOW_CLOCK ? "clock" :
+                           win->type == WM_WINDOW_SETTINGS ? "settings" :
                            (uint32_t)win->type >= 64u ? "window" : "terminal";
         g_tab_x[i] = x;
         g_tab_w[i] = w;

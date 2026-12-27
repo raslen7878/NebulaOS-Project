@@ -1,4 +1,5 @@
 #include "../include/notify.h"
+#include "../include/settings.h"
 #include "../include/framebuffer.h"
 #include "../include/multiboot.h"
 #include "../include/serial.h"
@@ -1343,7 +1344,7 @@ static void th_clock_widget(const rtc_time_t *t)
                 th_blend(x + i, y + j, framebuffer_color(190u, 130u, 255u), 150u);
         }
 
-    p = th_put2(text, t->hour);
+    p = th_put2(text, (uint32_t)settings_hour(t->hour));
     *p++ = ':';
     p = th_put2(p, t->minute);
     *p = '\0';
@@ -1353,6 +1354,8 @@ static void th_clock_widget(const rtc_time_t *t)
 
     th_date_text(t, 1, text);
     th_text(x + 20u, y + h - 30u, text, 0, white);
+    if (g_settings.hour12)
+        th_text(cx + 8u, y + 20u, t->hour < 12 ? "AM" : "PM", 1, white);
 }
 
 /* Top bar and floating dock. */
@@ -1415,8 +1418,8 @@ static void th_notification(uint32_t x, uint32_t y, uint32_t w,
     uint32_t faded = framebuffer_color(168u, 156u, 210u);
     char when[6];
 
-    when[0] = (char)('0' + n->hour / 10u % 10u);
-    when[1] = (char)('0' + n->hour % 10u);
+    when[0] = (char)('0' + settings_hour(n->hour) / 10);
+    when[1] = (char)('0' + settings_hour(n->hour) % 10);
     when[2] = ':';
     when[3] = (char)('0' + n->minute / 10u % 10u);
     when[4] = (char)('0' + n->minute % 10u);
@@ -1546,9 +1549,11 @@ void framebuffer_draw_desktop_shell(void)
         for (p = text; *p; ++p)
             ;
         p = th_put(p, "   ");
-        p = th_put2(p, now.hour);
+        p = th_put2(p, (uint32_t)settings_hour(now.hour));
         *p++ = ':';
         p = th_put2(p, now.minute);
+        if (g_settings.hour12)
+            p = th_put(p, now.hour < 12 ? " AM" : " PM");
         *p = '\0';
         tw = th_text_width(text, 1);
         th_text(width > tw + 52u ? width - tw - 52u : 4u,

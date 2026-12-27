@@ -20,6 +20,8 @@
 #include "../include/wallpaper.h"
 #include "../include/sysstat.h"
 #include "../include/notify.h"
+#include "../include/settings.h"
+#include "../apps/settings/settings.h"
 #include "../include/system.h"
 #include "../include/io.h"
 #include "../include/rtc.h"
@@ -71,6 +73,8 @@ static uint32_t g_terminal_window_id;
 static uint32_t g_calc_window_id;
 static uint32_t g_docs_window_id;
 static uint32_t g_clock_window_id;
+static uint32_t g_settings_window_id;
+static int g_settings_page;
 static clock_app_t g_clock;
 static int g_clock_last_sec = -1;
 static int g_file_manager_search_active;
@@ -6208,6 +6212,7 @@ static void desktop_draw_switcher(void)
                win.type == WM_WINDOW_CALCULATOR ? "calculator" :
                win.type == WM_WINDOW_DOCS ? "docs" :
                win.type == WM_WINDOW_CLOCK ? "clock" :
+               win.type == WM_WINDOW_SETTINGS ? "settings" :
                (uint32_t)win.type >= API_WINDOW_BASE ? "window" : "terminal";
         gui_box(x, y, cw, SWITCH_CARD_H, 9u, selected ? C_ACCENT : C_LINE,
                 selected ? C_SELECT : C_FIELD);
@@ -6612,6 +6617,8 @@ static void desktop_open_clock_window(void)
 static void desktop_compose(uint32_t x, uint32_t y, uint32_t w, uint32_t h);
 static void desktop_redraw_windows(void);
 static void desktop_launch_app(uint32_t app);
+static void desktop_animate_open(uint32_t id);
+static void desktop_wallpaper_picked(const char *path, void *context);
 
 enum { NS_APP, NS_FILE, NS_DIR, NS_CALC, NS_TIMER };
 typedef struct { int kind, value; char text[200]; } ns_item_t;
@@ -6863,6 +6870,11 @@ static int desktop_api_id(uint32_t id)
     return 0;
 }
 
+static int desktop_fixed(uint32_t id)
+{
+    return id == g_settings_window_id || desktop_api_id(id);
+}
+
 static int desktop_api_focused(void)
 {
     uint32_t id = window_manager_focused_id();
@@ -6888,10 +6900,167 @@ static void desktop_draw_api_window(const wm_window_t *w)
 }
 
 /* the pop-up for the newest notification */
-#define TOAST_TICKS 500u                /* five seconds */
+#define TOAST_TICKS ((uint32_t)g_settings.popup_secs * 100u)
 #define TOAST_SLIDE 20u
 static uint32_t g_toast_start, g_toast_slide, g_notify_seen;
 static int g_toast_on;
+
+/* ---------- the Settings window ---------- */
+
+static void settings_fill_cb(int x, int y, int w, int h, int radius,
+                             unsigned c, int alpha)
+{
+    uint32_t col = gui_color((uint8_t)(c >> 16), (uint8_t)(c >> 8), (uint8_t)c);
+    if (radius > 0)
+        gui_round_rect((uint32_t)x, (uint32_t)y, (uint32_t)w, (uint32_t)h,
+                       (uint32_t)radius, col);
+    else if (alpha >= 255)
+        gui_fill((uint32_t)x, (uint32_t)y, (uint32_t)w, (uint32_t)h, col);
+    else
+        gui_blend_rect((uint32_t)x, (uint32_t)y, (uint32_t)w, (uint32_t)h,
+                       col, (uint32_t)alpha);
+}
+
+static void settings_text_cb(int x, int y, int max, const char *s, unsigned c,
+                             int bold)
+{
+    gui_text((uint32_t)x, (uint32_t)y, s, (uint32_t)max, bold,
+             gui_color((uint8_t)(c >> 16), (uint8_t)(c >> 8), (uint8_t)c));
+}
+
+static void settings_icon_cb(const char *name, int x, int y, int w, int h)
+{
+    (void)icon_draw_named(name, (uint32_t)x, (uint32_t)y, (uint32_t)w,
+                          (uint32_t)h);
+}
+
+static char *settings_two(char *p, int v)
+{
+    *p++ = (char)('0' + v / 10 % 10);
+    *p++ = (char)('0' + v % 10);
+    return p;
+}
+
+static void desktop_settings_draw(const wm_window_t *win)
+{
+    const settings_gfx_t gfx = { settings_fill_cb, settings_text_cb,
+                                 clock_width_cb, settings_icon_cb };
+    const sysstat_t *stat = sysstat_get();
+    settings_info_t info;
+    rtc_time_t t;
+    char time[12], date[12], *p;
+
+    rtc_read(&t);
+    p = settings_two(time, settings_hour(t.hour));
+    *p++ = ':';
+    p = settings_two(p, t.minute);
+    if (g_settings.hour12) {
+        *p++ = ' ';
+        *p++ = t.hour < 12 ? 'A' : 'P';
+        *p++ = 'M';
+    }
+    *p = '\0';
+    p = settings_two(date, t.day);
+    *p++ = '/';
+    p = settings_two(p, t.month);
+    *p++ = '/';
+    p = settings_two(p, t.year / 100);
+    p = settings_two(p, t.year % 100);
+    *p = '\0';
+
+    info.user = "Raslen";
+    info.time = time;
+    info.date = date;
+    info.cpu = stat->cpu;
+    info.ram = stat->ram;
+    info.disk = stat->disk;
+    info.disk_in_ram = stat->disk_in_ram;
+    info.screen_w = (int)framebuffer_get_width();
+    info.screen_h = (int)framebuffer_get_height();
+    info.notifications = (int)notify_count();
+    settings_app_draw(g_settings_page, &info, &gfx, (int)win->x, (int)win->y);
+    gui_text(win->x + win->w - WM_CLOSE_W - 24u, win->y + 12u, "_", 12u, 1,
+             C_MUTED);
+    gui_cross(win->x + win->w - 24u, win->y + 16u, C_TEXT);
+}
+
+static int desktop_settings_focused(void)
+{
+    return g_settings_window_id &&
+           window_manager_focused_id() == g_settings_window_id &&
+           !window_manager_is_minimized(g_settings_window_id);
+}
+
+static void desktop_open_settings_window(void)
+{
+    uint32_t before = window_manager_count();
+    wm_rect_t r;
+
+    if (!g_window_manager_initialized) {
+        window_manager_init();
+        g_window_manager_initialized = 1;
+    }
+    g_settings_window_id = window_manager_open(WM_WINDOW_SETTINGS, "Settings");
+    if (!g_settings_window_id)
+        return;
+    if (window_manager_get_rect(g_settings_window_id, &r) == 0 && !r.w) {
+        g_settings_page = SETTINGS_HOME;
+        (void)window_manager_set_rect(g_settings_window_id,
+            (framebuffer_get_width() - SETTINGS_W) / 2u, 78u,
+            SETTINGS_W, SETTINGS_H);
+        (void)window_manager_set_min_size(g_settings_window_id,
+                                          SETTINGS_W, SETTINGS_H);
+    }
+    if (window_manager_count() > before)
+        desktop_animate_open(g_settings_window_id);
+    desktop_redraw_windows();
+}
+
+static void desktop_settings_click(uint32_t x, uint32_t y)
+{
+    wm_rect_t r;
+    settings_action_t action;
+
+    if (window_manager_get_rect(g_settings_window_id, &r) != 0)
+        return;
+    action = settings_app_click(&g_settings_page, (int)(x - r.x),
+                                (int)(y - r.y));
+    if (action == SETTINGS_REDRAW) {
+        desktop_refresh_rects(&r, NULL);
+    } else if (action == SETTINGS_CHANGED) {
+        settings_save();
+        desktop_redraw_windows();
+    } else if (action == SETTINGS_CLEAR_NOTIFY) {
+        notify_clear();
+        desktop_redraw_windows();
+    } else if (action == SETTINGS_OPEN_CLOCK) {
+        desktop_launch_app(6u);
+    } else if (action == SETTINGS_DEFAULT_WALLPAPER) {
+        wallpaper_clear();
+        (void)wallpaper_save_config();
+        desktop_redraw_windows();
+    } else if (action == SETTINGS_PICK_WALLPAPER) {
+        if (desktop_file_picker_open("/home/Pictures",
+                                     desktop_wallpaper_picked, NULL) < 0)
+            desktop_redraw_windows();
+    }
+}
+
+/* darkens what is behind a window, as much as the user asked for */
+static void desktop_window_shade(const wm_window_t *w)
+{
+    static const uint32_t level[3] = { 0u, 150u, 228u };
+    const uint32_t r = 10u;
+    if (!level[g_settings.clarity] || w->w < 2u * r || w->h < 2u * r ||
+        w->type == WM_WINDOW_SETTINGS || !framebuffer_visible(w->x, w->y, w->w, w->h))
+        return;
+    gui_blend_rect(w->x + r, w->y, w->w - 2u * r, r,
+                   gui_color(10u, 6u, 26u), level[g_settings.clarity]);
+    gui_blend_rect(w->x, w->y + r, w->w, w->h - 2u * r,
+                   gui_color(10u, 6u, 26u), level[g_settings.clarity]);
+    gui_blend_rect(w->x + r, w->y + w->h - r, w->w - 2u * r, r,
+                   gui_color(10u, 6u, 26u), level[g_settings.clarity]);
+}
 
 static void desktop_draw_windows(void)
 {
@@ -6901,7 +7070,10 @@ static void desktop_draw_windows(void)
         if (window_manager_get_at(i, &window) < 0 || window.minimized ||
             (g_anim_hidden_id && window.id == g_anim_hidden_id))
             continue;
-        if (window.type == WM_WINDOW_FILES && g_file_manager_open) {
+        desktop_window_shade(&window);
+        if (window.type == WM_WINDOW_SETTINGS && g_settings_window_id) {
+            desktop_settings_draw(&window);
+        } else if (window.type == WM_WINDOW_FILES && g_file_manager_open) {
             file_manager_render();
             desktop_draw_grip(window.id);
         } else if (window.type == WM_WINDOW_TERMINAL && terminal_app_is_open()) {
@@ -6999,7 +7171,7 @@ static void desktop_notify_tick(void)
         return;                         /* shown when the app is closed */
     if (notify_serial() != g_notify_seen) {
         g_notify_seen = notify_serial();
-        g_toast_on = notify_count() != 0u;
+        g_toast_on = g_settings.popups && notify_count() != 0u;
         g_toast_start = tick;
         g_toast_slide = 280u;
         drawn = tick - 100u;
@@ -7296,6 +7468,8 @@ static void desktop_close_window(uint32_t id)
         g_docs_window_id = 0;
     } else if (id == g_clock_window_id) {
         g_clock_window_id = 0;
+    } else if (id == g_settings_window_id) {
+        g_settings_window_id = 0;
     }
     window_manager_close(id);
     desktop_animate_close(image, &shot);
@@ -7340,7 +7514,7 @@ static int desktop_handle_window_click(uint32_t x, uint32_t y)
         uint32_t now = pit_get_ticks();
         /* two clicks on the title bar within 400 ms (the timer runs at
          * 100 Hz) maximize the window, or bring it back */
-        if (id != g_calc_window_id && id != g_docs_window_id && id != g_clock_window_id && !desktop_api_id(id) && id == g_last_title_id && now - g_last_title_tick <= 40u &&
+        if (id != g_calc_window_id && id != g_docs_window_id && id != g_clock_window_id && !desktop_fixed(id) && id == g_last_title_id && now - g_last_title_tick <= 40u &&
             (x > g_last_title_x ? x - g_last_title_x : g_last_title_x - x) <= 6u &&
             (y > g_last_title_y ? y - g_last_title_y : g_last_title_y - y) <= 6u) {
             wm_rect_t before, after;
@@ -7359,7 +7533,7 @@ static int desktop_handle_window_click(uint32_t x, uint32_t y)
         (void)window_manager_begin_drag(id, x, y);
         return 1;
     }
-    if (id != g_calc_window_id && id != g_docs_window_id && id != g_clock_window_id && !desktop_api_id(id) && window_manager_hit_is_resize(hit)) {
+    if (id != g_calc_window_id && id != g_docs_window_id && id != g_clock_window_id && !desktop_fixed(id) && window_manager_hit_is_resize(hit)) {
         (void)window_manager_begin_resize(id, hit, x, y);
         return 1;
     }
@@ -7383,7 +7557,7 @@ static void desktop_update_cursor_shape(void)
             hit = window_manager_hit_test((uint32_t)mx, (uint32_t)my, &id);
             if (!window_manager_hit_is_resize(hit))
                 hit = WM_HIT_NONE;
-            else if (id == g_calc_window_id || id == g_docs_window_id || id == g_clock_window_id || desktop_api_id(id) ||
+            else if (id == g_calc_window_id || id == g_docs_window_id || id == g_clock_window_id || desktop_fixed(id) ||
                      id != window_manager_focused_id() ||
                      (id == g_file_manager_window_id &&
                       desktop_file_manager_modal()))
@@ -7408,7 +7582,7 @@ static void desktop_update_cursor_shape(void)
 /* show or hide the snap preview when the pointer enters/leaves an edge zone */
 static void desktop_update_snap_preview(uint32_t id, uint32_t mx, uint32_t my)
 {
-    wm_snap_t zone = id == g_calc_window_id || id == g_docs_window_id || id == g_clock_window_id || desktop_api_id(id) ?
+    wm_snap_t zone = id == g_calc_window_id || id == g_docs_window_id || id == g_clock_window_id || desktop_fixed(id) ?
         WM_SNAP_NONE : window_manager_snap_zone(id, mx, my);
     wm_rect_t old_rect, new_rect;
     int had_old = g_snap_zone != WM_SNAP_NONE &&
@@ -7558,7 +7732,7 @@ static void desktop_open_file_manager_window(void)
         g_window_manager_initialized = 1;
     }
     g_file_manager_open = 1;
-    g_file_manager_animation_active = 1;
+    g_file_manager_animation_active = g_settings.animations;
     g_file_manager_animation_start = pit_get_ticks();
     g_file_manager_animation_last_frame = g_file_manager_animation_start;
     g_file_manager_window_id = window_manager_open(WM_WINDOW_FILES, "Files");
@@ -7604,6 +7778,14 @@ static void file_manager_set_wallpaper(const char *path)
                                       "Not a valid image");
     if (wallpaper_active() == 0)
         file_manager_redraw_background();   /* the failed decode cleared it */
+}
+
+static void desktop_wallpaper_picked(const char *path, void *context)
+{
+    (void)context;
+    if (path)
+        file_manager_set_wallpaper(path);
+    desktop_redraw_windows();
 }
 
 int desktop_open_file_manager_at(const char *path)
@@ -8280,6 +8462,11 @@ static void desktop_animate(uint32_t *image, const wm_rect_t *win,
     uint32_t *below, start, frames = 0u;
     wm_rect_t area;
 
+    if (!g_settings.animations) {
+        kfree(image);
+        return;
+    }
+
     /* everything the picture can cross */
     x0 = tx - (int32_t)(win->w * scale0 / 512u) - 1;
     y0 = ty - (int32_t)(win->h * scale0 / 512u) - 1;
@@ -8544,8 +8731,15 @@ static int sm_app_at(uint32_t px, uint32_t py)
     return -1;
 }
 
+static void desktop_open_settings_window(void);
+
 static void sm_set_page(uint32_t page)
 {
+    if (page == SM_SETTINGS) {
+        desktop_menu_show(0);
+        desktop_open_settings_window();
+        return;
+    }
     g_menu_page = page;
     g_menu_query_len = 0u;
     g_menu_query[0] = '\0';
@@ -8786,6 +8980,7 @@ void desktop_gui_poll(void)
             }
             nebula_ensure_system_dirs();
             (void)wallpaper_load_config();
+            settings_load();
             sm_fav_load();
             desktop_notify("launcher", "Welcome, Raslen", "NebulaOS is ready");
             /* the boot screen has no desktop icons yet: compose it once */
@@ -8896,7 +9091,7 @@ void desktop_gui_poll(void)
         }
         if (g_viewer_open || notes_is_open() || image_viewer_is_open() ||
             desktop_calculator_focused() || desktop_docs_focused() ||
-            desktop_clock_focused() ||
+            desktop_clock_focused() || desktop_settings_focused() ||
             (terminal_app_is_open() &&
              window_manager_focused_type() == WM_WINDOW_TERMINAL)) {
             mouse_draw_cursor();
@@ -9100,6 +9295,16 @@ void desktop_gui_poll(void)
                                      (int)click_x, (int)click_y);
                 desktop_redraw_windows();
             }
+            mouse_draw_cursor();
+            return;
+        }
+    }
+    if (desktop_settings_focused()) {
+        uint32_t hit_id;
+        if (window_manager_hit_test((uint32_t)click_x, (uint32_t)click_y,
+                                    &hit_id) != WM_HIT_NONE &&
+            hit_id == g_settings_window_id) {
+            desktop_settings_click((uint32_t)click_x, (uint32_t)click_y);
             mouse_draw_cursor();
             return;
         }
@@ -9466,6 +9671,7 @@ int desktop_gui_wants_keyboard(void)
            g_viewer_open || notes_is_open() || image_viewer_is_open() ||
            desktop_calculator_focused() || desktop_docs_focused() ||
             desktop_clock_focused() || desktop_api_focused() ||
+            desktop_settings_focused() ||
            g_file_manager_search_active ||
            (g_file_manager_create_kind >= 1 && g_file_manager_create_kind <= 4) ||
            g_file_manager_create_kind == 6;
@@ -9549,6 +9755,13 @@ void desktop_gui_handle_key(char key)
             desktop_close_window(window_manager_focused_id());
         else if (window_key_widgets((nebula_u32)window_manager_focused_type(), key))
             desktop_redraw_windows();
+        mouse_draw_cursor();
+        return;
+    }
+    if (desktop_settings_focused()) {
+        mouse_clear_cursor();
+        if (key == 27)
+            desktop_close_window(g_settings_window_id);
         mouse_draw_cursor();
         return;
     }

@@ -81,6 +81,8 @@ CORE_OBJS += $(BUILD_DIR)/clock.o
 CORE_OBJS += $(BUILD_DIR)/docs.o
 CORE_OBJS += $(BUILD_DIR)/sysstat.o
 CORE_OBJS += $(BUILD_DIR)/notify.o
+CORE_OBJS += $(BUILD_DIR)/settings.o
+CORE_OBJS += $(BUILD_DIR)/settings_app.o
 CORE_OBJS += $(BUILD_DIR)/thumbnail.o
 CORE_OBJS += $(BUILD_DIR)/image_viewer.o
 CORE_OBJS += $(BUILD_DIR)/window_manager.o
@@ -301,6 +303,12 @@ $(BUILD_DIR)/sysstat.o: core/sysstat.c include/sysstat.h include/fatfs.h include
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD_DIR)/notify.o: core/notify.c include/notify.h | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/settings.o: core/settings.c include/settings.h include/fs.h | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/settings_app.o: apps/settings/settings_app.c apps/settings/settings.h include/settings.h | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD_DIR)/docs.o: apps/docs/docs.c apps/docs/docs.h include/ui_font.h | $(BUILD_DIR)

@@ -317,6 +317,8 @@ static int stream_reset(uint32_t sd)
 static volatile int g_state;               /* HDA_IDLE / PLAYING / PAUSED */
 static uint32_t g_sd, g_data_bytes, g_rate;
 
+static uint32_t g_base, g_total, g_pcm_addr, g_tail;   /* for seeking */
+
 static void hda_tick(uint32_t ticks)
 {
     (void)ticks;
@@ -331,11 +333,11 @@ int hda_state(void) { return g_state; }
 /* seconds played and song length */
 void hda_progress(uint32_t *pos, uint32_t *len)
 {
-    uint32_t bytes = g_state == HDA_IDLE ? 0 : rd32(g_sd + SD_LPIB);
-    if (bytes > g_data_bytes)
-        bytes = g_data_bytes;
+    uint32_t bytes = g_state == HDA_IDLE ? 0 : g_base + rd32(g_sd + SD_LPIB);
+    if (bytes > g_total)
+        bytes = g_total;
     *pos = g_rate ? bytes / (g_rate * 4u) : 0;
-    *len = g_rate ? g_data_bytes / (g_rate * 4u) : 0;
+    *len = g_rate ? g_total / (g_rate * 4u) : 0;
 }
 
 /* 0..100 on the DAC amplifiers; 100 = 0 dB */
@@ -380,6 +382,8 @@ void hda_resume(void)
 
 /* pcm: 16-bit stereo, identity mapped, data_bytes of sound followed by
  * tail_bytes of silence (both multiples of 128). Returns at once. */
+static int g_seeking;
+
 int hda_start(uint32_t rate, const void *pcm, uint32_t data_bytes, uint32_t tail_bytes)
 {
     uint32_t i, sd;
@@ -415,8 +419,31 @@ int hda_start(uint32_t rate, const void *pcm, uint32_t data_bytes, uint32_t tail
     wr8(sd + SD_CTL + 2, STREAM_TAG << 4);
     g_sd = sd;
     g_data_bytes = data_bytes;
+    if (!g_seeking) {
+        g_pcm_addr = (uint32_t)pcm;
+        g_total = data_bytes;
+        g_tail = tail_bytes;
+        g_base = 0;
+    }
     g_rate = rate;
     wr8(sd + SD_CTL, 2);                   /* RUN */
     g_state = HDA_PLAYING;
     return 0;
+}
+
+/* jump to `second`: restart the stream further into the same buffer */
+void hda_seek(uint32_t second)
+{
+    uint32_t off = (second * g_rate * 4u) & ~127u;
+    int was = g_state;
+
+    if (was == HDA_IDLE || off >= g_total)
+        return;
+    g_seeking = 1;
+    if (hda_start(g_rate, (const void *)(g_pcm_addr + off), g_total - off, g_tail) == 0) {
+        g_base = off;
+        if (was == HDA_PAUSED)
+            hda_pause();
+    }
+    g_seeking = 0;
 }

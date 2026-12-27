@@ -52,6 +52,29 @@ static void disc(int cx, int cy, int r, uint32_t c)
     }
 }
 
+/* rectangle with rounded corners, window coordinates */
+static void round_rect(int x, int y, int w, int h, int r, uint32_t c)
+{
+    int i, dx;
+    for (i = 0; i < r; i++) {
+        for (dx = 0; (r - dx) * (r - dx) + (r - i) * (r - i) > r * r; dx++) ;
+        rect(x + dx, y + i, w - 2 * dx, 1, c);
+        rect(x + dx, y + h - 1 - i, w - 2 * dx, 1, c);
+    }
+    rect(x, y + r, w, h - 2 * r, c);
+}
+
+/* gradient and stars behind the window */
+static void backdrop(void)
+{
+    int w = framebuffer_get_width(), h = framebuffer_get_height(), y, i;
+    for (y = 0; y < h; y += 4)
+        framebuffer_fill_rect(0, y, w, 4, C(4 + y * 40 / h, 2, 24 + y * 90 / h));
+    for (i = 0; i < 180; i++)
+        framebuffer_fill_rect((i * 7919u) % w, (i * 4013u + i * i * 31u) % h,
+                              1 + (i % 9 == 0), 1 + (i % 9 == 0), C(190, 170, 255));
+}
+
 static void mmss(uint32_t sec, char *o)
 {
     o[0] = '0' + sec / 600 % 10; o[1] = '0' + sec / 60 % 10; o[2] = ':';
@@ -77,28 +100,27 @@ static void scan(void)
 static void draw_frame(void)
 {
     int i, y;
-    framebuffer_clear(C(6,2,20));
-    rect(0, 0, 960, 600, BG);
-    rect(0, 0, 960, 2, ACC); rect(0, 598, 960, 2, ACC);
-    rect(0, 0, 2, 600, ACC); rect(958, 0, 2, 600, ACC);
+    backdrop();
+    round_rect(-2, -2, 964, 604, 18, ACC);
+    round_rect(0, 0, 960, 600, 16, BG);
     text(24, 18, "Nebula Player", 2, INK);
     rect(2, 52, 956, 1, DIM);
-    rect(14, 70, 150, 40, ACC);
+    round_rect(14, 70, 150, 40, 10, ACC);
     text(28, 82, "Now Playing", 1, INK);
     text(28, 134, "Library", 1, GREY);
     text(24, 520, "NebulaOS", 2, INK);
     text(24, 546, "Beyond Limits", 1, GREY);
     /* cover art: planet with a ring */
-    rect(190, 74, 220, 220, PANEL);
+    round_rect(190, 74, 220, 220, 14, PANEL);
     disc(300, 180, 62, C(70,25,170));
     disc(286, 166, 40, C(92,40,205));
     rect(214, 184, 172, 5, C(200,120,255));
     /* playlist */
-    rect(694, 70, 250, 430, PANEL);
+    round_rect(694, 70, 250, 430, 14, PANEL);
     text(710, 86, "Playlist", 2, INK);
     for (i = 0; i < g_n; i++) {
         y = 122 + i * 23;
-        if (i == g_cur) rect(700, y - 5, 238, 22, ACC);
+        if (i == g_cur) round_rect(700, y - 5, 238, 22, 6, ACC);
         text(712, y, g_songs[i] + 1, 1, i == g_cur ? INK : GREY);
     }
     text(920, 18, "X", 2, INK);
@@ -139,7 +161,7 @@ static void draw_status(void)
         int h = st == HDA_PLAYING ? 8 + (int)((pos * 37u + i * 29u) % 64u) : 6;
         rect(440 + i * 10, 268 - h, 6, h, ACC);
     }
-    rect(190, 455, 480, 40, PANEL);
+    round_rect(190, 455, 480, 40, 10, PANEL);
     text(204, 471, "Volume", 1, GREY);
     rect(280, 473, 300, 5, DIM);
     rect(280, 473, g_vol * 3, 5, ACC);
@@ -182,6 +204,12 @@ static char click_key(int x, int y)
     if (inside(x, y, 270, 463, 320, 24)) {     /* volume bar */
         g_vol = x < 280 ? 0 : x > 580 ? 100 : (x - 280) / 3;
         hda_set_volume(g_vol);
+        return 'v';
+    }
+    if (inside(x, y, 190, 328, 480, 22)) {     /* progress bar: seek */
+        uint32_t pos, len;
+        hda_progress(&pos, &len);
+        hda_seek((uint32_t)(x - 190) * len / 480u);
         return 'v';
     }
     for (i = 0; i < g_n; i++)

@@ -10,6 +10,7 @@ void hda_stop(void);
 int hda_state(void);
 void hda_progress(uint32_t *pos, uint32_t *len);
 void hda_set_volume(int percent);
+void hda_seek(uint32_t second);
 int player_run(void);     /* -1: no framebuffer */
 int wav_play(const char *path);   /* 16-bit PCM, mono/stereo, 44.1 or 48 kHz */
 void wav_stop(void);              /* stop and free the song */

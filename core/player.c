@@ -6,6 +6,7 @@
 #include "../include/string.h"
 #include "../include/vgacon.h"
 #include "../include/hda.h"
+#include "../include/mouse.h"
 
 #define MAX_SONGS 16
 static fs_dirent_t g_ents[64];
@@ -100,6 +101,7 @@ static void draw_frame(void)
         if (i == g_cur) rect(700, y - 5, 238, 22, ACC);
         text(712, y, g_songs[i] + 1, 1, i == g_cur ? INK : GREY);
     }
+    text(920, 18, "X", 2, INK);
     if (!g_n) text(712, 122, "No .WAV files in /", 1, GREY);
     text(440, 110, g_n ? g_songs[g_cur] + 1 : "-", 2, INK);
     text(440, 150, "NebulaOS", 1, GREY);
@@ -153,6 +155,7 @@ static void start(int i)
     g_cur = (i + g_n) % g_n;
     draw_frame();
     text(440, 300, "Loading...", 1, GREY);
+    text(920, 18, "X", 2, INK);
     if (wav_play(g_songs[g_cur]) != 0) {
         rect(440, 300, 200, 12, BG);
         text(440, 300, "Cannot play this file", 1, C(255,110,130));
@@ -162,11 +165,38 @@ static void start(int i)
     }
 }
 
+static int inside(int x, int y, int l, int t, int w, int h)
+{
+    return x >= l && y >= t && x < l + w && y < t + h;
+}
+
+/* turn a left click into the matching key, or 0 */
+static char click_key(int x, int y)
+{
+    int i;
+    x -= (int)OX; y -= (int)OY;
+    if (inside(x, y, 910, 8, 40, 36)) return 'q';
+    if (inside(x, y, 304, 394, 52, 52)) return 'p';
+    if (inside(x, y, 394, 384, 72, 72)) return ' ';
+    if (inside(x, y, 504, 394, 52, 52)) return 'n';
+    if (inside(x, y, 270, 463, 320, 24)) {     /* volume bar */
+        g_vol = x < 280 ? 0 : x > 580 ? 100 : (x - 280) / 3;
+        hda_set_volume(g_vol);
+        return 'v';
+    }
+    for (i = 0; i < g_n; i++)
+        if (inside(x, y, 700, 117 + i * 23, 238, 22)) {
+            g_cur = i;
+            return 'g';                        /* go: play this row */
+        }
+    return 0;
+}
+
 int player_run(void)
 {
     char k;
     uint32_t pos, len, shown = ~0u;
-    int st, last = -1, dirty = 1;
+    int st, last = -1, dirty = 1, mx, my, ox = -1, oy = -1;
 
     if (!framebuffer_is_available() || framebuffer_get_width() < 960 || framebuffer_get_height() < 600)
         return -1;
@@ -174,9 +204,17 @@ int player_run(void)
     OY = (framebuffer_get_height() - 600) / 2;
     scan();
     if (g_cur >= g_n) g_cur = 0;
+    mouse_clear_cursor();
     draw_frame();
+    (void)mouse_take_left_click(&mx, &my);     /* drop an old click */
     for (;;) {
-        if (kbd_getchar_nonblock(&k) > 0) {
+        k = 0;
+        mouse_poll();
+        if (mouse_take_left_click(&mx, &my))
+            k = click_key(mx, my);
+        if (k || kbd_getchar_nonblock(&k) > 0) {
+            mouse_clear_cursor();              /* lift it while drawing */
+            if (k == 'g') start(g_cur);
             if (k == 'q') break;
             if (k == ' ') {
                 if (hda_state() == HDA_PLAYING) hda_pause();
@@ -192,12 +230,21 @@ int player_run(void)
         }
         hda_progress(&pos, &len);
         st = hda_state();
+        mouse_get_position(&mx, &my);
         if (dirty || pos != shown || st != last) {
+            mouse_clear_cursor();
             draw_status();
+            mouse_draw_cursor();
             shown = pos; last = st; dirty = 0;
         }
+        else if (mx != ox || my != oy) {
+            mouse_clear_cursor();
+            mouse_draw_cursor();
+        }
+        ox = mx; oy = my;
         __asm__ volatile("hlt");
     }
+    mouse_clear_cursor();
     vgacon_clear();              /* the music keeps playing */
     return 0;
 }

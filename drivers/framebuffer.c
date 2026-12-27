@@ -1,3 +1,4 @@
+#include "../include/notify.h"
 #include "../include/framebuffer.h"
 #include "../include/multiboot.h"
 #include "../include/serial.h"
@@ -1355,6 +1356,121 @@ static void th_clock_widget(const rtc_time_t *t)
 }
 
 /* Top bar and floating dock. */
+int framebuffer_notify_card_rect(uint32_t *x, uint32_t *y,
+                                 uint32_t *w, uint32_t *h)
+{
+    uint32_t sx, sy, sw, sh;
+    if (!framebuffer_stats_widget_rect(&sx, &sy, &sw, &sh))
+        return 0;
+    *x = sx;
+    *y = sy + sh + 10u;
+    *w = sw;
+    *h = 40u + NOTIFY_MAX * 46u;
+    return 1;
+}
+
+int framebuffer_notify_toast_rect(uint32_t *x, uint32_t *y,
+                                  uint32_t *w, uint32_t *h)
+{
+    if (!g_framebuffer.available || g_framebuffer.width < 640u ||
+        g_framebuffer.height < 400u)
+        return 0;
+    *w = 290u;
+    *h = 60u;
+    *x = g_framebuffer.width - *w - 12u;
+    *y = g_framebuffer.height - 154u;
+    return 1;
+}
+
+/* text cut short with ".." when it is wider than `max` */
+static void th_text_fit(uint32_t x, uint32_t y, const char *text, int bold,
+                        uint32_t max, uint32_t color)
+{
+    char cut[52];
+    uint32_t n = 0u;
+
+    while (text[n] && n + 3u < sizeof(cut)) {
+        cut[n] = text[n];
+        ++n;
+    }
+    cut[n] = '\0';
+    if (th_text_width(cut, bold) > max) {
+        while (n) {
+            cut[n - 1u] = '.';
+            cut[n] = '.';
+            cut[n + 1u] = '\0';
+            if (th_text_width(cut, bold) <= max)
+                break;
+            --n;
+        }
+    }
+    th_text(x, y, cut, bold, color);
+}
+
+/* icon, title, message and time of one notification, in a `w` wide row */
+static void th_notification(uint32_t x, uint32_t y, uint32_t w,
+                            const notification_t *n)
+{
+    uint32_t white = framebuffer_color(240u, 236u, 255u);
+    uint32_t faded = framebuffer_color(168u, 156u, 210u);
+    char when[6];
+
+    when[0] = (char)('0' + n->hour / 10u % 10u);
+    when[1] = (char)('0' + n->hour % 10u);
+    when[2] = ':';
+    when[3] = (char)('0' + n->minute / 10u % 10u);
+    when[4] = (char)('0' + n->minute % 10u);
+    when[5] = '\0';
+    if (!icon_draw_named(n->icon, x + 12u, y + 8u, 28u, 28u))
+        th_round(x + 12u, y + 8u, 28u, 28u, 8u,
+                 framebuffer_color(150u, 90u, 255u), 255u);
+    th_text_fit(x + 50u, y + 4u, n->title, 1, w - 114u, white);
+    th_text(x + w - 14u - th_text_width(when, 0), y + 4u, when, 0, faded);
+    th_text_fit(x + 50u, y + 24u, n->body, 0, w - 64u, faded);
+}
+
+void framebuffer_draw_notify_card(void)
+{
+    uint32_t x, y, w, h, i, count = notify_count();
+    uint32_t white = framebuffer_color(240u, 236u, 255u);
+    uint32_t faded = framebuffer_color(168u, 156u, 210u);
+    uint32_t accent = framebuffer_color(190u, 150u, 255u);
+
+    if (!framebuffer_notify_card_rect(&x, &y, &w, &h))
+        return;
+    /* only as tall as what it holds */
+    h = 40u + (count ? count : 1u) * 46u;
+    if (!framebuffer_visible(x, y, w, h))
+        return;
+    th_panel(x, y, w, h, 16u);
+    th_text(x + 14u, y + 10u, "Notifications", 1, white);
+    if (!count) {
+        th_text(x + 14u, y + 50u, "No notifications", 0, faded);
+        return;
+    }
+    th_text(x + w - 14u - th_text_width("Clear", 0), y + 10u, "Clear", 0,
+            accent);
+    for (i = 0u; i < count; ++i) {
+        th_round(x + 12u, y + 34u + i * 46u, w - 24u, 1u, 0u, accent, 70u);
+        th_notification(x, y + 38u + i * 46u, w, notify_get(i));
+    }
+}
+
+void framebuffer_draw_notify_toast(uint32_t slide)
+{
+    uint32_t x, y, w, h;
+    const notification_t *n = notify_get(0u);
+
+    if (!n || !framebuffer_notify_toast_rect(&x, &y, &w, &h) ||
+        !framebuffer_visible(x, y, w, h) || slide >= w)
+        return;
+    x += slide;
+    th_round(x, y, w, h, 14u, framebuffer_color(180u, 120u, 255u), 255u);
+    th_round(x + 1u, y + 1u, w - 2u, h - 2u, 13u,
+             framebuffer_color(34u, 20u, 72u), 248u);
+    th_notification(x, y + 7u, w, n);
+}
+
 uint32_t framebuffer_tab_width(const char *name)
 {
     return 40u + th_text_width(name, 0) + 8u;

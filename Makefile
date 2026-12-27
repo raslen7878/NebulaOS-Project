@@ -80,9 +80,13 @@ CORE_OBJS += $(BUILD_DIR)/calculator.o
 CORE_OBJS += $(BUILD_DIR)/clock.o
 CORE_OBJS += $(BUILD_DIR)/docs.o
 CORE_OBJS += $(BUILD_DIR)/sysstat.o
+CORE_OBJS += $(BUILD_DIR)/notify.o
 CORE_OBJS += $(BUILD_DIR)/thumbnail.o
 CORE_OBJS += $(BUILD_DIR)/image_viewer.o
 CORE_OBJS += $(BUILD_DIR)/window_manager.o
+SDK_SRCS := $(wildcard sdk/src/c/*.c sdk/src/c/ui/*.c sdk/examples/*.c)
+SDK_OBJS := $(patsubst %.c,$(BUILD_DIR)/%.o,$(SDK_SRCS))
+CORE_OBJS += $(SDK_OBJS)
 ICON_OBJS = $(BUILD_DIR)/icon_assets.o
 CORE_OBJS += $(BUILD_DIR)/smart_power_manager.o $(BUILD_DIR)/power_monitor.o $(BUILD_DIR)/ai_math_coprocessor.o $(BUILD_DIR)/ultra_fast_data_bridge.o $(BUILD_DIR)/app_manager.o $(BUILD_DIR)/system_info.o
 CORE_OBJS += $(BUILD_DIR)/wallpaper.o
@@ -294,6 +298,9 @@ $(BUILD_DIR)/clock.o: apps/clock/clock.c apps/clock/clock.h | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD_DIR)/sysstat.o: core/sysstat.c include/sysstat.h include/fatfs.h include/vmm.h | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/notify.o: core/notify.c include/notify.h | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD_DIR)/docs.o: apps/docs/docs.c apps/docs/docs.h include/ui_font.h | $(BUILD_DIR)
@@ -639,6 +646,13 @@ help:
 
 iso: $(ELF_TARGET)
 	cp $(ELF_TARGET) iso/boot/nebula.elf
+	-bash tools/make_boot_disk.sh || rm -f iso/boot/nebula-disk.img.gz
+	-bash tools/make_boot_disk.sh || rm -f iso/boot/nebula-disk.img.gz
 	grub-mkrescue -o nebula.iso iso/
+	-bash tools/make_boot_disk.sh || rm -f iso/boot/nebula-disk.img.gz
 
 .PHONY: iso
+
+$(BUILD_DIR)/sdk/%.o: sdk/%.c | $(BUILD_DIR)
+	@mkdir -p $(dir $@)
+	gcc -Wall -Wextra -m32 -ffreestanding -fno-stack-protector -fno-builtin -nostdlib -Os -fno-pie -no-pie -fno-omit-frame-pointer -Iinclude -Isdk/include -c $< -o $@

@@ -71,6 +71,14 @@ int framebuffer_dock_set_hover(int slot);
 int framebuffer_dock_slot_at(uint32_t x, uint32_t y);
 /* Everything the dock can paint, including a magnified icon and the glow. */
 void framebuffer_dock_area(uint32_t *x, uint32_t *y, uint32_t *w, uint32_t *h);
+/* The notification card under the widgets, and the pop-up bottom right.
+ * `slide` pushes the pop-up that many pixels back towards the edge. */
+int framebuffer_notify_card_rect(uint32_t *x, uint32_t *y,
+                                 uint32_t *w, uint32_t *h);
+int framebuffer_notify_toast_rect(uint32_t *x, uint32_t *y,
+                                  uint32_t *w, uint32_t *h);
+void framebuffer_draw_notify_card(void);
+void framebuffer_draw_notify_toast(uint32_t slide);
 /* One open window on the top bar. A tab narrower than its name shows only
  * the icon. */
 uint32_t framebuffer_tab_width(const char *name);

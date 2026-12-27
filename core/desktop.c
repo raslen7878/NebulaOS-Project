@@ -19,6 +19,7 @@
 #include "../include/pit.h"
 #include "../include/wallpaper.h"
 #include "../include/sysstat.h"
+#include "../include/notify.h"
 #include "../include/system.h"
 #include "../include/io.h"
 #include "../include/rtc.h"
@@ -79,6 +80,8 @@ static int g_file_manager_selected = -1;
 
 /* multi-selection (by entry index), clipboard and the rubber band */
 #define FM_OPS_MAX 1024
+static void desktop_notify(const char *icon, const char *title,
+                           const char *body);
 #define FM_TRASH "/home/.Trash"
 /* entries shown in one folder; copy/delete/stats page through folders and have no limit */
 #define FM_LIST_MAX 8192
@@ -2742,6 +2745,8 @@ static void fm_trash_items(const char *primary)
         strcpy(g_file_manager_status, "Moved to Trash");
     else
         fm_status_count((uint32_t)ok, " items moved to Trash");
+    if (ok > 0)
+        desktop_notify("files", "Files", g_file_manager_status);
 }
 
 static void fm_restore_items(const char *primary)
@@ -3042,6 +3047,7 @@ static int file_manager_submit_action(void)
         }
         file_manager_refresh();
         strcpy(g_file_manager_status, "Trash emptied");
+        desktop_notify("files", "Trash", "Trash emptied");
         g_file_manager_create_kind = 0;
         g_file_manager_create_error[0] = '\0';
         file_manager_set_storage_status();
@@ -4568,6 +4574,7 @@ static void fm_job_finish(const char *msg)
         strcpy(g_file_manager_status, msg);
     else
         fm_zip_report(" files extracted");
+    desktop_notify("files", "Archive", g_file_manager_status);
     /* the folder next to the archive is on screen: show the new files */
     if (!g_zip_mode && strcmp(g_file_manager_path, g_job.parent) == 0)
         file_manager_refresh();
@@ -6082,6 +6089,7 @@ static void desktop_draw_backdrop(void)
         framebuffer_draw_background();
     framebuffer_draw_desktop_shell();
     window_manager_draw_taskbar();
+    framebuffer_draw_notify_card();
     /* the logo sits over the planet of the built-in wallpaper */
     if (wallpaper_active() && framebuffer_get_width() >= 800u)
         (void)icon_draw_named("brand",
@@ -6879,6 +6887,12 @@ static void desktop_draw_api_window(const wm_window_t *w)
     window_draw_widgets((nebula_u32)w->type);
 }
 
+/* the pop-up for the newest notification */
+#define TOAST_TICKS 500u                /* five seconds */
+#define TOAST_SLIDE 20u
+static uint32_t g_toast_start, g_toast_slide, g_notify_seen;
+static int g_toast_on;
+
 static void desktop_draw_windows(void)
 {
     uint32_t i;
@@ -6906,6 +6920,8 @@ static void desktop_draw_windows(void)
             desktop_clock_draw(&window);
         }
     }
+    if (g_toast_on)
+        framebuffer_draw_notify_toast(g_toast_slide);
     desktop_draw_start_menu();
     desktop_draw_snap_preview();
     desktop_draw_switcher();
@@ -6942,6 +6958,76 @@ static void desktop_compose(uint32_t x, uint32_t y, uint32_t w, uint32_t h)
         }
     }
 }
+
+static void desktop_compose_toast(void)
+{
+    uint32_t x, y, w, h;
+    if (framebuffer_notify_toast_rect(&x, &y, &w, &h)) {
+        mouse_clear_cursor();
+        desktop_compose(x, y, w, h);
+        mouse_draw_cursor();
+    }
+}
+
+static void desktop_compose_notify_card(void)
+{
+    uint32_t x, y, w, h;
+    /* full-screen apps cover the desktop: leave them alone */
+    if (!notes_is_open() && !image_viewer_is_open() &&
+        framebuffer_notify_card_rect(&x, &y, &w, &h)) {
+        mouse_clear_cursor();
+        desktop_compose(x, y, w, h);
+        mouse_draw_cursor();
+    }
+}
+
+static void desktop_notify(const char *icon, const char *title,
+                           const char *body)
+{
+    clock_time_t now;
+    desktop_clock_now(&now);
+    notify_push(icon, title, body, now.hour, now.min);
+}
+
+/* called from the main loop: show, slide in, and take away the pop-up */
+static void desktop_notify_tick(void)
+{
+    static uint32_t drawn;
+    uint32_t tick = pit_get_ticks(), age, slide;
+
+    if (notes_is_open() || image_viewer_is_open())
+        return;                         /* shown when the app is closed */
+    if (notify_serial() != g_notify_seen) {
+        g_notify_seen = notify_serial();
+        g_toast_on = notify_count() != 0u;
+        g_toast_start = tick;
+        g_toast_slide = 280u;
+        drawn = tick - 100u;
+        desktop_compose_notify_card();
+        if (!g_toast_on)
+            desktop_compose_toast();
+    }
+    if (!g_toast_on)
+        return;
+    age = tick - g_toast_start;
+    if (age >= TOAST_TICKS) {
+        g_toast_on = 0;
+        desktop_compose_toast();
+        return;
+    }
+    slide = 0u;
+    if (age < TOAST_SLIDE)
+        slide = 280u * (TOAST_SLIDE - age) * (TOAST_SLIDE - age) /
+                (TOAST_SLIDE * TOAST_SLIDE);
+    /* while sliding, every few ticks; afterwards only often enough to repair
+     * what an app drew straight over it */
+    if (tick - drawn >= (slide || g_toast_slide ? 2u : 25u)) {
+        drawn = tick;
+        g_toast_slide = slide;
+        desktop_compose_toast();
+    }
+}
+
 
 static void desktop_focus_window(uint32_t id);
 static void desktop_open_calculator_window(void);
@@ -8640,6 +8726,7 @@ void desktop_gui_poll(void)
     }
     desktop_update_cursor_shape();
     desktop_update_dock_hover();
+    desktop_notify_tick();
 
     /* the clock: look once a second, repaint the top bar when the minute
      * changes (full-screen apps cover it, so leave them alone) */
@@ -8700,6 +8787,7 @@ void desktop_gui_poll(void)
             nebula_ensure_system_dirs();
             (void)wallpaper_load_config();
             sm_fav_load();
+            desktop_notify("launcher", "Welcome, Raslen", "NebulaOS is ready");
             /* the boot screen has no desktop icons yet: compose it once */
             if (!g_file_manager_open)
                 desktop_redraw_windows();
@@ -8753,6 +8841,10 @@ void desktop_gui_poll(void)
             fired = clock_tick(&g_clock, &now, tick);
             if (fired) {                    /* show it even if it was closed */
                 int tab = g_clock.tab;
+                desktop_notify("clock",
+                               g_clock.ringing == 2 ? "Timer" : "Alarm",
+                               g_clock.ringing == 2 ? "Time is up"
+                                                    : "Your alarm is ringing");
                 desktop_open_clock_window();
                 g_clock.tab = tab;
                 (void)window_manager_focus(g_clock_window_id);
@@ -8945,6 +9037,17 @@ void desktop_gui_poll(void)
             mouse_draw_cursor();
             return;
         }
+        {
+            uint32_t tx, ty, tw, th;
+            if (g_toast_on &&
+                framebuffer_notify_toast_rect(&tx, &ty, &tw, &th) &&
+                (uint32_t)click_x - tx < tw && (uint32_t)click_y - ty < th) {
+                g_toast_on = 0;         /* a click dismisses the pop-up */
+                desktop_compose_toast();
+                mouse_draw_cursor();
+                return;
+            }
+        }
         if (desktop_handle_window_click((uint32_t)click_x, (uint32_t)click_y)) {
             mouse_draw_cursor();
             return;
@@ -8952,6 +9055,19 @@ void desktop_gui_poll(void)
         {
             int icon = desktop_icon_at((uint32_t)click_x, (uint32_t)click_y);
             uint32_t hit_id;
+            {
+                uint32_t nx, ny, nw, nh;    /* "Clear" on the card */
+                if (notify_count() &&
+                    framebuffer_notify_card_rect(&nx, &ny, &nw, &nh) &&
+                    (uint32_t)click_x - (nx + nw - 70u) < 70u &&
+                    (uint32_t)click_y - ny < 34u &&
+                    window_manager_hit_test((uint32_t)click_x,
+                        (uint32_t)click_y, &hit_id) == WM_HIT_NONE) {
+                    notify_clear();
+                    mouse_draw_cursor();
+                    return;
+                }
+            }
             if (icon >= 0 &&
                 window_manager_hit_test((uint32_t)click_x, (uint32_t)click_y,
                                         &hit_id) == WM_HIT_NONE) {

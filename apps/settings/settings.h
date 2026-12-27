@@ -18,10 +18,12 @@ typedef struct {
     int disk_in_ram;
     int screen_w, screen_h;
     int notifications;                  /* how many are listed */
+    /* network page */
+    const char *net_card, *net_mac, *net_cable, *wifi;
 } settings_info_t;
 
 enum { SETTINGS_HOME, SETTINGS_LOOK, SETTINGS_NOTIFY, SETTINGS_TIME,
-       SETTINGS_SYSTEM, SETTINGS_PAGES };
+       SETTINGS_SYSTEM, SETTINGS_NETWORK, SETTINGS_PAGES };
 
 /* what a click asks the desktop to do */
 typedef enum {

@@ -19,14 +19,16 @@
 #define PW      (SETTINGS_W - PX - 18)
 
 static const char *const names[SETTINGS_PAGES] = {
-    "Home", "Appearance", "Notifications", "Time & Date", "System"
+    "Home", "Appearance", "Notifications", "Time & Date", "System",
+    "Network"
 };
 static const char *const icons[SETTINGS_PAGES] = {
-    "set_home", "set_look", "set_bell", "set_time", "set_system"
+    "set_home", "set_look", "set_bell", "set_time", "set_system",
+    "set_net"
 };
 static const char *const about[SETTINGS_PAGES] = {
     "", "Wallpaper, windows, motion", "Pop-ups and history",
-    "Clock format and alarms", "Usage and system details"
+    "Clock format and alarms", "Usage and system details", "Cards and cable"
 };
 
 /* the choices of an option row: CHIP_W wide each, right aligned */
@@ -178,6 +180,13 @@ void settings_app_draw(int page, const settings_info_t *info,
         row(g, ox, oy, 1, info->time, info->date);
         row(g, ox, oy, 2, "Alarm and timer", "In the Clock app");
         chip(g, ox + CHIP_X(0, 1), oy + ROW_Y(2) + 15, "Open", 0);
+    } else if (page == SETTINGS_NETWORK) {
+        fact(g, ox, oy, 0, "Wired card", info->net_card);
+        fact(g, ox, oy, 1, "MAC address", info->net_mac);
+        fact(g, ox, oy, 2, "Cable", info->net_cable);
+        fact(g, ox, oy, 3, "Wi-Fi", info->wifi);
+        g->text(ox + PX, oy + TITLE_H + 250, PW,
+                "Sending and receiving data is not supported yet.", MUTED, 0);
     } else {
         fact(g, ox, oy, 0, "System", "NebulaOS, x86 32-bit");
         fact(g, ox, oy, 1, "User", info->user);

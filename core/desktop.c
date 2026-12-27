@@ -21,6 +21,7 @@
 #include "../include/sysstat.h"
 #include "../include/notify.h"
 #include "../include/settings.h"
+#include "../include/nic.h"
 #include "../apps/settings/settings.h"
 #include "../include/system.h"
 #include "../include/io.h"
@@ -6941,6 +6942,33 @@ static char *settings_two(char *p, int v)
     return p;
 }
 
+/* the Network page's four lines */
+static void desktop_network_info(settings_info_t *info, char *mac, char *cable)
+{
+    static const char hex[] = "0123456789ABCDEF";
+    const nic_info_t *nic = nic_get();
+    int speed = nic_link_speed();
+    uint32_t i;
+
+    info->net_card = nic->found ? nic->name : "Not found";
+    info->wifi = !nic->wifi ? "Not found" : "Found, no driver";
+    for (i = 0u; i < 6u; ++i) {
+        mac[i * 3u] = hex[nic->mac[i] >> 4];
+        mac[i * 3u + 1u] = hex[nic->mac[i] & 15u];
+        mac[i * 3u + 2u] = i < 5u ? ':' : '\0';
+    }
+    info->net_mac = nic->mac_ok ? mac : "--";
+    cable[0] = '\0';
+    if (speed > 0) {
+        strcpy(cable, speed == 1000 ? "Connected, 1000 Mb/s" :
+                      speed == 100 ? "Connected, 100 Mb/s" :
+                                     "Connected, 10 Mb/s");
+        info->net_cable = cable;
+    } else {
+        info->net_cable = speed == 0 ? "Not connected" : "--";
+    }
+}
+
 static void desktop_settings_draw(const wm_window_t *win)
 {
     const settings_gfx_t gfx = { settings_fill_cb, settings_text_cb,
@@ -6948,7 +6976,7 @@ static void desktop_settings_draw(const wm_window_t *win)
     const sysstat_t *stat = sysstat_get();
     settings_info_t info;
     rtc_time_t t;
-    char time[12], date[12], *p;
+    char time[12], date[12], mac[18], cable[24], *p;
 
     rtc_read(&t);
     p = settings_two(time, settings_hour(t.hour));
@@ -6978,6 +7006,7 @@ static void desktop_settings_draw(const wm_window_t *win)
     info.screen_w = (int)framebuffer_get_width();
     info.screen_h = (int)framebuffer_get_height();
     info.notifications = (int)notify_count();
+    desktop_network_info(&info, mac, cable);
     settings_app_draw(g_settings_page, &info, &gfx, (int)win->x, (int)win->y);
     gui_text(win->x + win->w - WM_CLOSE_W - 24u, win->y + 12u, "_", 12u, 1,
              C_MUTED);

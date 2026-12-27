@@ -10,6 +10,9 @@
 #include "../include/vgacon.h"
 #include "../include/string.h"
 #include "../include/stdio.h"
+/* system.h pulls in another task_t, so declare only what is needed */
+extern void *kmalloc(uint32_t size);
+extern void kfree(void *ptr);
 
 /* Simple pseudo-random number generator for kernel */
 static uint32_t rand_seed = 54321;
@@ -42,7 +45,7 @@ typedef struct {
 } cpu_core_t;
 
 /* Task Structure */
-typedef struct {
+typedef struct task {
     uint32_t task_id;
     uint32_t priority;
     uint32_t cpu_affinity;
@@ -222,7 +225,9 @@ task_t* scheduler_create_task(uint32_t priority, float cpu_intensity, bool is_re
 {
     if (!g_scheduler_initialized) return NULL;
     
-    task_t *task = (task_t*)0x4000000;  /* Simple allocation */
+    task_t *task = (task_t *)kmalloc(sizeof(task_t));
+    if (!task) return NULL;
+    memset(task, 0, sizeof(task_t));
     task->task_id = g_total_tasks++;
     task->priority = priority;
     task->cpu_affinity = -1;  /* No affinity initially */
@@ -315,6 +320,7 @@ int scheduler_schedule_next_task(void)
         
         /* Simulate task execution */
         g_completed_tasks++;
+        kfree(best_task);       /* off the queue, nothing else keeps it */
         
         return core_id;
     }

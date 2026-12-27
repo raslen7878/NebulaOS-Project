@@ -1,5 +1,6 @@
 #include "../include/driver.h"
 #include "../include/network.h"
+#include "../include/serial.h"
 
 /* Optional register function called by driver_manager if present */
 int driver_network_register(void) __attribute__((weak));

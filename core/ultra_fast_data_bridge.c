@@ -89,6 +89,12 @@ typedef struct {
     bool adaptive_scheduling;
 } ai_optimization_t;
 
+int bridge_analyze_access_pattern(uint32_t size, transfer_mode_t mode);
+int bridge_prefetch_sequential(uint32_t current_size);
+int bridge_cache_update(void *cpu_data, void *disk_data, uint32_t size);
+bool bridge_cache_lookup(void *data);
+int bridge_cache_add(void *cpu_data, void *disk_data, uint32_t size);
+
 static ai_optimization_t g_ai_opt;
 
 /* ============================================================

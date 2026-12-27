@@ -1,6 +1,9 @@
 #include "../../include/nebula/mouse.h"
 #include "../../../include/mouse.h"
 
+int mouse_get_state(mouse_state_t *state);
+int mouse_take_scroll(void);
+
 nebula_bool mouse_is_pressed(mouse_button_t button)
 {
     mouse_state_t state;

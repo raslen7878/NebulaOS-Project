@@ -5,6 +5,7 @@
 #include "../include/nvidia_fb.h"
 #include "../include/device_manager.h"
 #include "../include/string.h"
+#include "../include/system.h"
 
 /* Forward declarations for framebuffer device ops */
 int fb_dev_open(struct device *dev);

@@ -1,8 +1,13 @@
 #ifndef NEBULA_HDA_H
 #define NEBULA_HDA_H
 #include "types.h"
-typedef uint32_t (*hda_fill_t)(void *ctx, int16_t *stereo, uint32_t frames);
+enum { HDA_IDLE, HDA_PLAYING, HDA_PAUSED };
 int hda_init(void);   /* 0 = controller out of reset and an output path found */
-int hda_play(uint32_t rate, hda_fill_t fill, void *ctx);
+int hda_start(uint32_t rate, const void *pcm, uint32_t data_bytes, uint32_t tail_bytes);
+void hda_pause(void);
+void hda_resume(void);
+void hda_stop(void);
+int hda_state(void);
 int wav_play(const char *path);   /* 16-bit PCM, mono/stereo, 44.1 or 48 kHz */
+void wav_stop(void);              /* stop and free the song */
 #endif

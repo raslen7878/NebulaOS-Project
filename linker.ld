@@ -20,18 +20,22 @@ SECTIONS
     }
 
     /* كود */
-    .text : {
+    .text : ALIGN(4K) {
+        __ro_start = .;
         *(.text)
+        *(.text.*)
     }
 
     /* بيانات قراءة فقط */
     .rodata : {
         *(.rodata)
         *(.rodata.*)
+        . = ALIGN(4K);
+        __ro_end = .;
     }
 
     /* بيانات قراءة/كتابة */
-    .data : {
+    .data : ALIGN(4K) {
         *(.data)
     }
 

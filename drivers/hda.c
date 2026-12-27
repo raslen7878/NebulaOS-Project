@@ -3,6 +3,7 @@
 #include "../include/io.h"
 #include "../include/serial.h"
 #include "../include/hda.h"
+#include "../include/pit.h"
 
 #define HDA_GCTL     0x08   /* bit 0: CRST (0 = controller in reset) */
 #define HDA_STATESTS 0x0E   /* bit n: a codec is present at address n */
@@ -208,6 +209,8 @@ static int setup_codec(uint32_t cad)
     return found ? 0 : -1;
 }
 
+static void hda_tick(uint32_t ticks);
+
 int hda_init(void)
 {
     uint32_t bdf, id, bar, i;
@@ -271,6 +274,7 @@ int hda_init(void)
         serial_write_line("[hda] no codec answered");
         return -1;
     }
+    pit_register_callback(hda_tick);
     serial_write_line("[hda] ready");
     return 0;
 timeout:
@@ -289,30 +293,11 @@ timeout:
 #define SD_BDPU  0x1C
 #define FMT_48K_16_STEREO 0x0011u
 #define STREAM_TAG 1u
-#define HALF_BYTES 19200u                  /* 4800 frames = 48 periods, 0.1 s */
 
 typedef struct { uint32_t addr, addr_hi, len, ioc; } bdl_entry_t;
 static bdl_entry_t g_bdl[2] __attribute__((aligned(128)));
-static int16_t g_pcm[HALF_BYTES] __attribute__((aligned(128)));   /* two halves */
 
 static void wr8(uint32_t r, uint8_t v) { *(volatile uint8_t *)(g_regs + r) = v; }
-
-/* fill one half, pad with silence; returns the bytes of real data */
-static uint32_t refill(uint32_t half, hda_fill_t fill, void *ctx, int *eof)
-{
-    int16_t *dst = g_pcm + half * (HALF_BYTES / 2);
-    uint32_t frames = HALF_BYTES / 4, done = 0, n, i;
-
-    while (done < frames && !*eof) {
-        n = fill(ctx, dst + 2 * done, frames - done);
-        if (n == 0)
-            *eof = 1;
-        done += n;
-    }
-    for (i = 2 * done; i < 2 * frames; i++)
-        dst[i] = 0;
-    return done * 4;
-}
 
 static int stream_reset(uint32_t sd)
 {
@@ -327,34 +312,76 @@ static int stream_reset(uint32_t sd)
     return (rd32(sd + SD_CTL) & 1u) ? -1 : 0;
 }
 
-/* Play 16-bit stereo at 48000 or 44100 Hz. fill() writes up to `frames` frames
- * and returns how many it wrote; 0 means end of data. Blocks until done. */
-int hda_play(uint32_t rate, hda_fill_t fill, void *ctx)
+/* Background playback: the DMA engine walks the whole buffer by itself. The only
+ * software work is stopping it at the end (PIT tick, 100 Hz). */
+static volatile int g_state;               /* HDA_IDLE / PLAYING / PAUSED */
+static uint32_t g_sd, g_data_bytes;
+
+static void hda_tick(uint32_t ticks)
 {
-    uint32_t sd, i, pos, last = 0, half = 0, idle = 0, played = 0, total = 0;
+    (void)ticks;
+    if (g_state == HDA_PLAYING && rd32(g_sd + SD_LPIB) >= g_data_bytes) {
+        wr8(g_sd + SD_CTL, 0);
+        g_state = HDA_IDLE;
+    }
+}
+
+int hda_state(void) { return g_state; }
+
+void hda_stop(void)
+{
+    uint32_t i;
+    g_state = HDA_IDLE;                    /* first: keeps the tick away */
+    if (!g_sd)
+        return;
+    wr8(g_sd + SD_CTL, 0);
+    for (i = 0; i < 100000u && (rd32(g_sd + SD_CTL) & 2u); i++)
+        delay_us(1);                       /* DMA must be off before a free */
+}
+
+void hda_pause(void)
+{
+    if (g_state == HDA_PLAYING) {
+        g_state = HDA_PAUSED;
+        wr8(g_sd + SD_CTL, 0);
+    }
+}
+
+void hda_resume(void)
+{
+    if (g_state == HDA_PAUSED) {
+        wr8(g_sd + SD_CTL, 2);
+        g_state = HDA_PLAYING;
+    }
+}
+
+/* pcm: 16-bit stereo, identity mapped, data_bytes of sound followed by
+ * tail_bytes of silence (both multiples of 128). Returns at once. */
+int hda_start(uint32_t rate, const void *pcm, uint32_t data_bytes, uint32_t tail_bytes)
+{
+    uint32_t i, sd;
     uint32_t fmt = rate == 48000u ? 0x0011u : rate == 44100u ? 0x4011u : 0;
     uint16_t gcap;
-    int eof = 0;
 
-    if (!g_regs || !g_ndacs || !fmt)
+    if (!g_regs || !g_ndacs || !fmt || !data_bytes)
         return -1;
     gcap = rd16(0x00);
     if (!(gcap >> 12))                     /* no output streams */
         return -1;
     sd = 0x80u + ((gcap >> 8) & 0xFu) * 0x20u;   /* first one follows the inputs */
+    hda_stop();
 
-    for (i = 0; i < 2; i++) {
-        total += refill(i, fill, ctx, &eof);
-        g_bdl[i].addr = (uint32_t)g_pcm + i * HALF_BYTES;   /* identity mapped */
-        g_bdl[i].addr_hi = 0;
-        g_bdl[i].len = HALF_BYTES;
-        g_bdl[i].ioc = 0;
-    }
+    g_bdl[0].addr = (uint32_t)pcm;
+    g_bdl[0].len = data_bytes;
+    g_bdl[1].addr = (uint32_t)pcm + data_bytes;
+    g_bdl[1].len = tail_bytes;
+    g_bdl[0].addr_hi = g_bdl[1].addr_hi = 0;
+    g_bdl[0].ioc = g_bdl[1].ioc = 0;
     if (stream_reset(sd) != 0)
         return -1;
     wr32(sd + SD_BDPL, (uint32_t)g_bdl);
     wr32(sd + SD_BDPU, 0);
-    wr32(sd + SD_CBL, 2 * HALF_BYTES);
+    wr32(sd + SD_CBL, data_bytes + tail_bytes);
     wr16(sd + SD_LVI, 1);
     wr16(sd + SD_FMT, (uint16_t)fmt);
     for (i = 0; i < g_ndacs; i++) {
@@ -363,24 +390,9 @@ int hda_play(uint32_t rate, hda_fill_t fill, void *ctx)
     }
     __asm__ volatile("" ::: "memory");     /* buffers are written before DMA starts */
     wr8(sd + SD_CTL + 2, STREAM_TAG << 4);
+    g_sd = sd;
+    g_data_bytes = data_bytes;
     wr8(sd + SD_CTL, 2);                   /* RUN */
-
-    while ((!eof || played < total) && idle < 2000000u) {
-        pos = rd32(sd + SD_LPIB);
-        if (pos == last) {
-            idle++;
-            delay_us(1);
-            continue;
-        }
-        played += (pos + 2 * HALF_BYTES - last) % (2 * HALF_BYTES);
-        last = pos;
-        idle = 0;
-        if (pos / HALF_BYTES != half) {    /* a half just finished: refill it */
-            total += refill(half, fill, ctx, &eof);
-            half ^= 1u;
-        }
-    }
-    wr8(sd + SD_CTL, 0);                   /* stop */
-    wr8(sd + SD_STS, 0x1C);
-    return idle < 2000000u ? 0 : -1;
+    g_state = HDA_PLAYING;
+    return 0;
 }

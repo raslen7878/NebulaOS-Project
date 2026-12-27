@@ -11,9 +11,6 @@
 #include "process.h"
 
 /* User space memory layout */
-#define USER_CODE_START     0x400000         /* 4MB user code start */
-#define USER_STACK_START    0xBFFFF000       /* User stack top */
-#define USER_HEAP_START     0x60000000       /* User heap start */
 #define KERNEL_SPACE_START  0xC0000000       /* Kernel space start */
 
 /* User space functions */

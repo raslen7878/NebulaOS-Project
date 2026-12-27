@@ -1,6 +1,8 @@
 #include "../../include/nebula/keyboard.h"
 #include "../../../include/keyboard.h"
 
+int kbd_key_is_pressed(uint8_t scancode, int is_extended);
+
 static char g_last_key;
 
 nebula_bool keyboard_is_pressed(nebula_key_t key)

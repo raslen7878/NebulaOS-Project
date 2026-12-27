@@ -452,13 +452,13 @@ int ext2_create_dir(const char *path, uint16_t mode)
     entries[0].inode = inode_num;  /* . entry */
     entries[0].rec_len = 12;
     entries[0].name_len = 1;
-    entries[0].file_type = EXT2_INO_DIR;
+    entries[0].file_type = EXT2_FT_DIR;
     strcpy(entries[0].name, ".");
     
     entries[1].inode = EXT2_ROOT_INO;  /* .. entry */
     entries[1].rec_len = g_ext2_fs.block_size - 12;
     entries[1].name_len = 2;
-    entries[1].file_type = EXT2_INO_DIR;
+    entries[1].file_type = EXT2_FT_DIR;
     strcpy(entries[1].name, "..");
     
     /* Write directory entries */

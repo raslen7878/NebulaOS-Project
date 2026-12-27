@@ -228,7 +228,9 @@ irq_stub_table:
    ============================================================ */
 .macro COMMON_STUB name, handler
 \name:
+\name:
     pusha
+    cld                   /* user mode may have set DF */
     xor %eax, %eax
     mov %ds, %ax
     push %eax             /* saved ds (zero-extended) */

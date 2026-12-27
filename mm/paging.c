@@ -84,6 +84,30 @@ int paging_enabled(void)
     return 1;
 }
 
+/* Linker symbols: page aligned bounds of kernel .text + .rodata */
+extern char __ro_start[], __ro_end[];
+
+#define KPT_COUNT 2                     /* 4KB tables for the first 8 MB */
+static uint32_t g_low_pt[KPT_COUNT][1024] __attribute__((aligned(4096)));
+
+/* Split the first 4 MB pages into 4 KB pages and make kernel code read only.
+ * CR0.WP makes the missing RW bit apply to ring 0 too. */
+static int protect_kernel_image(void)
+{
+    uint32_t i, addr, start = (uint32_t)__ro_start, end = (uint32_t)__ro_end;
+
+    if (end > KPT_COUNT * 0x400000u)
+        return -1;
+    for (i = 0; i < KPT_COUNT * 1024u; i++) {
+        addr = i * 4096u;
+        g_low_pt[i / 1024][i % 1024] = addr | PDE_P |
+            ((addr >= start && addr < end) ? 0 : PDE_RW);
+    }
+    for (i = 0; i < KPT_COUNT; i++)
+        g_kernel_pd[i] = (uint32_t)g_low_pt[i] | PDE_P | PDE_RW;
+    return 0;
+}
+
 int paging_init(void)
 {
     uint32_t eax, ebx, ecx, edx, cr0, cr4, i;
@@ -105,6 +129,9 @@ int paging_init(void)
         else
             g_kernel_pd[i] = (i << 22) | PDE_P | PDE_RW | PDE_PS;
     }
+
+    if (protect_kernel_image() != 0)
+        serial_write("[paging] WARNING: kernel too big, code left writable\n");
 
     __asm__ volatile("mov %%cr4, %0" : "=r"(cr4));
     cr4 |= (1u << 4);                                   /* PSE */

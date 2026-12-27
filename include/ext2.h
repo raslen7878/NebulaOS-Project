@@ -14,6 +14,9 @@
 #define EXT2_MAX_FILENAME_LEN 255
 #define EXT2_BLOCK_SIZE       1024
 
+/* directory entry file types */
+#define EXT2_FT_DIR          2
+
 /* EXT2 inode types */
 #define EXT2_INO_FIFO        0x1000
 #define EXT2_INO_CHRDEV      0x2000

@@ -52,9 +52,9 @@ int net_init(void)
     g_net_iface.mac[5] = 0x56;
     
     /* Initialize network card */
-    outb(NE2000_CMD, NE2000_CMD_STOP);
-    outb(NE2000_CONFIG, 0x49);  /* Page 0, DMA */
-    outb(NE2000_CMD, NE2000_CMD_START);
+    outb(NE2000_CMD_STOP, NE2000_CMD);
+    outb(0x49, NE2000_CONFIG);  /* Page 0, DMA */
+    outb(NE2000_CMD_START, NE2000_CMD);
     
     g_net_iface.up = true;
     
@@ -87,12 +87,12 @@ int net_send_packet(net_packet_t *packet)
     }
     
     /* Send via network card */
-    outb(NE2000_CMD, NE2000_CMD_TX);
+    outb(NE2000_CMD_TX, NE2000_CMD);
     
     /* Write packet data */
     int i;
     for (i = 0; i < packet->len; i++) {
-        outb(NE2000_DATA, packet->data[i]);
+        outb(packet->data[i], NE2000_DATA);
     }
     
     return packet->len;

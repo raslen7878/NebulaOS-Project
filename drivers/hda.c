@@ -234,6 +234,9 @@ int hda_init(void)
     /* memory space + bus master; status bits are write-1-to-clear, so write 0 there */
     cfg_write(bdf, 0x04, (cfg_read(bdf, 0x04) & 0xFFFFu) | 0x6u);
 
+    if ((id & 0xFFFFu) == 0x8086u)
+        cfg_write(bdf, 0x44, cfg_read(bdf, 0x44) & ~7u);   /* TCSEL = traffic class 0 */
+
     wr16(HDA_STATESTS, 0x7FFF);                 /* clear old presence bits */
     wr32(HDA_GCTL, rd32(HDA_GCTL) & ~1u);
     if (wait_crst(0) != 0)
@@ -273,4 +276,111 @@ int hda_init(void)
 timeout:
     serial_write_line("[hda] reset timeout");
     return -1;
+}
+
+/* ---------------- step 5: first sound (one DMA output stream) ---------------- */
+#define SD_CTL   0x00
+#define SD_STS   0x03
+#define SD_LPIB  0x04
+#define SD_CBL   0x08
+#define SD_LVI   0x0C
+#define SD_FMT   0x12
+#define SD_BDPL  0x18
+#define SD_BDPU  0x1C
+#define FMT_48K_16_STEREO 0x0011u
+#define STREAM_TAG 1u
+#define HALF_BYTES 19200u                  /* 4800 frames = 48 periods, 0.1 s */
+
+typedef struct { uint32_t addr, addr_hi, len, ioc; } bdl_entry_t;
+static bdl_entry_t g_bdl[2] __attribute__((aligned(128)));
+static int16_t g_pcm[HALF_BYTES] __attribute__((aligned(128)));   /* two halves */
+
+static void wr8(uint32_t r, uint8_t v) { *(volatile uint8_t *)(g_regs + r) = v; }
+
+/* fill one half, pad with silence; returns the bytes of real data */
+static uint32_t refill(uint32_t half, hda_fill_t fill, void *ctx, int *eof)
+{
+    int16_t *dst = g_pcm + half * (HALF_BYTES / 2);
+    uint32_t frames = HALF_BYTES / 4, done = 0, n, i;
+
+    while (done < frames && !*eof) {
+        n = fill(ctx, dst + 2 * done, frames - done);
+        if (n == 0)
+            *eof = 1;
+        done += n;
+    }
+    for (i = 2 * done; i < 2 * frames; i++)
+        dst[i] = 0;
+    return done * 4;
+}
+
+static int stream_reset(uint32_t sd)
+{
+    uint32_t i;
+    wr8(sd + SD_CTL, 0);
+    wr8(sd + SD_CTL, 1);
+    for (i = 0; i < 100000u && !(rd32(sd + SD_CTL) & 1u); i++)
+        delay_us(1);
+    wr8(sd + SD_CTL, 0);
+    for (i = 0; i < 100000u && (rd32(sd + SD_CTL) & 1u); i++)
+        delay_us(1);
+    return (rd32(sd + SD_CTL) & 1u) ? -1 : 0;
+}
+
+/* Play 16-bit stereo at 48000 or 44100 Hz. fill() writes up to `frames` frames
+ * and returns how many it wrote; 0 means end of data. Blocks until done. */
+int hda_play(uint32_t rate, hda_fill_t fill, void *ctx)
+{
+    uint32_t sd, i, pos, last = 0, half = 0, idle = 0, played = 0, total = 0;
+    uint32_t fmt = rate == 48000u ? 0x0011u : rate == 44100u ? 0x4011u : 0;
+    uint16_t gcap;
+    int eof = 0;
+
+    if (!g_regs || !g_ndacs || !fmt)
+        return -1;
+    gcap = rd16(0x00);
+    if (!(gcap >> 12))                     /* no output streams */
+        return -1;
+    sd = 0x80u + ((gcap >> 8) & 0xFu) * 0x20u;   /* first one follows the inputs */
+
+    for (i = 0; i < 2; i++) {
+        total += refill(i, fill, ctx, &eof);
+        g_bdl[i].addr = (uint32_t)g_pcm + i * HALF_BYTES;   /* identity mapped */
+        g_bdl[i].addr_hi = 0;
+        g_bdl[i].len = HALF_BYTES;
+        g_bdl[i].ioc = 0;
+    }
+    if (stream_reset(sd) != 0)
+        return -1;
+    wr32(sd + SD_BDPL, (uint32_t)g_bdl);
+    wr32(sd + SD_BDPU, 0);
+    wr32(sd + SD_CBL, 2 * HALF_BYTES);
+    wr16(sd + SD_LVI, 1);
+    wr16(sd + SD_FMT, (uint16_t)fmt);
+    for (i = 0; i < g_ndacs; i++) {
+        verb(g_dacs[i], 0x706, STREAM_TAG << 4);
+        verb(g_dacs[i], 0x200 | (fmt >> 8), fmt & 0xFF);
+    }
+    __asm__ volatile("" ::: "memory");     /* buffers are written before DMA starts */
+    wr8(sd + SD_CTL + 2, STREAM_TAG << 4);
+    wr8(sd + SD_CTL, 2);                   /* RUN */
+
+    while ((!eof || played < total) && idle < 2000000u) {
+        pos = rd32(sd + SD_LPIB);
+        if (pos == last) {
+            idle++;
+            delay_us(1);
+            continue;
+        }
+        played += (pos + 2 * HALF_BYTES - last) % (2 * HALF_BYTES);
+        last = pos;
+        idle = 0;
+        if (pos / HALF_BYTES != half) {    /* a half just finished: refill it */
+            total += refill(half, fill, ctx, &eof);
+            half ^= 1u;
+        }
+    }
+    wr8(sd + SD_CTL, 0);                   /* stop */
+    wr8(sd + SD_STS, 0x1C);
+    return idle < 2000000u ? 0 : -1;
 }

@@ -18,6 +18,7 @@
 #include "../include/process.h"
 #include "../include/process_ext.h"
 #include "../include/user_exec.h"
+#include "../include/hda.h"
 
 static char g_current_dir[256] = "/";
 
@@ -625,7 +626,7 @@ static const char *const g_builtin_names[] = {
     "echo", "help", "clear", "ls", "cd", "pwd", "cat", "mkdir", "touch", "write",
     "rm", "cp", "mv", "whoami", "id", "login", "logout", "su", "useradd",
     "groupadd", "groups", "ping", "diskinfo", "diskls", "uptime", "usb",
-    "schedtest", "reboot", "shutdown", 0
+    "schedtest", "reboot", "shutdown", "play", 0
 };
 
 static int shell_is_builtin(const char *name)
@@ -848,6 +849,19 @@ static int shell_dispatch(shell_cmd_t *cmd)
     if (strcmp(cmd->cmd, "diskls") == 0) return cmd_diskls(cmd->argc, cmd->args);
     if (strcmp(cmd->cmd, "uptime") == 0) return cmd_uptime(cmd->argc, cmd->args);
     if (strcmp(cmd->cmd, "usb") == 0) { extern const char *xhci_get_log(void); vgacon_print(xhci_get_log()); return 0; }
+    if (strcmp(cmd->cmd, "play") == 0) {
+        char wav[256];
+        if (cmd->argc < 2) {
+            vgacon_print("Usage: play <file.wav>\n");
+            return -1;
+        }
+        shell_path(cmd->args[1], wav, sizeof(wav));
+        if (wav_play(wav) != 0) {
+            vgacon_print("play: cannot play (need 16-bit PCM WAV, 44.1/48 kHz)\n");
+            return -1;
+        }
+        return 0;
+    }
     if (strcmp(cmd->cmd, "schedtest") == 0) return cmd_schedtest(cmd->argc, cmd->args);
     {
         char path[256];

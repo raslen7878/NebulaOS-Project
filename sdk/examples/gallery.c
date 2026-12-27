@@ -18,6 +18,42 @@ static int same(const char *a, const char *b)
     return *a == *b;
 }
 
+static int seconds, timer_id;
+
+static void on_tick(void *u)
+{
+    char text[24] = "Timer: ";
+    int n = ++seconds, i = 7;
+    (void)u;
+    if (n >= 100) text[i++] = (char)('0' + n / 100 % 10);
+    if (n >= 10)  text[i++] = (char)('0' + n / 10 % 10);
+    text[i++] = (char)('0' + n % 10);
+    text[i++] = 's';
+    text[i] = '\0';
+    say(text);
+}
+static void on_timer(void *u)
+{
+    (void)u;
+    if (timer_id) {
+        ui_timer_stop(timer_id);
+        timer_id = 0;
+    } else {
+        seconds = 0;
+        timer_id = ui_timer_start(1000u, on_tick, 0, 1);
+    }
+}
+static void on_answer(int yes, void *u)
+{
+    (void)u;
+    say(yes ? "You said Yes" : "You said No");
+}
+static void on_dialog(void *u)
+{
+    (void)u;
+    ui_dialog_confirm("Confirm", "Do you like NebulaOS?", on_answer, 0);
+}
+
 static void on_apply(void *u)
 {
     (void)u;
@@ -145,6 +181,11 @@ void sdk_gallery_open(void)
 
     panel = ui_panel_create(win, 340, 248, 250u, 90u);
     ui_panel_set_title(panel, "Panel + image");
+
+    b = ui_button_create(win, "Dialog", 20, 398, 90u, 30u);
+    ui_button_set_callback(b, on_dialog, 0);
+    b = ui_button_create(win, "Timer", 120, 398, 90u, 30u);
+    ui_button_set_callback(b, on_timer, 0);
 
     for (i = 0; i < 4; ++i)
         result[i] = ui_label_create(win, "-", 20, 296 + i * 26);

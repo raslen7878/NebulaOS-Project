@@ -43,6 +43,41 @@ void ufile_clone(int from_slot, int to_slot)
     uconsole_clone(from_slot, to_slot);
 }
 
+/* FAT stores no owners, so the rule lives here: ring-3 programs may only read
+ * below these folders. "." and ".." style components are refused so a path
+ * cannot climb out of them; FAT also treats '\\' oddly, so it is refused too. */
+static int ufile_allowed(const char *path)
+{
+    static const char *const roots[] = { "/home/", "/tmp/" };
+    const char *p;
+    uint32_t i, k;
+    int only_dots = 1, length = 0;
+
+    for (p = path + 1; ; ++p) {
+        if (*p == '/' || *p == '\0') {
+            if (length == 0 || only_dots)
+                return 0;                  /* empty, ".", ".." and friends */
+            if (*p == '\0')
+                break;
+            only_dots = 1;
+            length = 0;
+            continue;
+        }
+        if (*p == '\\')
+            return 0;
+        if (*p != '.' && *p != ' ')
+            only_dots = 0;
+        ++length;
+    }
+    for (i = 0; i < sizeof(roots) / sizeof(roots[0]); ++i) {
+        for (k = 0; roots[i][k] && path[k] == roots[i][k]; ++k)
+            ;
+        if (!roots[i][k])
+            return 1;
+    }
+    return 0;
+}
+
 int ufile_open(int slot, const char *path)
 {
     fs_stat_t st;
@@ -54,6 +89,8 @@ int ufile_open(int slot, const char *path)
     len = (uint32_t)strlen(path);
     if (len == 0 || len >= UFILE_PATH_MAX)
         return -1;
+    if (!ufile_allowed(path))
+        return -1;                 /* outside the folders programs may read */
     if (fs_stat(path, &st) < 0 || ((uint32_t)st.st_mode & S_IFMT_MASK) != S_IFREG_VAL)
         return -1;                 /* missing, or a folder */
 

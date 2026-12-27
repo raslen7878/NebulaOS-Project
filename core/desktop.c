@@ -43,6 +43,7 @@
 
 void sdk_hello_open(void);
 void sdk_gallery_open(void);
+int ui_timers_run(unsigned ticks);
 #define API_WINDOW_BASE 64u      /* window types made by the SDK */
 #include "../include/acpi_driver.h"
 
@@ -9040,7 +9041,14 @@ void desktop_gui_poll(void)
         int redraw = 0, px, py;
         if (now - last_frame >= 2u) {
             last_frame = now;
-            redraw = window_animate_widgets();
+            {
+                uint32_t before = window_manager_count();
+                int fired = ui_timers_run(now);
+                redraw = window_animate_widgets() | fired;
+                if (window_manager_count() != before)
+                    desktop_compose(0u, 0u, framebuffer_get_width(),
+                                    framebuffer_get_height());
+            }
             if (mouse_left_down()) {            /* slider dragging */
                 mouse_get_position(&px, &py);
                 redraw |= window_drag_widgets(px, py);
@@ -9320,9 +9328,14 @@ void desktop_gui_poll(void)
             hit_id == window_manager_focused_id() &&
             window_manager_get_rect(hit_id, &r) == 0) {
             if ((uint32_t)click_y >= r.y + WM_TITLE_H) {
+                uint32_t before = window_manager_count();
                 window_click_widgets((nebula_u32)window_manager_focused_type(),
                                      (int)click_x, (int)click_y);
-                desktop_redraw_windows();
+                if (window_manager_count() != before)     /* opened or closed */
+                    desktop_compose(0u, 0u, framebuffer_get_width(),
+                                    framebuffer_get_height());
+                else
+                    desktop_redraw_windows();
             }
             mouse_draw_cursor();
             return;

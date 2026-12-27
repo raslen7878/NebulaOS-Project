@@ -22,6 +22,7 @@
 #include "../include/notify.h"
 #include "../include/settings.h"
 #include "../include/nic.h"
+#include "../include/screenshot.h"
 #include "../include/hda.h"
 #include "../apps/settings/settings.h"
 #include "../include/system.h"
@@ -9778,10 +9779,35 @@ int desktop_gui_wants_keyboard(void)
            g_file_manager_create_kind == 6;
 }
 
+/* before anything else reads the key: the picture has to show the screen as
+ * it is, menus and all */
+static void desktop_screenshot(void)
+{
+    char name[32], body[48];
+    int ok;
+
+    g_toast_on = 0;                     /* the last pop-up is not part of it */
+    desktop_compose_toast();
+    mouse_clear_cursor();
+    ok = screenshot_save(name, sizeof(name)) == 0;
+    mouse_draw_cursor();
+    if (ok) {
+        strcpy(body, "Pictures/");
+        strcpy(body + 9, name);
+        desktop_notify("pictures", "Screenshot saved", body);
+    } else {
+        desktop_notify("pictures", "Screenshot", "Could not save the picture");
+    }
+}
+
 void desktop_gui_handle_key(char key)
 {
     int accepted = 0;
     uint32_t input_limit;
+    if (key == KBD_KEY_SCREENSHOT) {
+        desktop_screenshot();
+        return;
+    }
     if (ns_open) {
         ns_key(key);
         return;

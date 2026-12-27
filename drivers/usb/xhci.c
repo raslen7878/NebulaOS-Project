@@ -614,6 +614,9 @@ static void keyboard_report(const uint8_t *r)
         if (key < 4u || j < 8u)          /* فارغ ولا مازال مضغوط */
             continue;
         if (key == 57u) caps = !caps;
+        else if (key == 70u ||                   /* PrintScreen, */
+                 (key == 22u && (r[0] & 0x11u) && (r[0] & 0x22u)))
+            c = 0x1E;                            /* or Ctrl+Shift+S */
         else if (key == 75u) c = 0x15;   /* PageUp */
         else if (key == 78u) c = 0x04;   /* PageDown */
         else if (key == 82u) c = 0x10;   /* Up */

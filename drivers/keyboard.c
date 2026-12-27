@@ -205,6 +205,7 @@ int kbd_handle_scancode(uint8_t scancode)
         case 0x48: kbd_buffer_push(0x10); return 0; /* Up       = Ctrl+P */
         case 0x50: kbd_buffer_push(0x0E); return 0; /* Down     = Ctrl+N */
         case 0x2A: case 0x36: return 0;             /* fake shift */
+        case 0x37: kbd_buffer_push(KBD_KEY_SCREENSHOT); return 0;  /* PrtSc */
         }
     }
 
@@ -228,6 +229,11 @@ int kbd_handle_scancode(uint8_t scancode)
         if (scancode == 0x1D) { ctrl_pressed = true; return 0; }
         if (scancode == 0x38) { alt_pressed = true; return 0; }
         if (scancode == 0x2A || scancode == 0x36) { shift_pressed = true; return 0; }
+        return 0;
+    }
+
+    if (ctrl_pressed && shift_pressed && !was_extended && scancode == 0x1F) {
+        kbd_buffer_push(KBD_KEY_SCREENSHOT);        /* Ctrl+Shift+S */
         return 0;
     }
 

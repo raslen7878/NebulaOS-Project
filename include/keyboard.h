@@ -11,6 +11,7 @@
  * Ctrl+letters are 0x01..0x1A, Esc is 0x1B). */
 #define KBD_KEY_ALT_TAB        0x1C
 #define KBD_KEY_ALT_SHIFT_TAB  0x1D
+#define KBD_KEY_SCREENSHOT     0x1E      /* PrintScreen or Ctrl+Shift+S */
 
 /* 1 while an Alt key is held (PS/2 here, USB through kbd_set_usb_alt) */
 int kbd_alt_down(void);

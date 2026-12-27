@@ -12,11 +12,15 @@ typedef struct {
     int hour12;         /* 12-hour clock */
     int volume;         /* 0..100 */
     int muted;
+    int show_clock, show_stats, show_card;      /* desktop widgets */
+    int show_icons, show_logo;
+    int dock_zoom;
 } settings_t;
 
 extern settings_t g_settings;
 
 void settings_load(void);
+void settings_reset(void);
 void settings_save(void);
 /* 1..12 in 12-hour mode, the hour as it is otherwise */
 int settings_hour(int hour);

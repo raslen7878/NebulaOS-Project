@@ -1363,6 +1363,8 @@ int framebuffer_notify_card_rect(uint32_t *x, uint32_t *y,
                                  uint32_t *w, uint32_t *h)
 {
     uint32_t sx, sy, sw, sh;
+    if (!g_settings.show_card)
+        return 0;
     if (!framebuffer_stats_widget_rect(&sx, &sy, &sw, &sh))
         return 0;
     *x = sx;
@@ -1510,7 +1512,7 @@ void framebuffer_draw_tab(uint32_t x, uint32_t y, uint32_t w, uint32_t h,
 
 void framebuffer_draw_desktop_shell(void)
 {
-    uint32_t width, height, bar_h, scale, i;
+    uint32_t width, height, bar_h, i;
     uint32_t dx, dy, dw, dh, tile, gap, fx;
     uint32_t white, violet;
     static const char *dock_icon_names[] = {
@@ -1525,7 +1527,6 @@ void framebuffer_draw_desktop_shell(void)
     if (width < 160u || height < 100u)
         return;
 
-    scale = (height >= 600u && width >= 600u) ? 2u : 1u;
     bar_h = framebuffer_top_bar_height();
     white = framebuffer_color(232u, 228u, 252u);
     violet = framebuffer_color(132u, 80u, 255u);
@@ -1558,8 +1559,10 @@ void framebuffer_draw_desktop_shell(void)
         tw = th_text_width(text, 1);
         th_text(width > tw + 52u ? width - tw - 52u : 4u,
                 (bar_h - UI_FONT_HEIGHT) / 2u, text, 1, white);
-        th_clock_widget(&now);
-        th_stats_widget();
+        if (g_settings.show_clock)
+            th_clock_widget(&now);
+        if (g_settings.show_stats)
+            th_stats_widget();
     }
 
     /* power button, top right: a ring with a gap and a bar through it */

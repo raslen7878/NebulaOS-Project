@@ -6065,6 +6065,8 @@ static uint32_t di_top(uint32_t i)
 
 static void desktop_draw_icons(void)
 {
+    if (!g_settings.show_icons)
+        return;
     uint32_t i, shadow = gui_color(4u, 2u, 12u), white = gui_color(240u, 236u, 255u);
 
     for (i = 0u; i < DI_COUNT; ++i) {
@@ -6083,6 +6085,8 @@ static void desktop_draw_icons(void)
 static int desktop_icon_at(uint32_t px, uint32_t py)
 {
     uint32_t i;
+    if (!g_settings.show_icons)
+        return -1;
     for (i = 0u; i < DI_COUNT; ++i)
         if (px >= DI_X && px < DI_X + DI_W &&
             py >= di_top(i) && py < di_top(i) + DI_H - 6u)
@@ -6098,7 +6102,8 @@ static void desktop_draw_backdrop(void)
     window_manager_draw_taskbar();
     framebuffer_draw_notify_card();
     /* the logo sits over the planet of the built-in wallpaper */
-    if (wallpaper_active() && framebuffer_get_width() >= 800u)
+    if (g_settings.show_logo && wallpaper_active() &&
+        framebuffer_get_width() >= 800u)
         (void)icon_draw_named("brand",
                               framebuffer_get_width() * 53u / 100u - 120u,
                               framebuffer_get_height() * 22u / 100u,
@@ -7023,6 +7028,41 @@ static int desktop_settings_focused(void)
            !window_manager_is_minimized(g_settings_window_id);
 }
 
+/* hover and animation: repaint the window only when something moved */
+static int desktop_settings_step(const wm_rect_t *r)
+{
+    int mx, my, cx = -1, cy = -1;
+    uint32_t id;
+
+    mouse_get_position(&mx, &my);
+    if (mx >= 0 && my >= 0 &&
+        window_manager_hit_test((uint32_t)mx, (uint32_t)my, &id) !=
+            WM_HIT_NONE && id == g_settings_window_id) {
+        cx = mx - (int)r->x;
+        cy = my - (int)r->y;
+    }
+    return settings_app_tick(g_settings_page, cx, cy, pit_get_ticks(),
+                             g_settings.animations);
+}
+
+static void desktop_settings_tick(void)
+{
+    static uint32_t last;
+    wm_rect_t r;
+    uint32_t now = pit_get_ticks();
+
+    if (now - last < 2u || !desktop_settings_focused() || mouse_left_down() ||
+        notes_is_open() || image_viewer_is_open() || g_switch_active ||
+        window_manager_get_rect(g_settings_window_id, &r) != 0)
+        return;
+    last = now;
+    if (desktop_settings_step(&r)) {
+        mouse_clear_cursor();
+        desktop_compose(r.x, r.y, r.w, r.h);
+        mouse_draw_cursor();
+    }
+}
+
 static void desktop_open_settings_window(void)
 {
     uint32_t before = window_manager_count();
@@ -7043,8 +7083,10 @@ static void desktop_open_settings_window(void)
         (void)window_manager_set_min_size(g_settings_window_id,
                                           SETTINGS_W, SETTINGS_H);
     }
-    if (window_manager_count() > before)
+    if (window_manager_count() > before) {
+        settings_app_reset(g_settings_page, pit_get_ticks());
         desktop_animate_open(g_settings_window_id);
+    }
     desktop_redraw_windows();
 }
 
@@ -7057,10 +7099,16 @@ static void desktop_settings_click(uint32_t x, uint32_t y)
         return;
     action = settings_app_click(&g_settings_page, (int)(x - r.x),
                                 (int)(y - r.y));
+    (void)desktop_settings_step(&r);    /* start the animation first */
     if (action == SETTINGS_REDRAW) {
         desktop_refresh_rects(&r, NULL);
     } else if (action == SETTINGS_CHANGED) {
         settings_save();
+        desktop_redraw_windows();
+    } else if (action == SETTINGS_RESET) {
+        settings_reset();
+        settings_save();
+        hda_set_volume(settings_volume());
         desktop_redraw_windows();
     } else if (action == SETTINGS_VOLUME) {
         hda_set_volume(settings_volume());
@@ -8884,7 +8932,7 @@ static void desktop_update_dock_hover(void)
     if (notes_is_open() || image_viewer_is_open())
         return;
     mouse_get_position(&mx, &my);
-    if (mx >= 0 && my >= 0 && !mouse_left_down() &&
+    if (g_settings.dock_zoom && mx >= 0 && my >= 0 && !mouse_left_down() &&
         window_manager_hit_test((uint32_t)mx, (uint32_t)my, &id) == WM_HIT_NONE)
         slot = framebuffer_dock_slot_at((uint32_t)mx, (uint32_t)my);
     if (framebuffer_dock_set_hover(slot)) {
@@ -8960,6 +9008,7 @@ void desktop_gui_poll(void)
     desktop_update_cursor_shape();
     desktop_update_dock_hover();
     desktop_notify_tick();
+    desktop_settings_tick();
 
     /* the clock: look once a second, repaint the top bar when the minute
      * changes (full-screen apps cover it, so leave them alone) */

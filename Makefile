@@ -8,7 +8,7 @@ LD      = $(CROSS_COMPILE)ld
 OBJCOPY = $(CROSS_COMPILE)objcopy
 
 # Flags
-CFLAGS  = -Wall -Wextra -m32 -ffreestanding -fno-stack-protector
+CFLAGS  = -Wall -Wextra -m32 -ffreestanding -fstack-protector-strong -mstack-protector-guard=global
 CFLAGS += -fno-builtin -nostdlib -Os
 CFLAGS += -fno-pie -no-pie
 CFLAGS += -fno-omit-frame-pointer
@@ -51,6 +51,7 @@ CORE_SRCS += core/process_energy_tracker.c core/hibernation_manager.c core/acpi_
 CORE_SRCS += core/power_predictor_lstm.c core/thermal_monitor.c core/security_attestation.c
 CORE_SRCS += core/user_space.c core/memory_protection.c
 CORE_SRCS += core/user_files.c core/user_exec.c
+CORE_SRCS += core/stack_protect.c
 CORE_SRCS += core/user_console.c
 ARCH_SRCS = arch/gdt.c arch/idt.c arch/pic.c arch/irq.c arch/panic.c
 ARCH_ASM = arch/gdt_idt.asm
@@ -90,6 +91,7 @@ CORE_OBJS += $(BUILD_DIR)/window_manager.o
 SDK_SRCS := $(wildcard sdk/src/c/*.c sdk/src/c/ui/*.c sdk/examples/*.c)
 SDK_OBJS := $(patsubst %.c,$(BUILD_DIR)/%.o,$(SDK_SRCS))
 CORE_OBJS += $(SDK_OBJS)
+CORE_OBJS += $(BUILD_DIR)/stack_protect.o
 ICON_OBJS = $(BUILD_DIR)/icon_assets.o
 CORE_OBJS += $(BUILD_DIR)/smart_power_manager.o $(BUILD_DIR)/power_monitor.o $(BUILD_DIR)/ai_math_coprocessor.o $(BUILD_DIR)/ultra_fast_data_bridge.o $(BUILD_DIR)/app_manager.o $(BUILD_DIR)/system_info.o
 CORE_OBJS += $(BUILD_DIR)/wallpaper.o
@@ -130,6 +132,9 @@ $(BUILD_DIR):
 	mkdir -p $(BUILD_DIR)/drivers
 
 # Compile kernel
+$(BUILD_DIR)/stack_protect.o: core/stack_protect.c | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -fno-stack-protector -c $< -o $@
+
 $(BUILD_DIR)/kernel.o: kernel/kernel.c | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 	@echo "  [CC]    $< -> $@"

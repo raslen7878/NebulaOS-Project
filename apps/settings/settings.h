@@ -20,10 +20,12 @@ typedef struct {
     int notifications;                  /* how many are listed */
     /* network page */
     const char *net_card, *net_mac, *net_cable, *wifi;
+    int sound_card;                     /* one was found */
 } settings_info_t;
 
 enum { SETTINGS_HOME, SETTINGS_LOOK, SETTINGS_NOTIFY, SETTINGS_TIME,
-       SETTINGS_SYSTEM, SETTINGS_NETWORK, SETTINGS_PAGES };
+       SETTINGS_SYSTEM, SETTINGS_NETWORK, SETTINGS_SOUND,
+       SETTINGS_PAGES };
 
 /* what a click asks the desktop to do */
 typedef enum {
@@ -33,7 +35,9 @@ typedef enum {
     SETTINGS_PICK_WALLPAPER,
     SETTINGS_DEFAULT_WALLPAPER,
     SETTINGS_CLEAR_NOTIFY,
-    SETTINGS_OPEN_CLOCK
+    SETTINGS_OPEN_CLOCK,
+    SETTINGS_VOLUME,            /* volume or mute changed */
+    SETTINGS_TEST_SOUND
 } settings_action_t;
 
 void settings_app_draw(int page, const settings_info_t *info,

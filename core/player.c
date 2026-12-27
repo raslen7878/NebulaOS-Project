@@ -7,11 +7,13 @@
 #include "../include/vgacon.h"
 #include "../include/hda.h"
 #include "../include/mouse.h"
+#include "../include/settings.h"
 
 #define MAX_SONGS 16
 static fs_dirent_t g_ents[64];
 static char g_songs[MAX_SONGS][64];
-static int g_n, g_cur, g_vol = 70;
+static int g_n, g_cur;
+#define g_vol g_settings.volume         /* shared with Settings */
 static uint32_t OX, OY;
 static int g_want;                 /* 1: go on to the next song when this one ends */
 static int g_shuffle, g_repeat;    /* repeat: 0 off, 1 all, 2 one */
@@ -189,7 +191,7 @@ static void start(int i)
         text(440, 300, "Cannot play this file", 1, C(255,110,130));
     } else {
         rect(440, 300, 200, 12, BG);
-        hda_set_volume(g_vol);
+        hda_set_volume(settings_volume());
         g_want = 1;
     }
 }
@@ -231,6 +233,7 @@ static char click_key(int x, int y)
     if (inside(x, y, 504, 394, 52, 52)) return 'n';
     if (inside(x, y, 270, 463, 320, 24)) {     /* volume bar */
         g_vol = x < 280 ? 0 : x > 580 ? 100 : (x - 280) / 3;
+        g_settings.muted = 0;
         hda_set_volume(g_vol);
         return 'v';
     }
@@ -282,8 +285,14 @@ int player_run(void)
             if (k == 'n') start(g_shuffle ? random_other() : g_cur + 1);
             if (k == 'p') start(g_cur - 1);
             if (k == 's') { g_want = 0; wav_stop(); }
-            if ((k == '+' || k == '=') && g_vol < 100) hda_set_volume(g_vol += 10);
-            if (k == '-' && g_vol > 0) hda_set_volume(g_vol -= 10);
+            if ((k == '+' || k == '=') && g_vol < 100) {
+                g_settings.muted = 0;
+                hda_set_volume(g_vol = g_vol > 90 ? 100 : g_vol + 10);
+            }
+            if (k == '-' && g_vol > 0) {
+                g_settings.muted = 0;
+                hda_set_volume(g_vol = g_vol < 10 ? 0 : g_vol - 10);
+            }
             dirty = 1;
         }
         if (g_want && hda_state() == HDA_IDLE) {
@@ -307,6 +316,7 @@ int player_run(void)
         ox = mx; oy = my;
         __asm__ volatile("hlt");
     }
+    settings_save();
     mouse_clear_cursor();
     vgacon_clear();              /* the music keeps playing */
     return 0;

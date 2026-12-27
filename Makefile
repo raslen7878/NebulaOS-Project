@@ -31,7 +31,7 @@ DRIVER_SRCS += drivers/serial.c drivers/framebuffer.c drivers/rtc.c
 DRIVER_SRCS += drivers/driver_manager.c drivers/driver_stub.c
 DRIVER_SRCS += drivers/network_driver.c
 DRIVER_SRCS += drivers/cpu.c
-DRIVER_SRCS += drivers/disk/ata.c drivers/disk/fat32.c
+DRIVER_SRCS += drivers/disk/ata.c drivers/disk/fat32.c drivers/disk/ahci.c
 DRIVER_SRCS += drivers/network.c
 DRIVER_SRCS += drivers/ar9485.c
 DRIVER_SRCS += drivers/pit.c
@@ -67,7 +67,7 @@ DRIVER_OBJS = $(BUILD_DIR)/vgacon.o $(BUILD_DIR)/keyboard.o
 DRIVER_OBJS += $(BUILD_DIR)/serial.o $(BUILD_DIR)/framebuffer.o $(BUILD_DIR)/rtc.o
 DRIVER_OBJS += $(BUILD_DIR)/driver_manager.o $(BUILD_DIR)/driver_stub.o
 DRIVER_OBJS += $(BUILD_DIR)/network_driver.o $(BUILD_DIR)/nvidia_fb.o $(BUILD_DIR)/cpu.o
-DRIVER_OBJS += $(BUILD_DIR)/ata.o $(BUILD_DIR)/fat32.o
+DRIVER_OBJS += $(BUILD_DIR)/ata.o $(BUILD_DIR)/fat32.o $(BUILD_DIR)/ahci.o
 DRIVER_OBJS += $(BUILD_DIR)/xhci.o $(BUILD_DIR)/hda.o $(BUILD_DIR)/wav.o $(BUILD_DIR)/player.o
 DRIVER_OBJS += $(BUILD_DIR)/network.o $(BUILD_DIR)/ar9485.o $(BUILD_DIR)/pit.o $(BUILD_DIR)/motherboard.o $(BUILD_DIR)/bios.o $(BUILD_DIR)/mouse.o $(BUILD_DIR)/usb_mouse.o
 LIB_OBJS = $(BUILD_DIR)/fs.o $(BUILD_DIR)/file_explorer.o $(BUILD_DIR)/ext2.o $(BUILD_DIR)/stdio.o $(BUILD_DIR)/compiler_helpers.o
@@ -113,7 +113,7 @@ SYS_OBJS = $(BUILD_DIR)/syscall.o $(BUILD_DIR)/ipc.o
 SECURITY_OBJS = $(BUILD_DIR)/security_stubs.o
 TEST_OBJS = $(BUILD_DIR)/unit_tests.o
 LOADER_OBJS = $(BUILD_DIR)/elf.o
-DRIVER_OBJS += $(BUILD_DIR)/ata.o $(BUILD_DIR)/fat32.o $(BUILD_DIR)/fatfs.o
+DRIVER_OBJS += $(BUILD_DIR)/ata.o $(BUILD_DIR)/fat32.o $(BUILD_DIR)/ahci.o $(BUILD_DIR)/fatfs.o
 CORE_OBJS += $(BUILD_DIR)/image.o
 CORE_OBJS += $(BUILD_DIR)/doc_viewer.o
 ALL_OBJS = $(BOOT_ASM_OBJS) $(BOOT_C_OBJS) $(KERNEL_OBJS) $(DRIVER_OBJS) $(LIB_OBJS) $(CORE_OBJS) $(ICON_OBJS) $(SECURITY_OBJS) $(TEST_OBJS) $(ARCH_OBJS) $(ARCH_ASM_OBJS) $(MM_OBJS) $(SYS_OBJS) $(LOADER_OBJS)
@@ -197,6 +197,10 @@ $(BUILD_DIR)/fat32.o: drivers/disk/fat32.c | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 	@echo "  [CC]    $< -> $@"
 
+$(BUILD_DIR)/ahci.o: drivers/disk/ahci.c | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+	@echo "  [CC]    $< -> $@"
+
 $(BUILD_DIR)/network.o: drivers/network.c | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 	@echo "  [CC]    $< -> $@"
@@ -231,7 +235,7 @@ $(BUILD_DIR)/hda.o: drivers/hda.c include/hda.h include/io.h | $(BUILD_DIR)
 $(BUILD_DIR)/wav.o: core/wav.c include/hda.h | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(BUILD_DIR)/player.o: core/player.c include/hda.h | $(BUILD_DIR)
+$(BUILD_DIR)/player.o: core/player.c include/hda.h include/settings.h | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD_DIR)/xhci.o: drivers/usb/xhci.c include/xhci.h | $(BUILD_DIR)

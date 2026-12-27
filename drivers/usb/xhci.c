@@ -959,22 +959,40 @@ static int xhci_start(uint32_t base)
         g_stage |= 4u;
     }
 
-    for (port = 0; port < g_xhci.max_ports; ++port) {
-        uint32_t reg = op + 0x400u + port * 0x10u;
-        if (!(rd(reg) & 1u))
-            continue;
-        g_stage |= 8u;
-        /* بلاش ما نكتبو 1 على bits اللي تتمسح بالكتابة */
-        wr(reg, (rd(reg) & 0x0E00C200u) | (1u << 4));
-        (void)wait_bits(reg, 1u << 21, 1u << 21);
-        serial_write("[xhci] port ");
-        serial_write_dec(port + 1u);
-        serial_write_line((rd(reg) & 2u) ? " enabled" : " reset failed");
-        if ((rd(reg) & 2u) && g_ndev < MAX_DEV) {
-            d = &g_dev[g_ndev];
-            memset(d, 0, sizeof(*d));
-            (void)xhci_enumerate(port + 1u, (rd(reg) >> 10) & 0xFu,
-                                 (rd(base + 0x10u) & 4u) ? 64u : 32u);
+    /* Scan the ports.  A keyboard that is slow to appear, or whose first enumeration
+     * failed, would stay dead until the next boot, so while no keyboard is ready we
+     * scan again a few times (ports that already have a device are skipped). */
+    {
+        uint32_t pass;
+        for (pass = 0; pass < 4u; ++pass) {
+            if (pass) {
+                if (g_stage & 16u)
+                    break;                      /* keyboard found */
+                serial_write_line("[xhci] no keyboard yet: scanning the ports again");
+                delay_us(800000u);
+            }
+            for (port = 0; port < g_xhci.max_ports; ++port) {
+                uint32_t reg = op + 0x400u + port * 0x10u;
+                uint32_t k, owned = 0;
+                for (k = 0; k < g_ndev; ++k)
+                    if (g_dev[k].port == port + 1u)
+                        owned = 1;
+                if (owned || !(rd(reg) & 1u))
+                    continue;
+                g_stage |= 8u;
+                /* بلاش ما نكتبو 1 على bits اللي تتمسح بالكتابة */
+                wr(reg, (rd(reg) & 0x0E00C200u) | (1u << 4));
+                (void)wait_bits(reg, 1u << 21, 1u << 21);
+                serial_write("[xhci] port ");
+                serial_write_dec(port + 1u);
+                serial_write_line((rd(reg) & 2u) ? " enabled" : " reset failed");
+                if ((rd(reg) & 2u) && g_ndev < MAX_DEV) {
+                    d = &g_dev[g_ndev];
+                    memset(d, 0, sizeof(*d));
+                    (void)xhci_enumerate(port + 1u, (rd(reg) >> 10) & 0xFu,
+                                         (rd(base + 0x10u) & 4u) ? 64u : 32u);
+                }
+            }
         }
     }
     /* الطلبات بعد ما نكملو الكل، باش ما يتخلطوش الـ events */

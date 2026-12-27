@@ -10,6 +10,7 @@
 #include "../../include/types.h"
 #include "../../include/string.h"
 #include "../../include/multiboot.h"
+#include "../../include/disk/ahci.h"
 #include <stdint.h>
 #include <stddef.h>
 
@@ -69,6 +70,7 @@ static int g_drive_count = 0;
 static uint8_t *g_img;                 /* start of the module, 0 = none */
 static uint32_t g_img_sectors;
 static int g_use_img;                  /* drive 0 is the image */
+static int g_ahci_sel = -1;            /* drive 0 is this AHCI (SATA) disk, read only */
 static ata_drive_info_t g_img_info;
 
 static void ata_image_find(void)
@@ -105,12 +107,33 @@ static void ata_image_find(void)
 int ata_image_available(void) { return g_img != 0; }
 int ata_image_active(void)    { return g_use_img; }
 
+/* AHCI disks (SATA, read only): select one as drive 0, or -1 for the IDE disk */
+int ata_ahci_count(void)  { return ahci_disk_count(); }
+int ata_ahci_active(void) { return g_ahci_sel >= 0; }
+int ata_ahci_use(int index)
+{
+    if (index >= ahci_disk_count())
+        return -1;
+    g_ahci_sel = index;
+    if (index >= 0) {
+        ata_drive_info_t inf;
+        g_use_img = 0;
+        (void)ahci_disk_info(index, &inf);
+        serial_write("[ata] drive 0 is SATA disk ");
+        serial_write(inf.model);
+        serial_write(" (AHCI, read only)\n");
+    }
+    return 0;
+}
+
 /* make drive 0 the boot image (1) or the IDE disk (0); -1 when there is no image */
 int ata_image_use(int on)
 {
     if (on && !g_img)
         return -1;
     g_use_img = on ? 1 : 0;
+    if (on)
+        g_ahci_sel = -1;
     if (on) {
         serial_write("[ata] drive 0 is the boot image from the multiboot module (");
         serial_write_dec(g_img_sectors / 2048u);
@@ -218,6 +241,8 @@ int ata_read_sector(uint8_t drive, uint32_t lba, uint8_t *buffer)
 {
     if (drive >= 2)
         return -1;
+    if (drive == 0 && g_ahci_sel >= 0)
+        return ahci_read(g_ahci_sel, lba, 1, buffer);
     if (drive == 0 && g_use_img)
         return ata_image_io(lba, 1, buffer, 0);
 
@@ -275,6 +300,8 @@ int ata_read_sectors(uint8_t drive, uint32_t lba, uint32_t count, uint8_t *buffe
     if (drive >= 2 || count == 0 || count > 128 || lba >= 0x10000000u ||
         count > 0x10000000u - lba)
         return -1;
+    if (drive == 0 && g_ahci_sel >= 0)
+        return ahci_read(g_ahci_sel, lba, count, buffer);
     if (drive == 0 && g_use_img)
         return ata_image_io(lba, count, buffer, 0);
     if (ata_wait_ready() < 0)
@@ -300,6 +327,8 @@ int ata_write_sectors(uint8_t drive, uint32_t lba, uint32_t count,
     if (drive >= 2 || count == 0 || count > 128 || lba >= 0x10000000u ||
         count > 0x10000000u - lba)
         return -1;
+    if (drive == 0 && g_ahci_sel >= 0)
+        return -1;                      /* AHCI is read only */
     if (drive == 0 && g_use_img)
         return ata_image_io(lba, count, (uint8_t *)buffer, 1);
     if (ata_wait_ready() < 0)
@@ -327,6 +356,8 @@ int ata_write_sector(uint8_t drive, uint32_t lba, const uint8_t *buffer)
 {
     if (drive >= 2)
         return -1;
+    if (drive == 0 && g_ahci_sel >= 0)
+        return -1;                      /* AHCI is read only */
     if (drive == 0 && g_use_img)
         return ata_image_io(lba, 1, (uint8_t *)buffer, 1);
 
@@ -368,6 +399,8 @@ int ata_identify(uint8_t drive, ata_drive_info_t *info)
 {
     if (drive >= 2 || !info)
         return -1;
+    if (drive == 0 && g_ahci_sel >= 0)
+        return ahci_disk_info(g_ahci_sel, info);
     if (drive == 0 && g_use_img) {
         *info = g_img_info;
         return 0;
@@ -440,13 +473,19 @@ int ata_init(void)
 
     /* a disk image loaded by GRUB as a module (see iso/boot/grub/grub.cfg) */
     g_use_img = 0;
+    g_ahci_sel = -1;
     ata_image_find();
+    (void)ahci_init();                  /* SATA disks (read only) */
 
     /* إذا لم نجد قرص، نستخدم قرص افتراضي (للتجربة في QEMU) */
     if (g_drive_count == 0) {
         g_drives[0].present = false;
         g_drives[0].size_mb = 0;
-        if (g_img) {                    /* no IDE disk: boot from the image */
+        if (ahci_disk_count() > 0) {    /* no IDE disk: first SATA disk is drive 0 */
+            ata_ahci_use(0);
+            (void)ahci_disk_info(0, &g_drives[0]);
+            g_drive_count = 1;
+        } else if (g_img) {                    /* no IDE disk: boot from the image */
             ata_image_use(1);
             g_drives[0] = g_img_info;
             g_drive_count = 1;
@@ -463,6 +502,11 @@ const ata_drive_info_t *ata_get_info(uint8_t drive)
 {
     if (drive >= 2)
         return NULL;
+    if (drive == 0 && g_ahci_sel >= 0) {
+        static ata_drive_info_t ahci_inf;
+        (void)ahci_disk_info(g_ahci_sel, &ahci_inf);
+        return &ahci_inf;
+    }
     if (drive == 0 && g_use_img)
         return &g_img_info;
     return &g_drives[drive];

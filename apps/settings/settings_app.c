@@ -20,21 +20,25 @@
 
 static const char *const names[SETTINGS_PAGES] = {
     "Home", "Appearance", "Notifications", "Time & Date", "System",
-    "Network"
+    "Network", "Sound"
 };
 static const char *const icons[SETTINGS_PAGES] = {
     "set_home", "set_look", "set_bell", "set_time", "set_system",
-    "set_net"
+    "set_net", "set_sound"
 };
 static const char *const about[SETTINGS_PAGES] = {
     "", "Wallpaper, windows, motion", "Pop-ups and history",
-    "Clock format and alarms", "Usage and system details", "Cards and cable"
+    "Clock format and alarms", "Usage and system details", "Cards and cable",
+    "Volume and test"
 };
 
 /* the choices of an option row: CHIP_W wide each, right aligned */
 #define CHIP_W 78
 #define CHIP_X(i, n) (PX + PW - 14 - ((n) - (i)) * (CHIP_W + 8) + 8)
 #define ROW_Y(row) (TITLE_H + 56 + (row) * 70)
+/* the volume bar, in the first row of the Sound page */
+#define VOL_W 250
+#define VOL_X (PX + PW - 16 - VOL_W - 48)
 
 static void panel(const settings_gfx_t *g, int x, int y, int w, int h,
                   unsigned fill)
@@ -180,6 +184,23 @@ void settings_app_draw(int page, const settings_info_t *info,
         row(g, ox, oy, 1, info->time, info->date);
         row(g, ox, oy, 2, "Alarm and timer", "In the Clock app");
         chip(g, ox + CHIP_X(0, 1), oy + ROW_Y(2) + 15, "Open", 0);
+    } else if (page == SETTINGS_SOUND) {
+        row(g, ox, oy, 0, "Volume", "Click the bar");
+        x = ox + VOL_X;
+        y = oy + ROW_Y(0) + 27;
+        w = VOL_W * g_settings.volume / 100;
+        g->fill(x, y, VOL_W, 6, 3, LINE, 255);
+        if (w >= 6)
+            g->fill(x, y, w, 6, 3, g_settings.muted ? MUTED : ACCENT, 255);
+        g->fill(x + w - 7, y - 4, 14, 14, 7, INK, 255);
+        number(text, g_settings.volume, "%");
+        g->text(x + VOL_W + 14, y - 5, 44, text, INK, 1);
+        row(g, ox, oy, 1, "Mute", "Silence all sound");
+        choices(g, ox, oy, 1, onoff, 2, g_settings.muted);
+        row(g, ox, oy, 2, "Test sound",
+            info->sound_card ? "A short beep" : "No sound card found");
+        if (info->sound_card)
+            chip(g, ox + CHIP_X(0, 1), oy + ROW_Y(2) + 15, "Play", 0);
     } else if (page == SETTINGS_NETWORK) {
         fact(g, ox, oy, 0, "Wired card", info->net_card);
         fact(g, ox, oy, 1, "MAC address", info->net_mac);
@@ -259,6 +280,19 @@ settings_action_t settings_app_click(int *page, int cx, int cy)
             return set(&g_settings.popup_secs, c == 0 ? 3 : c == 2 ? 10 : 5);
         if (chip_at(2, 1, cx, cy) == 0)
             return SETTINGS_CLEAR_NOTIFY;
+        break;
+    case SETTINGS_SOUND:
+        if (cx >= VOL_X - 10 && cx <= VOL_X + VOL_W + 10 &&
+            cy >= ROW_Y(0) + 12 && cy < ROW_Y(0) + 48) {
+            c = ((cx - VOL_X) * 20 + VOL_W / 2) / VOL_W * 5;
+            g_settings.volume = c < 0 ? 0 : c > 100 ? 100 : c;
+            g_settings.muted = 0;
+            return SETTINGS_VOLUME;
+        }
+        if ((c = chip_at(1, 2, cx, cy)) >= 0)
+            return set(&g_settings.muted, c) ? SETTINGS_VOLUME : SETTINGS_NONE;
+        if (chip_at(2, 1, cx, cy) == 0)
+            return SETTINGS_TEST_SOUND;
         break;
     case SETTINGS_TIME:
         if ((c = chip_at(0, 2, cx, cy)) >= 0)

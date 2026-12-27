@@ -353,6 +353,8 @@ void hda_set_volume(int percent)
     }
 }
 
+int hda_ready(void) { return g_ndacs != 0; }
+
 void hda_stop(void)
 {
     uint32_t i;
@@ -446,4 +448,24 @@ void hda_seek(uint32_t second)
             hda_pause();
     }
     g_seeking = 0;
+}
+
+/* a quarter second of 440 Hz (triangle wave, fading out), then silence */
+#define TONE_BYTES 48000u
+#define TONE_TAIL  38400u
+int hda_test_tone(void)
+{
+    static int16_t tone[(TONE_BYTES + TONE_TAIL) / 2u]
+        __attribute__((aligned(128)));
+    uint32_t i, frames = TONE_BYTES / 4u;
+
+    if (!hda_ready() || g_state != HDA_IDLE)
+        return -1;
+    for (i = 0; i < frames; i++) {
+        int phase = (int)((i * 440u) % 48000u);
+        int v = phase < 24000 ? phase - 12000 : 36000 - phase;
+        v = v / 2 * (int)((frames - i) / 16u) / (int)(frames / 16u);
+        tone[2u * i] = tone[2u * i + 1u] = (int16_t)v;
+    }
+    return hda_start(48000u, tone, TONE_BYTES, TONE_TAIL);
 }

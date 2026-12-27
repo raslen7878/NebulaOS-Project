@@ -186,10 +186,76 @@ static int fat32_type_ok(const uint8_t *type)
                               (type[4] == '3' && type[5] == '2'));
 }
 
+/* Is the sector at lba the boot sector of a FAT32 volume labelled NEBULA? */
+static int vbr_is_nebula(uint32_t lba)
+{
+    uint8_t sec[512];
+    fat32_boot_sector_t b;
+
+    if (lba == 0 || ata_read_sector(0, lba, sec) < 0)
+        return 0;
+    memcpy(&b, sec, sizeof(b));
+    return b.bytes_per_sector == 512 && b.sectors_per_cluster > 0 &&
+           fat32_type_ok(b.fs_type) &&
+           memcmp(b.volume_label, "NEBULA     ", 11) == 0;
+}
+
+/* Finds the FAT32 partition labelled NEBULA on drive 0, in the MBR (4 entries) or in
+   the GPT (up to 128 entries).  Returns its first sector, 0 when there is none. */
+static uint32_t find_nebula_partition(const uint8_t *mbr)
+{
+    uint8_t sec[512];
+    int i;
+
+    if (mbr[450] == 0xEE) {                 /* protective MBR: the disk is GPT */
+        uint32_t entries, esize, per_sec, n, lba_lo, lba_hi;
+        uint64_t table;
+        if (ata_read_sector(0, 1, sec) < 0 || memcmp(sec, "EFI PART", 8) != 0)
+            return 0;
+        table = *(uint64_t *)(void *)(sec + 72);
+        entries = *(uint32_t *)(void *)(sec + 80);
+        esize = *(uint32_t *)(void *)(sec + 84);
+        if (esize < 128 || esize > 512 || (esize & (esize - 1)) || table > 0xFFFFFFFFull)
+            return 0;
+        if (entries > 128)
+            entries = 128;
+        per_sec = 512u / esize;
+        for (n = 0; n < entries; n++) {
+            const uint8_t *e;
+            uint32_t j;
+            if (n % per_sec == 0 &&
+                ata_read_sector(0, (uint32_t)table + n / per_sec, sec) < 0)
+                return 0;
+            e = sec + (n % per_sec) * esize;
+            for (j = 0; j < 16 && e[j] == 0; j++) {}
+            if (j == 16)
+                continue;                   /* unused entry */
+            lba_lo = *(const uint32_t *)(const void *)(e + 32);
+            lba_hi = *(const uint32_t *)(const void *)(e + 36);
+            if (lba_hi == 0 && vbr_is_nebula(lba_lo)) {
+                return lba_lo;
+            }
+        }
+        return 0;
+    }
+    for (i = 0; i < 4; i++) {
+        const uint8_t *e = mbr + 446 + i * 16;
+        uint32_t lba = *(const uint32_t *)(const void *)(e + 8);
+        uint8_t type = e[4];
+        if (type == 0 || type == 0x05 || type == 0x0F || type == 0x85)
+            continue;
+        if (vbr_is_nebula(lba))
+            return lba;
+    }
+    return 0;
+}
+
 /* ============================================================
    fat32_init - تهيئة نظام الملفات
+   require_nebula: only mount a volume labelled NEBULA (used for SATA disks: a
+   Windows disk has other FAT32 volumes, for example the EFI partition).
    ============================================================ */
-static int fat32_mount(void)
+static int fat32_mount(int require_nebula)
 {
     int ret;
     uint8_t raw_sector[512];
@@ -210,14 +276,18 @@ static int fat32_mount(void)
     memcpy(&g_boot, raw_sector, sizeof(g_boot));
     if (!(g_boot.bytes_per_sector == 512 && g_boot.sectors_per_cluster > 0 &&
           fat32_type_ok(g_boot.fs_type))) {
-        /* دعم قرص MBR: اختر أول قسم FAT32 معروف فقط. */
+        /* MBR / GPT disk */
         int i;
-        for (i = 0; i < 4; ++i) {
-            uint8_t *entry = raw_sector + 446 + i * 16;
-            uint8_t type = entry[4];
-            if (type == 0x0B || type == 0x0C) {
-                partition_start = *(uint32_t *)(entry + 8);
-                break;
+        if (require_nebula) {
+            partition_start = find_nebula_partition(raw_sector);
+        } else {
+            for (i = 0; i < 4; ++i) {
+                uint8_t *entry = raw_sector + 446 + i * 16;
+                uint8_t type = entry[4];
+                if (type == 0x0B || type == 0x0C) {
+                    partition_start = *(uint32_t *)(entry + 8);
+                    break;
+                }
             }
         }
         if (!partition_start)
@@ -254,12 +324,15 @@ static int fat32_mount(void)
                 g_sectors_per_cluster + 2u)
         return -2;
 
-    g_writable = ata_image_active() ||
-                 memcmp(g_boot.volume_label, "NEBULA     ", 11) == 0;
+    if (require_nebula && memcmp(g_boot.volume_label, "NEBULA     ", 11) != 0)
+        return -2;
+    g_writable = !ata_ahci_active() && (ata_image_active() ||
+                 memcmp(g_boot.volume_label, "NEBULA     ", 11) == 0);
     g_fat32_initialized = 1;
     serial_write_line("[fat32] initialized successfully");
     if (!g_writable)
-        serial_write_line("[fat32] volume is not labelled NEBULA: mounted READ-ONLY");
+        serial_write_line(ata_ahci_active() ? "[fat32] SATA disk: mounted READ-ONLY"
+                                            : "[fat32] volume is not labelled NEBULA: mounted READ-ONLY");
 
     return 0;
 }
@@ -269,12 +342,24 @@ static int fat32_mount(void)
    module, drive 0 becomes that image and the mount is tried again. */
 int fat32_init(void)
 {
-    int ret = fat32_mount();
+    int ret = fat32_mount(0);
 
+    /* no FAT32 on the IDE disk: look at the SATA disks (AHCI, read only) */
+    if (ret != 0 && ata_ahci_count() > 0) {
+        int i;
+        for (i = 0; i < ata_ahci_count() && ret != 0; i++) {
+            ata_ahci_use(i);
+            ret = fat32_mount(1);
+            if (ret != 0)
+                serial_write_line("[fat32] no FAT32 volume labelled NEBULA on this SATA disk");
+        }
+        if (ret != 0)
+            ata_ahci_use(-1);
+    }
     if (ret != 0 && ata_image_available() && !ata_image_active()) {
         serial_write_line("[fat32] no FAT32 volume on the disk: trying the boot image");
         ata_image_use(1);
-        ret = fat32_mount();
+        ret = fat32_mount(0);
         if (ret != 0)
             ata_image_use(0);
     }

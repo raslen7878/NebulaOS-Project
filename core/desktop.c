@@ -22,6 +22,7 @@
 #include "../include/notify.h"
 #include "../include/settings.h"
 #include "../include/nic.h"
+#include "../include/hda.h"
 #include "../apps/settings/settings.h"
 #include "../include/system.h"
 #include "../include/io.h"
@@ -7008,6 +7009,7 @@ static void desktop_settings_draw(const wm_window_t *win)
     info.screen_h = (int)framebuffer_get_height();
     info.notifications = (int)notify_count();
     desktop_network_info(&info, mac, cable);
+    info.sound_card = hda_ready();
     settings_app_draw(g_settings_page, &info, &gfx, (int)win->x, (int)win->y);
     gui_text(win->x + win->w - WM_CLOSE_W - 24u, win->y + 12u, "_", 12u, 1,
              C_MUTED);
@@ -7060,6 +7062,13 @@ static void desktop_settings_click(uint32_t x, uint32_t y)
     } else if (action == SETTINGS_CHANGED) {
         settings_save();
         desktop_redraw_windows();
+    } else if (action == SETTINGS_VOLUME) {
+        hda_set_volume(settings_volume());
+        settings_save();
+        desktop_refresh_rects(&r, NULL);
+    } else if (action == SETTINGS_TEST_SOUND) {
+        hda_set_volume(settings_volume());
+        (void)hda_test_tone();
     } else if (action == SETTINGS_CLEAR_NOTIFY) {
         notify_clear();
         desktop_redraw_windows();
@@ -9011,6 +9020,7 @@ void desktop_gui_poll(void)
             nebula_ensure_system_dirs();
             (void)wallpaper_load_config();
             settings_load();
+            hda_set_volume(settings_volume());
             sm_fav_load();
             desktop_notify("launcher", "Welcome, Raslen", "NebulaOS is ready");
             /* the boot screen has no desktop icons yet: compose it once */

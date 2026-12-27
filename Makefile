@@ -68,7 +68,7 @@ DRIVER_OBJS += $(BUILD_DIR)/serial.o $(BUILD_DIR)/framebuffer.o $(BUILD_DIR)/rtc
 DRIVER_OBJS += $(BUILD_DIR)/driver_manager.o $(BUILD_DIR)/driver_stub.o
 DRIVER_OBJS += $(BUILD_DIR)/network_driver.o $(BUILD_DIR)/nvidia_fb.o $(BUILD_DIR)/cpu.o
 DRIVER_OBJS += $(BUILD_DIR)/ata.o $(BUILD_DIR)/fat32.o
-DRIVER_OBJS += $(BUILD_DIR)/xhci.o $(BUILD_DIR)/hda.o $(BUILD_DIR)/wav.o
+DRIVER_OBJS += $(BUILD_DIR)/xhci.o $(BUILD_DIR)/hda.o $(BUILD_DIR)/wav.o $(BUILD_DIR)/player.o
 DRIVER_OBJS += $(BUILD_DIR)/network.o $(BUILD_DIR)/ar9485.o $(BUILD_DIR)/pit.o $(BUILD_DIR)/motherboard.o $(BUILD_DIR)/bios.o $(BUILD_DIR)/mouse.o $(BUILD_DIR)/usb_mouse.o
 LIB_OBJS = $(BUILD_DIR)/fs.o $(BUILD_DIR)/file_explorer.o $(BUILD_DIR)/ext2.o $(BUILD_DIR)/stdio.o $(BUILD_DIR)/compiler_helpers.o
 CORE_OBJS = $(BUILD_DIR)/system_integration.o $(BUILD_DIR)/ai_core.o $(BUILD_DIR)/hw_detect.o
@@ -229,6 +229,9 @@ $(BUILD_DIR)/hda.o: drivers/hda.c include/hda.h include/io.h | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD_DIR)/wav.o: core/wav.c include/hda.h | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/player.o: core/player.c include/hda.h | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD_DIR)/xhci.o: drivers/usb/xhci.c include/xhci.h | $(BUILD_DIR)

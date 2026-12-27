@@ -315,7 +315,7 @@ static int stream_reset(uint32_t sd)
 /* Background playback: the DMA engine walks the whole buffer by itself. The only
  * software work is stopping it at the end (PIT tick, 100 Hz). */
 static volatile int g_state;               /* HDA_IDLE / PLAYING / PAUSED */
-static uint32_t g_sd, g_data_bytes;
+static uint32_t g_sd, g_data_bytes, g_rate;
 
 static void hda_tick(uint32_t ticks)
 {
@@ -327,6 +327,29 @@ static void hda_tick(uint32_t ticks)
 }
 
 int hda_state(void) { return g_state; }
+
+/* seconds played and song length */
+void hda_progress(uint32_t *pos, uint32_t *len)
+{
+    uint32_t bytes = g_state == HDA_IDLE ? 0 : rd32(g_sd + SD_LPIB);
+    if (bytes > g_data_bytes)
+        bytes = g_data_bytes;
+    *pos = g_rate ? bytes / (g_rate * 4u) : 0;
+    *len = g_rate ? g_data_bytes / (g_rate * 4u) : 0;
+}
+
+/* 0..100 on the DAC amplifiers; 100 = 0 dB */
+void hda_set_volume(int percent)
+{
+    uint32_t i, wcaps, max;
+    for (i = 0; i < g_ndacs; i++) {
+        wcaps = param(g_dacs[i], 0x09);
+        if (!(wcaps & 4u))
+            continue;
+        max = ((wcaps & 8u) ? param(g_dacs[i], 0x12) : g_afg_out_amp) & 0x7Fu;
+        set_amp(g_dacs[i], 0xB000u | (percent ? max * (uint32_t)percent / 100u : 0x80u));
+    }
+}
 
 void hda_stop(void)
 {
@@ -392,6 +415,7 @@ int hda_start(uint32_t rate, const void *pcm, uint32_t data_bytes, uint32_t tail
     wr8(sd + SD_CTL + 2, STREAM_TAG << 4);
     g_sd = sd;
     g_data_bytes = data_bytes;
+    g_rate = rate;
     wr8(sd + SD_CTL, 2);                   /* RUN */
     g_state = HDA_PLAYING;
     return 0;

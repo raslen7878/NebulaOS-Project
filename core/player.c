@@ -1,0 +1,203 @@
+/* Nebula Player: framebuffer UI. Keys: space n p s +/- q */
+#include "../include/types.h"
+#include "../include/framebuffer.h"
+#include "../include/keyboard.h"
+#include "../include/fs.h"
+#include "../include/string.h"
+#include "../include/vgacon.h"
+#include "../include/hda.h"
+
+#define MAX_SONGS 16
+static fs_dirent_t g_ents[64];
+static char g_songs[MAX_SONGS][64];
+static int g_n, g_cur, g_vol = 70;
+static uint32_t OX, OY;
+
+#define C(r,g,b) framebuffer_rgb(r,g,b)
+#define BG    C(14,6,40)
+#define PANEL C(24,11,62)
+#define ACC   C(128,30,255)
+#define DIM   C(56,34,110)
+#define INK C(240,236,255)
+#define GREY  C(160,145,200)
+
+static void rect(int x, int y, int w, int h, uint32_t c) { framebuffer_fill_rect(OX + x, OY + y, w, h, c); }
+static void text(int x, int y, const char *s, int scale, uint32_t c)
+{
+    char up[96];                               /* the font has no lowercase */
+    int i;
+    for (i = 0; s[i] && i < 95; i++)
+        up[i] = (s[i] >= 'a' && s[i] <= 'z') ? s[i] - 32 : s[i];
+    up[i] = 0;
+    framebuffer_draw_text(OX + x, OY + y, up, scale, c);
+}
+
+/* triangle pointing right (dir 1) or left (dir -1), 16 px high */
+static void tri(int x, int y, int dir)
+{
+    int i;
+    for (i = 0; i < 16; i++) {
+        int w = i < 8 ? i + 1 : 16 - i;
+        rect(dir > 0 ? x : x + 12 - w * 3 / 2, y + i, w * 3 / 2, 1, C(240,236,255));
+    }
+}
+
+static void disc(int cx, int cy, int r, uint32_t c)
+{
+    int x, y;
+    for (y = -r; y <= r; y++) {
+        for (x = 0; (x + 1) * (x + 1) + y * y <= r * r; x++) ;
+        rect(cx - x, cy + y, 2 * x + 1, 1, c);
+    }
+}
+
+static void mmss(uint32_t sec, char *o)
+{
+    o[0] = '0' + sec / 600 % 10; o[1] = '0' + sec / 60 % 10; o[2] = ':';
+    o[3] = '0' + sec % 60 / 10;  o[4] = '0' + sec % 10;      o[5] = 0;
+}
+
+static void scan(void)
+{
+    int i, n = fs_readdir("/", g_ents, 64), len;
+    g_n = 0;
+    for (i = 0; i < n && g_n < MAX_SONGS; i++) {
+        len = (int)strlen(g_ents[i].name);
+        if (len < 5 || len > 60 || g_ents[i].name[len - 4] != '.' ||
+            (g_ents[i].name[len - 3] | 32) != 'w' || (g_ents[i].name[len - 2] | 32) != 'a' ||
+            (g_ents[i].name[len - 1] | 32) != 'v')
+            continue;
+        g_songs[g_n][0] = '/';
+        memcpy(g_songs[g_n] + 1, g_ents[i].name, len + 1);
+        g_n++;
+    }
+}
+
+static void draw_frame(void)
+{
+    int i, y;
+    framebuffer_clear(C(6,2,20));
+    rect(0, 0, 960, 600, BG);
+    rect(0, 0, 960, 2, ACC); rect(0, 598, 960, 2, ACC);
+    rect(0, 0, 2, 600, ACC); rect(958, 0, 2, 600, ACC);
+    text(24, 18, "Nebula Player", 2, INK);
+    rect(2, 52, 956, 1, DIM);
+    rect(14, 70, 150, 40, ACC);
+    text(28, 82, "Now Playing", 1, INK);
+    text(28, 134, "Library", 1, GREY);
+    text(24, 520, "NebulaOS", 2, INK);
+    text(24, 546, "Beyond Limits", 1, GREY);
+    /* cover art: planet with a ring */
+    rect(190, 74, 220, 220, PANEL);
+    disc(300, 180, 62, C(70,25,170));
+    disc(286, 166, 40, C(92,40,205));
+    rect(214, 184, 172, 5, C(200,120,255));
+    /* playlist */
+    rect(694, 70, 250, 430, PANEL);
+    text(710, 86, "Playlist", 2, INK);
+    for (i = 0; i < g_n; i++) {
+        y = 122 + i * 23;
+        if (i == g_cur) rect(700, y - 5, 238, 22, ACC);
+        text(712, y, g_songs[i] + 1, 1, i == g_cur ? INK : GREY);
+    }
+    if (!g_n) text(712, 122, "No .WAV files in /", 1, GREY);
+    text(440, 110, g_n ? g_songs[g_cur] + 1 : "-", 2, INK);
+    text(440, 150, "NebulaOS", 1, GREY);
+    text(190, 540, "SPACE play/pause  N next  P prev  S stop  +/- volume  Q quit", 1, GREY);
+}
+
+static void button(int cx, int r)
+{
+    disc(cx, 420, r, ACC);
+    disc(cx, 420, r - 2, PANEL);
+}
+
+static void draw_status(void)
+{
+    uint32_t pos = 0, len = 0;
+    int i, fill, st = hda_state();
+    char t[6];
+
+    hda_progress(&pos, &len);
+    fill = len ? (int)(pos * 480u / len) : 0;
+    rect(180, 325, 510, 50, BG);
+    rect(190, 336, 480, 6, DIM);
+    rect(190, 336, fill, 6, ACC);
+    disc(190 + fill, 339, 8, INK);
+    mmss(pos, t); text(190, 356, t, 1, INK);
+    mmss(len, t); text(630, 356, t, 1, INK);
+    button(330, 26); rect(321, 412, 3, 16, INK); tri(326, 412, -1);
+    button(530, 26); tri(522, 412, 1); rect(536, 412, 3, 16, INK);
+    button(430, 36);
+    if (st == HDA_PLAYING) { rect(421, 408, 6, 24, INK); rect(433, 408, 6, 24, INK); }
+    else tri(424, 412, 1);
+    /* equalizer: decorative, moves only while playing */
+    rect(440, 180, 240, 90, BG);
+    for (i = 0; i < 24; i++) {
+        int h = st == HDA_PLAYING ? 8 + (int)((pos * 37u + i * 29u) % 64u) : 6;
+        rect(440 + i * 10, 268 - h, 6, h, ACC);
+    }
+    rect(190, 455, 480, 40, PANEL);
+    text(204, 471, "Volume", 1, GREY);
+    rect(280, 473, 300, 5, DIM);
+    rect(280, 473, g_vol * 3, 5, ACC);
+    disc(280 + g_vol * 3, 475, 7, INK);
+    mmss(0, t);
+    t[0] = g_vol >= 100 ? '1' : ' '; t[1] = '0' + g_vol / 10 % 10; t[2] = '0' + g_vol % 10; t[3] = '%'; t[4] = 0;
+    text(604, 471, t, 1, INK);
+}
+
+static void start(int i)
+{
+    if (!g_n) return;
+    g_cur = (i + g_n) % g_n;
+    draw_frame();
+    text(440, 300, "Loading...", 1, GREY);
+    if (wav_play(g_songs[g_cur]) != 0) {
+        rect(440, 300, 200, 12, BG);
+        text(440, 300, "Cannot play this file", 1, C(255,110,130));
+    } else {
+        rect(440, 300, 200, 12, BG);
+        hda_set_volume(g_vol);
+    }
+}
+
+int player_run(void)
+{
+    char k;
+    uint32_t pos, len, shown = ~0u;
+    int st, last = -1, dirty = 1;
+
+    if (!framebuffer_is_available() || framebuffer_get_width() < 960 || framebuffer_get_height() < 600)
+        return -1;
+    OX = (framebuffer_get_width() - 960) / 2;
+    OY = (framebuffer_get_height() - 600) / 2;
+    scan();
+    if (g_cur >= g_n) g_cur = 0;
+    draw_frame();
+    for (;;) {
+        if (kbd_getchar_nonblock(&k) > 0) {
+            if (k == 'q') break;
+            if (k == ' ') {
+                if (hda_state() == HDA_PLAYING) hda_pause();
+                else if (hda_state() == HDA_PAUSED) hda_resume();
+                else start(g_cur);
+            }
+            if (k == 'n') start(g_cur + 1);
+            if (k == 'p') start(g_cur - 1);
+            if (k == 's') wav_stop();
+            if ((k == '+' || k == '=') && g_vol < 100) hda_set_volume(g_vol += 10);
+            if (k == '-' && g_vol > 0) hda_set_volume(g_vol -= 10);
+            dirty = 1;
+        }
+        hda_progress(&pos, &len);
+        st = hda_state();
+        if (dirty || pos != shown || st != last) {
+            draw_status();
+            shown = pos; last = st; dirty = 0;
+        }
+        __asm__ volatile("hlt");
+    }
+    vgacon_clear();              /* the music keeps playing */
+    return 0;
+}

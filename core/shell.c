@@ -626,7 +626,7 @@ static const char *const g_builtin_names[] = {
     "echo", "help", "clear", "ls", "cd", "pwd", "cat", "mkdir", "touch", "write",
     "rm", "cp", "mv", "whoami", "id", "login", "logout", "su", "useradd",
     "groupadd", "groups", "ping", "diskinfo", "diskls", "uptime", "usb",
-    "schedtest", "reboot", "shutdown", "play", "stop", "pause", "resume", 0
+    "schedtest", "reboot", "shutdown", "play", "stop", "pause", "resume", "player", 0
 };
 
 static int shell_is_builtin(const char *name)
@@ -865,6 +865,10 @@ static int shell_dispatch(shell_cmd_t *cmd)
     if (strcmp(cmd->cmd, "stop") == 0) { wav_stop(); return 0; }
     if (strcmp(cmd->cmd, "pause") == 0) { hda_pause(); return 0; }
     if (strcmp(cmd->cmd, "resume") == 0) { hda_resume(); return 0; }
+    if (strcmp(cmd->cmd, "player") == 0) {
+        if (player_run() != 0) vgacon_print("player: needs a 960x600 framebuffer\n");
+        return 0;
+    }
     if (strcmp(cmd->cmd, "schedtest") == 0) return cmd_schedtest(cmd->argc, cmd->args);
     {
         char path[256];

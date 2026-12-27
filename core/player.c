@@ -13,6 +13,8 @@ static fs_dirent_t g_ents[64];
 static char g_songs[MAX_SONGS][64];
 static int g_n, g_cur, g_vol = 70;
 static uint32_t OX, OY;
+static int g_want;                 /* 1: go on to the next song when this one ends */
+static int g_shuffle, g_repeat;    /* repeat: 0 off, 1 all, 2 one */
 
 #define C(r,g,b) framebuffer_rgb(r,g,b)
 #define BG    C(14,6,40)
@@ -127,7 +129,7 @@ static void draw_frame(void)
     if (!g_n) text(712, 122, "No .WAV files in /", 1, GREY);
     text(440, 110, g_n ? g_songs[g_cur] + 1 : "-", 2, INK);
     text(440, 150, "NebulaOS", 1, GREY);
-    text(190, 540, "SPACE play/pause  N next  P prev  S stop  +/- volume  Q quit", 1, GREY);
+    text(190, 540, "SPACE play/pause  N next  P prev  S stop  X shuffle  R repeat  +/- volume  Q quit", 1, GREY);
 }
 
 static void button(int cx, int r)
@@ -156,6 +158,9 @@ static void draw_status(void)
     if (st == HDA_PLAYING) { rect(421, 408, 6, 24, INK); rect(433, 408, 6, 24, INK); }
     else tri(424, 412, 1);
     /* equalizer: decorative, moves only while playing */
+    button(240, 22); text(224, 416, "SHF", 1, g_shuffle ? INK : GREY);
+    button(620, 22);
+    text(604, 416, g_repeat == 2 ? "RP1" : "RPT", 1, g_repeat ? INK : GREY);
     rect(440, 180, 240, 90, BG);
     for (i = 0; i < 24; i++) {
         int h = st == HDA_PLAYING ? 8 + (int)((pos * 37u + i * 29u) % 64u) : 6;
@@ -175,6 +180,7 @@ static void start(int i)
 {
     if (!g_n) return;
     g_cur = (i + g_n) % g_n;
+    g_want = 0;
     draw_frame();
     text(440, 300, "Loading...", 1, GREY);
     text(920, 18, "X", 2, INK);
@@ -184,7 +190,27 @@ static void start(int i)
     } else {
         rect(440, 300, 200, 12, BG);
         hda_set_volume(g_vol);
+        g_want = 1;
     }
+}
+
+static int random_other(void)
+{
+    static uint32_t seed;
+    uint32_t lo, hi;
+    if (g_n < 2) return g_cur;
+    __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
+    seed = seed * 1103515245u + 12345u + lo;
+    return (g_cur + 1 + (int)((seed >> 16) % (uint32_t)(g_n - 1))) % g_n;
+}
+
+/* the song ended by itself: what comes next? */
+static void song_ended(void)
+{
+    g_want = 0;
+    if (g_repeat == 2) start(g_cur);
+    else if (g_shuffle) start(random_other());      /* shuffle never runs out */
+    else if (g_cur + 1 < g_n || g_repeat == 1) start(g_cur + 1);
 }
 
 static int inside(int x, int y, int l, int t, int w, int h)
@@ -197,6 +223,8 @@ static char click_key(int x, int y)
 {
     int i;
     x -= (int)OX; y -= (int)OY;
+    if (inside(x, y, 218, 398, 44, 44)) return 'x';
+    if (inside(x, y, 598, 398, 44, 44)) return 'r';
     if (inside(x, y, 910, 8, 40, 36)) return 'q';
     if (inside(x, y, 304, 394, 52, 52)) return 'p';
     if (inside(x, y, 394, 384, 72, 72)) return ' ';
@@ -249,11 +277,18 @@ int player_run(void)
                 else if (hda_state() == HDA_PAUSED) hda_resume();
                 else start(g_cur);
             }
-            if (k == 'n') start(g_cur + 1);
+            if (k == 'x') g_shuffle = !g_shuffle;
+            if (k == 'r') g_repeat = (g_repeat + 1) % 3;
+            if (k == 'n') start(g_shuffle ? random_other() : g_cur + 1);
             if (k == 'p') start(g_cur - 1);
-            if (k == 's') wav_stop();
+            if (k == 's') { g_want = 0; wav_stop(); }
             if ((k == '+' || k == '=') && g_vol < 100) hda_set_volume(g_vol += 10);
             if (k == '-' && g_vol > 0) hda_set_volume(g_vol -= 10);
+            dirty = 1;
+        }
+        if (g_want && hda_state() == HDA_IDLE) {
+            mouse_clear_cursor();
+            song_ended();
             dirty = 1;
         }
         hda_progress(&pos, &len);

@@ -35,6 +35,11 @@ int ata_write_sector(uint8_t drive, uint32_t lba, const uint8_t *buffer);
 int ata_read_sectors(uint8_t drive, uint32_t lba, uint32_t count, uint8_t *buffer);
 int ata_write_sectors(uint8_t drive, uint32_t lba, uint32_t count, const uint8_t *buffer);
 
+/* disk image loaded by GRUB as a multiboot module (RAM, read/write, lost at power off) */
+int ata_image_available(void);
+int ata_image_active(void);              /* drive 0 is the image */
+int ata_image_use(int on);               /* 1: drive 0 = image, 0: drive 0 = IDE disk; -1 = no image */
+
 /* تعريف القرص */
 int ata_identify(uint8_t drive, ata_drive_info_t *info);
 

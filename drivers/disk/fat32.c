@@ -113,8 +113,16 @@ static int read_sector(uint32_t lba, uint8_t *buffer)
     return ata_read_sector(0, g_volume_start_sector + lba, buffer);
 }
 
+/* Writing to a real disk is only allowed on a volume labelled NEBULA (or on the
+   RAM boot image).  Any other FAT32 partition is mounted read-only, so a disk
+   with somebody's data on it can never be damaged by mistake. */
+static int g_writable;
+extern void serial_write_line(const char *);
+
 static int write_sector(uint32_t lba, const uint8_t *buffer)
 {
+    if (!g_writable)
+        return -1;
     return ata_write_sector(0, g_volume_start_sector + lba, buffer);
 }
 
@@ -181,7 +189,7 @@ static int fat32_type_ok(const uint8_t *type)
 /* ============================================================
    fat32_init - تهيئة نظام الملفات
    ============================================================ */
-int fat32_init(void)
+static int fat32_mount(void)
 {
     int ret;
     uint8_t raw_sector[512];
@@ -246,10 +254,31 @@ int fat32_init(void)
                 g_sectors_per_cluster + 2u)
         return -2;
 
+    g_writable = ata_image_active() ||
+                 memcmp(g_boot.volume_label, "NEBULA     ", 11) == 0;
     g_fat32_initialized = 1;
     serial_write_line("[fat32] initialized successfully");
+    if (!g_writable)
+        serial_write_line("[fat32] volume is not labelled NEBULA: mounted READ-ONLY");
 
     return 0;
+}
+
+/* Mounts the volume on drive 0.  When the IDE disk has no FAT32 volume (a normal
+   PC: NTFS, AHCI/NVMe, or no IDE at all) and GRUB loaded a disk image as a
+   module, drive 0 becomes that image and the mount is tried again. */
+int fat32_init(void)
+{
+    int ret = fat32_mount();
+
+    if (ret != 0 && ata_image_available() && !ata_image_active()) {
+        serial_write_line("[fat32] no FAT32 volume on the disk: trying the boot image");
+        ata_image_use(1);
+        ret = fat32_mount();
+        if (ret != 0)
+            ata_image_use(0);
+    }
+    return ret;
 }
 
 /* ============================================================

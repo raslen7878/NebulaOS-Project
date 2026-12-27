@@ -11,6 +11,7 @@
 #include "../include/types.h"
 #include "../include/device_manager.h"
 #include "../include/string.h"
+#include "../include/serial.h"
 
 /* ============================================================
    Hardware Constants (من atkbd.c)
@@ -161,6 +162,14 @@ static char apply_shift_symbol(char c)
    ============================================================ */
 static bool extended = false;   /* وصلنا prefix 0xE0 */
 
+/* Held keys for the SDK: [0] plain scancodes, [1] E0-prefixed ones */
+static volatile uint8_t g_key_down[2][128];
+
+int kbd_key_is_pressed(uint8_t scancode, int is_extended)
+{
+    return g_key_down[is_extended != 0][scancode & 0x7F];
+}
+
 int kbd_handle_scancode(uint8_t scancode)
 {
     char c;
@@ -172,6 +181,7 @@ int kbd_handle_scancode(uint8_t scancode)
     }
     was_extended = extended;
     extended = false;
+    g_key_down[was_extended][scancode & 0x7F] = (scancode & 0x80) == 0;
 
     /* Scancode Set 1: key release is the same code + 0x80 */
     if (scancode & 0x80) {
@@ -253,6 +263,93 @@ int kb_dev_write(struct device *dev, const void *buffer, size_t size);
 int kb_dev_ioctl(struct device *dev, int cmd, void *arg);
 
 
+
+/* ============================================================
+   i8042 init: after the BIOS/GRUB the controller can be left with IRQ1 off,
+   the keyboard clock disabled or the port disabled (real PCs); QEMU hides it.
+   ============================================================ */
+static int i8042_wait_in(void)
+{
+    uint32_t n;
+    for (n = 0; n < 200000u; ++n)
+        if ((inb(KBD_STATUS_REG) & KBD_STATUS_IN_BUF_FULL) == 0u)
+            return 0;
+    return -1;
+}
+
+static int i8042_wait_out(void)
+{
+    uint32_t n;
+    for (n = 0; n < 200000u; ++n)
+        if (inb(KBD_STATUS_REG) & KBD_STATUS_OUT_BUF_FULL)
+            return 0;
+    return -1;
+}
+
+static void i8042_flush(void)
+{
+    int n;
+    for (n = 0; n < 64 && (inb(KBD_STATUS_REG) & KBD_STATUS_OUT_BUF_FULL); ++n)
+        (void)inb(KBD_DATA_REG);
+}
+
+static int i8042_cmd(uint8_t cmd)
+{
+    if (i8042_wait_in() != 0) return -1;
+    outb(cmd, KBD_CMD_REG);
+    return 0;
+}
+
+/* sends a byte to the keyboard, waits for 0xFA (retries on 0xFE) */
+static int kbd_send(uint8_t byte)
+{
+    int tries;
+    for (tries = 0; tries < 3; ++tries) {
+        uint8_t r;
+        if (i8042_wait_in() != 0) return -1;
+        outb(byte, KBD_DATA_REG);
+        if (i8042_wait_out() != 0) return -1;
+        r = inb(KBD_DATA_REG);
+        if (r == 0xFAu) return 0;
+        if (r != 0xFEu) return -1;
+    }
+    return -1;
+}
+
+static void kbd_hw_init(void)
+{
+    uint8_t cfg = 0;
+    int have_cfg = 0;
+
+    (void)i8042_cmd(0xADu);                 /* keyboard port off while we configure */
+    (void)i8042_cmd(0xA7u);                 /* mouse port off (mouse_init turns it on) */
+    i8042_flush();
+
+    if (i8042_cmd(0x20u) == 0 && i8042_wait_out() == 0) {
+        cfg = inb(KBD_DATA_REG);
+        have_cfg = 1;
+    }
+    serial_write("[kbd] i8042 config before: ");
+    if (have_cfg) serial_write_hex(cfg); else serial_write("none");
+    serial_write("\n");
+
+    cfg = (uint8_t)((cfg | 0x01u | 0x40u) & (uint8_t)~0x10u);   /* IRQ1 on, translate to set 1, kbd clock on */
+    if (i8042_cmd(0x60u) == 0 && i8042_wait_in() == 0)
+        outb(cfg, KBD_DATA_REG);
+
+    (void)i8042_cmd(0xAEu);                 /* keyboard port on */
+    i8042_flush();
+
+    /* scancode set 2 (the controller translates it to set 1), then enable scanning */
+    if (kbd_send(0xF0u) == 0)
+        (void)kbd_send(0x02u);
+    if (kbd_send(0xF4u) == 0)
+        serial_write_line("[kbd] keyboard answered, scanning on");
+    else
+        serial_write_line("[kbd] no answer from a PS/2 keyboard (USB keyboard?)");
+    i8042_flush();
+}
+
 /* ============================================================
    kbd_init - تهيئة لوحة المفاتيح
    (مستخرج من atkbd.c - atkbd_init)
@@ -279,6 +376,7 @@ int kbd_init(void)
     kb_ops.ioctl = kb_dev_ioctl;
     device_manager_set_operations("keyboard", &kb_ops);
 
+    kbd_hw_init();
     return 0;
 }
 
@@ -340,8 +438,11 @@ void keyboard_irq_handler(void *ignored)
 {
     (void)ignored;
 
-    if (inb(KBD_STATUS_REG) & KBD_STATUS_OUT_BUF_FULL) {
-        uint8_t scancode = inb(KBD_DATA_REG);
-        kbd_handle_scancode(scancode);
+    int n;
+    for (n = 0; n < 16; ++n) {              /* drain: one IRQ can carry several bytes */
+        uint8_t status = inb(KBD_STATUS_REG);
+        if (!(status & KBD_STATUS_OUT_BUF_FULL) || (status & 0x20u))
+            break;                          /* empty, or mouse data (IRQ12 handler's) */
+        kbd_handle_scancode(inb(KBD_DATA_REG));
     }
 }

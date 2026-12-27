@@ -9,6 +9,12 @@
 #include "../../include/io.h"
 #include "../../include/types.h"
 #include "../../include/string.h"
+#include "../../include/multiboot.h"
+#include <stdint.h>
+#include <stddef.h>
+
+extern void serial_write(const char *);
+extern void serial_write_dec(uint32_t);
 
 /* ============================================================
    ATA Ports (من Intel ICH datasheet)
@@ -53,6 +59,76 @@
    ============================================================ */
 static ata_drive_info_t g_drives[2];   /* master + slave */
 static int g_drive_count = 0;
+
+/* ============================================================
+   Boot image: a disk image that GRUB loaded into RAM as a multiboot module.
+   It works on any PC (no disk or USB driver needed) and is used as drive 0
+   when there is no usable IDE disk.  Its contents live in RAM: writes work
+   but are lost at power off.
+   ============================================================ */
+static uint8_t *g_img;                 /* start of the module, 0 = none */
+static uint32_t g_img_sectors;
+static int g_use_img;                  /* drive 0 is the image */
+static ata_drive_info_t g_img_info;
+
+static void ata_image_find(void)
+{
+    const multiboot_info_t *info = multiboot_info();
+    const multiboot_module_t *mods;
+    uint32_t i;
+
+    g_img = 0;
+    g_img_sectors = 0;
+    if (!info || !(info->flags & MULTIBOOT_INFO_FLAG_MODULES) ||
+        !info->mods_addr || !info->mods_count || info->mods_count > 64u)
+        return;
+    mods = (const multiboot_module_t *)(uintptr_t)info->mods_addr;
+    for (i = 0; i < info->mods_count; i++) {
+        const uint8_t *m = (const uint8_t *)(uintptr_t)mods[i].mod_start;
+        uint32_t len = mods[i].mod_end > mods[i].mod_start ?
+                       mods[i].mod_end - mods[i].mod_start : 0;
+        /* a disk image: at least 64 KB, with the 0x55AA boot signature in sector 0 */
+        if (len >= 65536u && m[510] == 0x55 && m[511] == 0xAA) {
+            g_img = (uint8_t *)(uintptr_t)mods[i].mod_start;
+            g_img_sectors = len / 512u;
+            memset(&g_img_info, 0, sizeof(g_img_info));
+            g_img_info.present = true;
+            g_img_info.sectors = g_img_sectors;
+            g_img_info.sector_size = 512;
+            g_img_info.size_mb = g_img_sectors / 2048u;
+            strcpy(g_img_info.model, "NebulaOS boot image (RAM)");
+            return;
+        }
+    }
+}
+
+int ata_image_available(void) { return g_img != 0; }
+int ata_image_active(void)    { return g_use_img; }
+
+/* make drive 0 the boot image (1) or the IDE disk (0); -1 when there is no image */
+int ata_image_use(int on)
+{
+    if (on && !g_img)
+        return -1;
+    g_use_img = on ? 1 : 0;
+    if (on) {
+        serial_write("[ata] drive 0 is the boot image from the multiboot module (");
+        serial_write_dec(g_img_sectors / 2048u);
+        serial_write(" MB, in RAM)\n");
+    }
+    return 0;
+}
+
+static int ata_image_io(uint32_t lba, uint32_t count, uint8_t *buf, int write)
+{
+    if (count == 0 || lba >= g_img_sectors || count > g_img_sectors - lba)
+        return -1;
+    if (write)
+        memcpy(g_img + (size_t)lba * 512u, buf, (size_t)count * 512u);
+    else
+        memcpy(buf, g_img + (size_t)lba * 512u, (size_t)count * 512u);
+    return 0;
+}
 
 /* block transfers: one command moves many sectors */
 static inline void ata_insw(uint16_t port, void *addr, uint32_t cnt)
@@ -142,6 +218,8 @@ int ata_read_sector(uint8_t drive, uint32_t lba, uint8_t *buffer)
 {
     if (drive >= 2)
         return -1;
+    if (drive == 0 && g_use_img)
+        return ata_image_io(lba, 1, buffer, 0);
 
     /* الانتظار حتى القرص جاهز */
     if (ata_wait_ready() < 0)
@@ -197,6 +275,8 @@ int ata_read_sectors(uint8_t drive, uint32_t lba, uint32_t count, uint8_t *buffe
     if (drive >= 2 || count == 0 || count > 128 || lba >= 0x10000000u ||
         count > 0x10000000u - lba)
         return -1;
+    if (drive == 0 && g_use_img)
+        return ata_image_io(lba, count, buffer, 0);
     if (ata_wait_ready() < 0)
         return -2;
     outb((uint8_t)count, ATA_PRIMARY_SECCOUNT);
@@ -220,6 +300,8 @@ int ata_write_sectors(uint8_t drive, uint32_t lba, uint32_t count,
     if (drive >= 2 || count == 0 || count > 128 || lba >= 0x10000000u ||
         count > 0x10000000u - lba)
         return -1;
+    if (drive == 0 && g_use_img)
+        return ata_image_io(lba, count, (uint8_t *)buffer, 1);
     if (ata_wait_ready() < 0)
         return -2;
     outb((uint8_t)count, ATA_PRIMARY_SECCOUNT);
@@ -245,6 +327,8 @@ int ata_write_sector(uint8_t drive, uint32_t lba, const uint8_t *buffer)
 {
     if (drive >= 2)
         return -1;
+    if (drive == 0 && g_use_img)
+        return ata_image_io(lba, 1, (uint8_t *)buffer, 1);
 
     /* الانتظار حتى القرص جاهز */
     if (ata_wait_ready() < 0)
@@ -284,6 +368,10 @@ int ata_identify(uint8_t drive, ata_drive_info_t *info)
 {
     if (drive >= 2 || !info)
         return -1;
+    if (drive == 0 && g_use_img) {
+        *info = g_img_info;
+        return 0;
+    }
 
     /* اختيار القرص */
     uint8_t drive_select = (drive == 0) ? ATA_MASTER : ATA_SLAVE;
@@ -350,10 +438,19 @@ int ata_init(void)
             g_drive_count++;
     }
 
+    /* a disk image loaded by GRUB as a module (see iso/boot/grub/grub.cfg) */
+    g_use_img = 0;
+    ata_image_find();
+
     /* إذا لم نجد قرص، نستخدم قرص افتراضي (للتجربة في QEMU) */
     if (g_drive_count == 0) {
         g_drives[0].present = false;
         g_drives[0].size_mb = 0;
+        if (g_img) {                    /* no IDE disk: boot from the image */
+            ata_image_use(1);
+            g_drives[0] = g_img_info;
+            g_drive_count = 1;
+        }
     }
 
     return g_drive_count;
@@ -366,5 +463,7 @@ const ata_drive_info_t *ata_get_info(uint8_t drive)
 {
     if (drive >= 2)
         return NULL;
+    if (drive == 0 && g_use_img)
+        return &g_img_info;
     return &g_drives[drive];
 }

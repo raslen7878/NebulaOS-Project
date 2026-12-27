@@ -705,7 +705,8 @@ void window_manager_draw_taskbar(void)
         const char *icon = win->type == WM_WINDOW_FILES ? "files" :
                            win->type == WM_WINDOW_CALCULATOR ? "calculator" :
                            win->type == WM_WINDOW_DOCS ? "docs" :
-                           win->type == WM_WINDOW_CLOCK ? "clock" : "terminal";
+                           win->type == WM_WINDOW_CLOCK ? "clock" :
+                           (uint32_t)win->type >= 64u ? "window" : "terminal";
         g_tab_x[i] = x;
         g_tab_w[i] = w;
         g_tab_ids[i] = win->id;

@@ -35,6 +35,11 @@
 #include "../apps/calculator/calculator.h"
 #include "../apps/docs/docs.h"
 #include "../apps/clock/clock.h"
+#include "../sdk/include/nebula/window.h"
+
+void sdk_hello_open(void);
+void sdk_gallery_open(void);
+#define API_WINDOW_BASE 64u      /* window types made by the SDK */
 #include "../include/acpi_driver.h"
 
 /* the kernel's string.c has no strcat */
@@ -6194,7 +6199,8 @@ static void desktop_draw_switcher(void)
         icon = win.type == WM_WINDOW_FILES ? "files" :
                win.type == WM_WINDOW_CALCULATOR ? "calculator" :
                win.type == WM_WINDOW_DOCS ? "docs" :
-               win.type == WM_WINDOW_CLOCK ? "clock" : "terminal";
+               win.type == WM_WINDOW_CLOCK ? "clock" :
+               (uint32_t)win.type >= API_WINDOW_BASE ? "window" : "terminal";
         gui_box(x, y, cw, SWITCH_CARD_H, 9u, selected ? C_ACCENT : C_LINE,
                 selected ? C_SELECT : C_FIELD);
         if (!icon_draw_named(icon, x + (cw - 36u) / 2u, y + 10u, 36u, 36u))
@@ -6220,17 +6226,17 @@ static void desktop_draw_switcher(void)
 #define SM_CELL_H   86u
 #define SM_GRID_X   (SM_SIDE + 5u)
 #define SM_GRID_Y   (SM_HEAD + 10u)
-#define SM_APPS     7u
+#define SM_APPS     9u
 #define SM_QUERY    20u
 
 enum { SM_ALL, SM_FAVORITES, SM_RECENT, SM_SETTINGS, SM_POWER, SM_PAGES };
 
 /* same order as the dock */
 static const char *const sm_names[SM_APPS] = {
-    "Files", "Terminal", "Notes", "Images", "Calculator", "Docs", "Clock"
+    "Files", "Terminal", "Notes", "Images", "Calculator", "Docs", "Clock", "SDK Demo", "Widgets"
 };
 static const char *const sm_icons[SM_APPS] = {
-    "files", "terminal", "notes", "images", "calculator", "docs", "clock"
+    "files", "terminal", "notes", "images", "calculator", "docs", "clock", "window", "window"
 };
 static const char *const sm_pages[SM_PAGES] = {
     "All Apps", "Favorites", "Recent", "Settings", "Power"
@@ -6240,7 +6246,7 @@ static uint32_t g_menu_page;
 static char g_menu_query[SM_QUERY];
 static uint32_t g_menu_query_len;
 /* favorites are kept on disk, the recent list lasts until reboot */
-static uint8_t g_menu_favorite[SM_APPS] = { 1u, 1u, 0u, 0u, 0u, 0u, 0u };
+static uint8_t g_menu_favorite[SM_APPS] = { 1u, 1u, 0u, 0u, 0u, 0u, 0u, 0u, 0u };
 static uint32_t g_menu_recent[SM_APPS], g_menu_recent_n;
 
 static uint32_t sm_top(void)
@@ -6827,6 +6833,52 @@ static void ns_draw(void)
 /* left out of the composite while its opening animation gets the background */
 static uint32_t g_anim_hidden_id;
 
+/* ---------- SDK windows ---------- */
+
+void desktop_sdk_text(unsigned x, unsigned y, const char *text, int bold, unsigned color)
+{
+    gui_text(x, y, text, 1000u, bold, color);
+}
+
+unsigned desktop_sdk_text_width(const char *text, int bold)
+{
+    return gui_text_width(text, bold);
+}
+
+static int desktop_api_id(uint32_t id)
+{
+    wm_window_t w;
+    uint32_t i;
+    for (i = 0u; i < window_manager_count(); ++i)
+        if (window_manager_get_at(i, &w) == 0 && w.id == id)
+            return (uint32_t)w.type >= API_WINDOW_BASE;
+    return 0;
+}
+
+static int desktop_api_focused(void)
+{
+    uint32_t id = window_manager_focused_id();
+    return id && desktop_api_id(id) && !window_manager_is_minimized(id);
+}
+
+static void desktop_draw_api_window(const wm_window_t *w)
+{
+    const char *title;
+    nebula_window_draw_t draw;
+    nebula_window_click_t click;
+    nebula_window_key_t key;
+    if (!window_lookup_type((nebula_u32)w->type, &title, &draw, &click, &key))
+        return;
+    gui_fill(w->x, w->y, w->w, w->h, C_FIELD);
+    gui_fill(w->x, w->y, w->w, WM_TITLE_H, C_TITLE);
+    gui_text(w->x + 14u, w->y + 12u, title, w->w - 100u, 1, C_TEXT);
+    gui_text(w->x + w->w - WM_CLOSE_W - 24u, w->y + 12u, "_", 12u, 1, C_MUTED);
+    gui_cross(w->x + w->w - 24u, w->y + 16u, C_TEXT);
+    if (draw)
+        draw((int)w->x, (int)(w->y + WM_TITLE_H), w->w, w->h - WM_TITLE_H);
+    window_draw_widgets((nebula_u32)w->type);
+}
+
 static void desktop_draw_windows(void)
 {
     uint32_t i;
@@ -6848,6 +6900,8 @@ static void desktop_draw_windows(void)
         } else if (window.type == WM_WINDOW_DOCS && docs_is_open()) {
             docs_set_pos(window.x, window.y);
             docs_draw();
+        } else if ((uint32_t)window.type >= API_WINDOW_BASE) {
+            desktop_draw_api_window(&window);
         } else if (window.type == WM_WINDOW_CLOCK && g_clock_window_id) {
             desktop_clock_draw(&window);
         }
@@ -7200,7 +7254,7 @@ static int desktop_handle_window_click(uint32_t x, uint32_t y)
         uint32_t now = pit_get_ticks();
         /* two clicks on the title bar within 400 ms (the timer runs at
          * 100 Hz) maximize the window, or bring it back */
-        if (id != g_calc_window_id && id != g_docs_window_id && id != g_clock_window_id && id == g_last_title_id && now - g_last_title_tick <= 40u &&
+        if (id != g_calc_window_id && id != g_docs_window_id && id != g_clock_window_id && !desktop_api_id(id) && id == g_last_title_id && now - g_last_title_tick <= 40u &&
             (x > g_last_title_x ? x - g_last_title_x : g_last_title_x - x) <= 6u &&
             (y > g_last_title_y ? y - g_last_title_y : g_last_title_y - y) <= 6u) {
             wm_rect_t before, after;
@@ -7219,7 +7273,7 @@ static int desktop_handle_window_click(uint32_t x, uint32_t y)
         (void)window_manager_begin_drag(id, x, y);
         return 1;
     }
-    if (id != g_calc_window_id && id != g_docs_window_id && id != g_clock_window_id && window_manager_hit_is_resize(hit)) {
+    if (id != g_calc_window_id && id != g_docs_window_id && id != g_clock_window_id && !desktop_api_id(id) && window_manager_hit_is_resize(hit)) {
         (void)window_manager_begin_resize(id, hit, x, y);
         return 1;
     }
@@ -7243,7 +7297,7 @@ static void desktop_update_cursor_shape(void)
             hit = window_manager_hit_test((uint32_t)mx, (uint32_t)my, &id);
             if (!window_manager_hit_is_resize(hit))
                 hit = WM_HIT_NONE;
-            else if (id == g_calc_window_id || id == g_docs_window_id || id == g_clock_window_id ||
+            else if (id == g_calc_window_id || id == g_docs_window_id || id == g_clock_window_id || desktop_api_id(id) ||
                      id != window_manager_focused_id() ||
                      (id == g_file_manager_window_id &&
                       desktop_file_manager_modal()))
@@ -7268,7 +7322,7 @@ static void desktop_update_cursor_shape(void)
 /* show or hide the snap preview when the pointer enters/leaves an edge zone */
 static void desktop_update_snap_preview(uint32_t id, uint32_t mx, uint32_t my)
 {
-    wm_snap_t zone = id == g_calc_window_id || id == g_docs_window_id || id == g_clock_window_id ?
+    wm_snap_t zone = id == g_calc_window_id || id == g_docs_window_id || id == g_clock_window_id || desktop_api_id(id) ?
         WM_SNAP_NONE : window_manager_snap_zone(id, mx, my);
     wm_rect_t old_rect, new_rect;
     int had_old = g_snap_zone != WM_SNAP_NONE &&
@@ -8276,13 +8330,59 @@ static void desktop_animate_restore(uint32_t id)
     g_anim_hidden_id = 0u;
 }
 
+/* The start menu rises into place, and sinks away when dismissed. Launching
+ * an app closes it at once, so the window animation is not kept waiting. */
+static void desktop_menu_animate(int appearing)
+{
+    wm_rect_t r;
+    uint32_t *image;
+
+    r.x = SM_X;
+    r.y = sm_top();
+    r.w = SM_W;
+    r.h = SM_H;
+    if (!desktop_clip_rect(&r))
+        return;
+    image = (uint32_t *)kmalloc(r.w * r.h * 4u);
+    if (!image)
+        return;
+    g_menu_open = 1;
+    desktop_snapshot(image, &r);
+    g_menu_open = 0;                    /* what lies underneath */
+    desktop_animate(image, &r, (int32_t)(r.x + r.w / 2u),
+                    (int32_t)(r.y + r.h / 2u) + 32, 256u, 0u, appearing);
+    g_menu_open = appearing;
+}
+
+static void desktop_menu_open(uint32_t page)
+{
+    g_menu_page = page;
+    g_menu_query_len = 0u;
+    g_menu_query[0] = '\0';
+    desktop_menu_animate(1);
+    g_menu_open = 1;                    /* also when there was no animation */
+    desktop_menu_repaint();
+}
+
+static void desktop_menu_dismiss(void)
+{
+    desktop_menu_animate(0);
+    desktop_menu_show(0);
+}
+
 /* app: position in the dock and in the start menu */
 static void desktop_launch_app(uint32_t app)
 {
     uint32_t windows_before = window_manager_count();
 
     sm_remember(app);
-    if (app == 6u) {
+    if (app == 8u) {
+        sdk_gallery_open();
+        desktop_redraw_windows();
+    } else if (app == 7u) {
+        sdk_hello_open();
+        desktop_redraw_windows();
+    } else if (app == 6u) {
         desktop_open_clock_window();
     } else if (app == 5u) {
         desktop_open_docs_window();
@@ -8373,13 +8473,16 @@ static void desktop_menu_click(uint32_t px, uint32_t py)
     int app;
 
     if (framebuffer_dock_hit_test(px, py, &dock_item)) {
-        desktop_menu_show(0);
-        if (dock_item != FRAMEBUFFER_DOCK_MENU)
+        if (dock_item == FRAMEBUFFER_DOCK_MENU) {
+            desktop_menu_dismiss();
+        } else {
+            desktop_menu_show(0);
             desktop_launch_app(dock_item);
+        }
         return;
     }
     if (px < SM_X || px >= SM_X + SM_W || py < y || py >= y + SM_H) {
-        desktop_menu_show(0);
+        desktop_menu_dismiss();
         return;
     }
     if (py >= y + 22u && py < y + 58u && px >= SM_X + SM_W - 84u) {
@@ -8421,7 +8524,7 @@ static void desktop_menu_right_click(uint32_t px, uint32_t py)
         sm_fav_save();
         desktop_menu_repaint();
     } else if (px < SM_X || px >= SM_X + SM_W || py < y || py >= y + SM_H) {
-        desktop_menu_show(0);
+        desktop_menu_dismiss();
     }
 }
 
@@ -8430,7 +8533,7 @@ static void desktop_menu_key(char key)
     uint32_t list[SM_APPS];
 
     if (key == 0x1B) {
-        desktop_menu_show(0);
+        desktop_menu_dismiss();
         return;
     }
     if (key == '\n' || key == '\r') {
@@ -8620,6 +8723,26 @@ void desktop_gui_poll(void)
     }
 
     {
+        static uint32_t last_frame;
+        uint32_t now = pit_get_ticks();
+        int redraw = 0, px, py;
+        if (now - last_frame >= 2u) {
+            last_frame = now;
+            redraw = window_animate_widgets();
+            if (mouse_left_down()) {            /* slider dragging */
+                mouse_get_position(&px, &py);
+                redraw |= window_drag_widgets(px, py);
+            } else {
+                redraw |= window_release_widgets();
+            }
+        }
+        if (redraw) {
+            mouse_clear_cursor();
+            desktop_redraw_windows();
+            mouse_draw_cursor();
+        }
+    }
+    {
         static uint32_t last_tick;
         uint32_t tick = pit_get_ticks();
         if (tick - last_tick >= 20u) {      /* five checks a second */
@@ -8806,8 +8929,7 @@ void desktop_gui_poll(void)
         uint32_t window_id, dock_item;
         if ((uint32_t)click_y < framebuffer_top_bar_height() &&
             (uint32_t)click_x >= framebuffer_get_width() - 44u) {
-            desktop_menu_show(1);
-            sm_set_page(SM_POWER);
+            desktop_menu_open(SM_POWER);
             mouse_draw_cursor();
             return;
         }
@@ -8844,9 +8966,25 @@ void desktop_gui_poll(void)
         if (framebuffer_dock_hit_test((uint32_t)click_x,
                                       (uint32_t)click_y, &dock_item)) {
             if (dock_item == FRAMEBUFFER_DOCK_MENU)
-                desktop_menu_show(1);
+                desktop_menu_open(SM_ALL);
             else
                 desktop_launch_app(dock_item);
+            return;
+        }
+    }
+    if (desktop_api_focused()) {
+        uint32_t hit_id;
+        wm_rect_t r;
+        if (window_manager_hit_test((uint32_t)click_x, (uint32_t)click_y,
+                                    &hit_id) != WM_HIT_NONE &&
+            hit_id == window_manager_focused_id() &&
+            window_manager_get_rect(hit_id, &r) == 0) {
+            if ((uint32_t)click_y >= r.y + WM_TITLE_H) {
+                window_click_widgets((nebula_u32)window_manager_focused_type(),
+                                     (int)click_x, (int)click_y);
+                desktop_redraw_windows();
+            }
+            mouse_draw_cursor();
             return;
         }
     }
@@ -9211,7 +9349,7 @@ int desktop_gui_wants_keyboard(void)
             !window_manager_is_minimized(g_file_manager_window_id)) ||
            g_viewer_open || notes_is_open() || image_viewer_is_open() ||
            desktop_calculator_focused() || desktop_docs_focused() ||
-            desktop_clock_focused() ||
+            desktop_clock_focused() || desktop_api_focused() ||
            g_file_manager_search_active ||
            (g_file_manager_create_kind >= 1 && g_file_manager_create_kind <= 4) ||
            g_file_manager_create_kind == 6;
@@ -9285,6 +9423,15 @@ void desktop_gui_handle_key(char key)
         if (notes_is_open())
             notes_draw_update();
         else
+            desktop_redraw_windows();
+        mouse_draw_cursor();
+        return;
+    }
+    if (desktop_api_focused()) {
+        mouse_clear_cursor();
+        if (key == 27)
+            desktop_close_window(window_manager_focused_id());
+        else if (window_key_widgets((nebula_u32)window_manager_focused_type(), key))
             desktop_redraw_windows();
         mouse_draw_cursor();
         return;

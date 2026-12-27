@@ -26,6 +26,7 @@
 #include "../include/vmm.h"
 #include "../include/paging.h"
 #include "../include/xhci.h"
+#include "../include/hda.h"
 
 /* External: System Integration */
 extern int nebula_system_init(void);
@@ -226,6 +227,11 @@ static void delay(void)
     volatile int i;
     for (i = 0; i < 200000; i++)
         ;
+}
+static __attribute__((noinline)) void smash_test(void)
+{
+    volatile char buf[8];
+    for (volatile int i = 0; i < 32; i++) buf[i] = 'A';
 }
 
 /* ============================================================
@@ -466,6 +472,7 @@ if (nvidia_fb_init() == 0) {
     /* 7. Minimal desktop layout for early UI test */
     dbg("F: xhci_probe");
     (void)xhci_probe();
+    (void)hda_init();
 
     dbg("G: mouse_init");
     mouse_init();

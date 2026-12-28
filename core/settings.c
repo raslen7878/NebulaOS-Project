@@ -3,9 +3,9 @@
 #include "../include/fs.h"
 
 #define SETTINGS_FILE "/etc/nebula/settings.cfg"
-#define SETTINGS_FIELDS 13
+#define SETTINGS_FIELDS 17
 
-#define DEFAULTS { 0, 1, 1, 5, 0, 70, 0, 1, 1, 1, 1, 1, 1 }
+#define DEFAULTS { 0, 1, 1, 5, 0, 70, 0, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0 }
 
 settings_t g_settings = DEFAULTS;
 
@@ -18,7 +18,8 @@ static int *field(int i)
         &g_settings.popup_secs, &g_settings.hour12, &g_settings.volume,
         &g_settings.muted, &g_settings.show_clock, &g_settings.show_stats,
         &g_settings.show_card, &g_settings.show_icons, &g_settings.show_logo,
-        &g_settings.dock_zoom
+        &g_settings.dock_zoom, &g_settings.shot_ask, &g_settings.shot_mode,
+        &g_settings.shot_delay, &g_settings.shot_pointer
     };
     return list[i];
 }
@@ -57,6 +58,10 @@ void settings_load(void)
         g_settings.popup_secs = 5;
     if (g_settings.volume > 100)
         g_settings.volume = 70;
+    if (g_settings.shot_mode > 2)
+        g_settings.shot_mode = 0;
+    if (g_settings.shot_delay > 2)
+        g_settings.shot_delay = 0;
 }
 
 void settings_save(void)

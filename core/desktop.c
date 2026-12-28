@@ -9326,6 +9326,7 @@ static void desktop_update_dock_hover(void)
 enum { SHOT_OFF, SHOT_DIALOG, SHOT_SELECT, SHOT_DRAG, SHOT_WAIT };
 enum { SHOT_FULL, SHOT_WINDOW, SHOT_REGION };
 
+/* this capture's choices; they start from Settings > Screenshot */
 static int g_shot_state, g_shot_mode, g_shot_delay, g_shot_pointer;
 static uint32_t *g_shot_under;          /* what the dialog or hint covers */
 static wm_rect_t g_shot_box, g_shot_area;
@@ -9475,6 +9476,13 @@ static void shot_open(void)
     if (g_toast_on && !notes_is_open() && !image_viewer_is_open()) {
         g_toast_on = 0;
         desktop_compose_toast();
+    }
+    g_shot_mode = g_settings.shot_mode;
+    g_shot_delay = g_settings.shot_delay;
+    g_shot_pointer = g_settings.shot_pointer;
+    if (!g_settings.shot_ask) {
+        shot_capture_pressed();
+        return;
     }
     g_shot_box.w = SHOT_W;
     g_shot_box.h = SHOT_H;

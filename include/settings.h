@@ -15,6 +15,10 @@ typedef struct {
     int show_clock, show_stats, show_card;      /* desktop widgets */
     int show_icons, show_logo;
     int dock_zoom;
+    int shot_ask;       /* show the options before a screenshot */
+    int shot_mode;      /* 0 full screen, 1 window, 2 region */
+    int shot_delay;     /* 0 none, 1 three seconds, 2 five */
+    int shot_pointer;   /* the mouse pointer is in the picture */
 } settings_t;
 
 extern settings_t g_settings;

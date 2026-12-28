@@ -40,16 +40,17 @@
 
 static const char *const names[SETTINGS_PAGES] = {
     "Home", "Appearance", "Desktop", "Notifications", "Time & Date",
-    "Sound", "Network", "System"
+    "Sound", "Network", "Screenshot", "System"
 };
 static const char *const icons[SETTINGS_PAGES] = {
     "set_home", "set_look", "set_desk", "set_bell", "set_time",
-    "set_sound", "set_net", "set_system"
+    "set_sound", "set_net", "pictures", "set_system"
 };
 static const char *const about[SETTINGS_PAGES] = {
     "", "Wallpaper, windows, motion", "Widgets, icons, dock",
     "Pop-ups and history", "Clock format and alarms", "Volume and test",
-    "Cards and cable", "Usage and reset"
+    "Cards and cable", "PrintScreen options",
+    "Usage and reset"
 };
 
 typedef enum { ROW_SWITCH, ROW_CHOICE, ROW_BUTTONS, ROW_VOLUME, ROW_TEXT }
@@ -104,6 +105,16 @@ static const row_t sound_rows[] = {
       { SETTINGS_TEST_SOUND } },
 };
 
+static const row_t shot_rows[] = {
+    SWITCH("Ask every time", "Show the options first", shot_ask),
+    { ROW_CHOICE, "Capture", "What to take",
+      &g_settings.shot_mode, 3, { "Screen", "Window", "Region" }, { 0, 1, 2 },
+      {0} },
+    { ROW_CHOICE, "Delay", "Wait before taking it",
+      &g_settings.shot_delay, 3, { "None", "3 s", "5 s" }, { 0, 1, 2 }, {0} },
+    SWITCH("Mouse pointer", "Show it in the picture", shot_pointer),
+};
+
 #define COUNT(a) ((int)(sizeof(a) / sizeof((a)[0])))
 
 static const row_t *rows_of(int page, int *count)
@@ -114,6 +125,7 @@ static const row_t *rows_of(int page, int *count)
     case SETTINGS_NOTIFY: *count = COUNT(notify_rows); return notify_rows;
     case SETTINGS_TIME:   *count = COUNT(time_rows);   return time_rows;
     case SETTINGS_SOUND:  *count = COUNT(sound_rows);  return sound_rows;
+    case SETTINGS_SHOT:   *count = COUNT(shot_rows);   return shot_rows;
     default:              *count = 0;                  return NULL;
     }
 }

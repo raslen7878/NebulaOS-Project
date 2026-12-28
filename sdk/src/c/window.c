@@ -18,6 +18,8 @@ struct nebula_window {
     nebula_window_key_t key;
     nebula_window_mouse_t mouse;
     void *mouse_userdata;
+    nebula_window_close_t close;
+    void *close_userdata;
 };
 
 static struct nebula_window g_windows[WINDOW_MANAGER_MAX_WINDOWS];
@@ -51,6 +53,15 @@ static struct nebula_window *find_window(const nebula_window_t *window)
     return 0;
 }
 
+/* Takes the handler out first, so it runs once even if it opens a window. */
+static void notify_closed(struct nebula_window *entry)
+{
+    nebula_window_close_t close = entry->close;
+    void *userdata = entry->close_userdata;
+    entry->close = 0;
+    if (close) close(userdata);
+}
+
 /* The user can close a window from its title bar: free those slots. */
 static void release_closed(void)
 {
@@ -70,7 +81,23 @@ static void release_closed(void)
             ui_image_release_window(&g_windows[i]);
             ui_choice_release_window(&g_windows[i]);
             g_windows[i].active = 0;
+            notify_closed(&g_windows[i]);
         }
+}
+
+void window_poll_closed(void)
+{
+    release_closed();
+}
+
+nebula_bool window_set_close_handler(nebula_window_t *window,
+                                     nebula_window_close_t close, void *userdata)
+{
+    struct nebula_window *entry = find_window(window);
+    if (!entry) return NEBULA_FALSE;
+    entry->close = close;
+    entry->close_userdata = userdata;
+    return NEBULA_TRUE;
 }
 
 nebula_bool window_set_handlers(nebula_window_t *window,
@@ -213,6 +240,8 @@ nebula_window_t *window_create(const char *title,
     g_windows[i].key = 0;
     g_windows[i].mouse = 0;
     g_windows[i].mouse_userdata = 0;
+    g_windows[i].close = 0;
+    g_windows[i].close_userdata = 0;
     id = window_manager_open((wm_window_type_t)g_windows[i].type, title);
     if (!id) return 0;
     g_windows[i].id = id;
@@ -244,6 +273,7 @@ void window_destroy(nebula_window_t *window)
     entry->active = 0;
     entry->id = 0u;
     entry->title[0] = '\0';
+    notify_closed(entry);
 }
 
 nebula_bool window_show(nebula_window_t *window)

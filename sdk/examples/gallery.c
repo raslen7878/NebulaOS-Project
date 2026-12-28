@@ -43,6 +43,12 @@ static void on_timer(void *u)
         timer_id = ui_timer_start(1000u, on_tick, 0, 1);
     }
 }
+static void on_close(void *u)
+{
+    (void)u;
+    ui_timer_stop(timer_id);       /* the label it writes to is gone */
+    timer_id = 0;
+}
 static void on_answer(int yes, void *u)
 {
     (void)u;
@@ -166,6 +172,7 @@ void sdk_gallery_open(void)
     win = window_create("Widget Gallery", 620u, 480u);
     if (!win)
         return;
+    window_set_close_handler(win, on_close, 0);
 
     c = ui_tabs_create(win, 20, 52, 280u);
     ui_choice_add(c, "One"); ui_choice_add(c, "Two"); ui_choice_add(c, "Three");

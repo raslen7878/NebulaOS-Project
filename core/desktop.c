@@ -9831,6 +9831,7 @@ void desktop_gui_poll(void)
             {
                 uint32_t before = window_manager_count();
                 int fired = ui_timers_run(now);
+                window_poll_closed();
                 redraw = window_animate_widgets() | fired;
                 if (window_manager_count() != before)
                     desktop_compose(0u, 0u, framebuffer_get_width(),

@@ -30,6 +30,15 @@ typedef void (*nebula_window_draw_t)(int x, int y, unsigned w, unsigned h);
 typedef void (*nebula_window_click_t)(int x, int y);
 typedef void (*nebula_window_key_t)(char key);
 
+/* close(userdata) runs once when the window is gone (X, Esc or
+ * window_destroy). Stop timers and save your data there. The window and its
+ * widgets no longer exist: do not use them. */
+typedef void (*nebula_window_close_t)(void *userdata);
+nebula_bool window_set_close_handler(nebula_window_t *window,
+                                     nebula_window_close_t close, void *userdata);
+/* for the desktop loop: notices windows the user closed */
+void window_poll_closed(void);
+
 /* Mouse events in the body of a window (below the title bar). x and y are
  * measured from the top left of the window, like widget positions. A press
  * is followed by DRAG events while the button is held (also outside the

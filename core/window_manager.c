@@ -679,8 +679,8 @@ void window_manager_draw_taskbar(void)
     /* centred, between the name on the left and the date on the right */
     centre = width / 2u;
     if (width < 500u) return;
-    half = centre - 160u < width - 210u - centre ? centre - 160u
-                                                  : width - 210u - centre;
+    half = centre - 160u < width - 244u - centre ? centre - 160u
+                                                  : width - 244u - centre;
     room = 2u * half;
 
     total = (g_count - 1u) * gap;

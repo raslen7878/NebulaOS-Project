@@ -1370,7 +1370,7 @@ int framebuffer_notify_card_rect(uint32_t *x, uint32_t *y,
     *x = sx;
     *y = sy + sh + 10u;
     *w = sw;
-    *h = 40u + NOTIFY_MAX * 46u;
+    *h = 40u + NOTIFY_CARD * 46u;
     return 1;
 }
 
@@ -1443,6 +1443,8 @@ void framebuffer_draw_notify_card(void)
 
     if (!framebuffer_notify_card_rect(&x, &y, &w, &h))
         return;
+    if (count > NOTIFY_CARD)
+        count = NOTIFY_CARD;
     /* only as tall as what it holds */
     h = 40u + (count ? count : 1u) * 46u;
     if (!framebuffer_visible(x, y, w, h))
@@ -1459,6 +1461,63 @@ void framebuffer_draw_notify_card(void)
         th_round(x + 12u, y + 34u + i * 46u, w - 24u, 1u, 0u, accent, 70u);
         th_notification(x, y + 38u + i * 46u, w, notify_get(i));
     }
+}
+
+/* The list behind the bell: `rows` notifications starting at `first`. */
+void framebuffer_draw_notify_center(uint32_t x, uint32_t y, uint32_t w,
+                                    uint32_t h, uint32_t first, uint32_t rows)
+{
+    uint32_t i, count = notify_count();
+    uint32_t white = framebuffer_color(240u, 236u, 255u);
+    uint32_t faded = framebuffer_color(168u, 156u, 210u);
+    uint32_t accent = framebuffer_color(190u, 150u, 255u);
+
+    if (!framebuffer_visible(x, y, w, h))
+        return;
+    th_round(x, y, w, h, 16u, framebuffer_color(180u, 120u, 255u), 255u);
+    th_round(x + 1u, y + 1u, w - 2u, h - 2u, 15u,
+             framebuffer_color(22u, 13u, 50u), 255u);
+    th_text(x + 14u, y + 10u, "All notifications", 1, white);
+    if (!count) {
+        th_text(x + 14u, y + 50u, "No notifications", 0, faded);
+        return;
+    }
+    th_text(x + w - 14u - th_text_width("Clear all", 0), y + 10u, "Clear all",
+            0, accent);
+    for (i = 0u; i < rows && first + i < count; ++i) {
+        th_round(x + 12u, y + 34u + i * 46u, w - 24u, 1u, 0u, accent, 70u);
+        th_notification(x, y + 38u + i * 46u, w, notify_get(first + i));
+    }
+    if (count > rows) {
+        uint32_t track = rows * 46u - 8u;
+        uint32_t thumb = track * rows / count;
+        if (thumb < 16u)
+            thumb = 16u;
+        th_round(x + w - 8u,
+                 y + 40u + (track - thumb) * first / (count - rows),
+                 4u, thumb, 2u, accent, 200u);
+        th_text(x + 14u, y + h - 24u, "Scroll with the wheel or arrows", 0,
+                faded);
+    }
+}
+
+/* bell on the top bar, with a dot while there is something unread */
+static void th_bell(int32_t cx, int32_t cy, uint32_t color)
+{
+    int32_t x, y;
+
+    for (y = -9; y <= 9; ++y)
+        for (x = -9; x <= 9; ++x) {
+            int dome = y <= -2 && x * x + (y + 2) * (y + 2) <= 36;
+            int body = y > -2 && y <= 3 && x >= -6 && x <= 6;
+            int rim = y > 3 && y <= 5 && x >= -8 && x <= 8;
+            int clapper = y >= 7 && x * x + (y - 6) * (y - 6) <= 8;
+            if (dome || body || rim || clapper)
+                th_blend((uint32_t)(cx + x), (uint32_t)(cy + y), color, 255u);
+        }
+    if (notify_unread())
+        th_round((uint32_t)(cx + 3), (uint32_t)(cy - 11), 9u, 9u, 4u,
+                 framebuffer_color(255u, 80u, 110u), 255u);
 }
 
 void framebuffer_draw_notify_toast(uint32_t slide)
@@ -1557,13 +1616,15 @@ void framebuffer_draw_desktop_shell(void)
             p = th_put(p, now.hour < 12 ? " AM" : " PM");
         *p = '\0';
         tw = th_text_width(text, 1);
-        th_text(width > tw + 52u ? width - tw - 52u : 4u,
+        th_text(width > tw + 84u ? width - tw - 84u : 4u,
                 (bar_h - UI_FONT_HEIGHT) / 2u, text, 1, white);
         if (g_settings.show_clock)
             th_clock_widget(&now);
         if (g_settings.show_stats)
             th_stats_widget();
     }
+
+    th_bell((int32_t)width - 60, (int32_t)bar_h / 2, white);
 
     /* power button, top right: a ring with a gap and a bar through it */
     {

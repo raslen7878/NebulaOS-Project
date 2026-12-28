@@ -7150,6 +7150,42 @@ static void desktop_window_shade(const wm_window_t *w)
                    gui_color(10u, 6u, 26u), level[g_settings.clarity]);
 }
 
+/* ---------- notification center (the bell on the top bar) ---------- */
+
+#define NC_W        360u
+#define NC_ROW      46u
+#define NC_ROWS_MAX 8u
+
+static int g_nc_open;
+static uint32_t g_nc_first;
+static uint32_t g_nc_painted_h;         /* what is on the screen now */
+
+static void nc_rect(wm_rect_t *r, uint32_t *rows)
+{
+    uint32_t bar = framebuffer_top_bar_height(), count = notify_count();
+    uint32_t n = (framebuffer_dock_top() - bar - 70u) / NC_ROW;
+
+    if (n > NC_ROWS_MAX) n = NC_ROWS_MAX;
+    if (n > count) n = count;
+    r->w = NC_W;
+    r->x = framebuffer_get_width() - NC_W - 8u;
+    r->y = bar + 6u;
+    r->h = 40u + (n ? n : 1u) * NC_ROW + (count > n ? 24u : 0u);
+    if (g_nc_first + n > count)
+        g_nc_first = count - n;
+    if (rows) *rows = n;
+}
+
+static void nc_draw(void)
+{
+    wm_rect_t r;
+    uint32_t rows;
+    if (!g_nc_open)
+        return;
+    nc_rect(&r, &rows);
+    framebuffer_draw_notify_center(r.x, r.y, r.w, r.h, g_nc_first, rows);
+}
+
 static void desktop_draw_windows(void)
 {
     uint32_t i;
@@ -7186,6 +7222,7 @@ static void desktop_draw_windows(void)
     desktop_draw_snap_preview();
     desktop_draw_switcher();
     ns_draw();
+    nc_draw();
 }
 
 static void desktop_compose(uint32_t x, uint32_t y, uint32_t w, uint32_t h)
@@ -7241,6 +7278,54 @@ static void desktop_compose_notify_card(void)
     }
 }
 
+/* paints the list again; a shorter one must also wipe the old bottom */
+static void nc_repaint(void)
+{
+    wm_rect_t r;
+    uint32_t h;
+    nc_rect(&r, NULL);
+    h = r.h > g_nc_painted_h ? r.h : g_nc_painted_h;
+    g_nc_painted_h = g_nc_open ? r.h : 0u;
+    mouse_clear_cursor();
+    desktop_compose(r.x, r.y, r.w, h);
+    mouse_draw_cursor();
+}
+
+static void nc_show(int show)
+{
+    g_nc_open = show;
+    g_nc_first = 0u;
+    if (show) {
+        notify_mark_read();
+        g_toast_on = 0;                 /* it is in the list anyway */
+        desktop_compose_toast();
+    }
+    nc_repaint();
+    mouse_clear_cursor();
+    desktop_compose(0u, 0u, framebuffer_get_width(),
+                    framebuffer_top_bar_height());  /* the dot on the bell */
+    mouse_draw_cursor();
+}
+
+static void nc_scroll(int step)
+{
+    if (step < 0 && g_nc_first)
+        --g_nc_first;
+    else if (step > 0)
+        ++g_nc_first;                   /* nc_rect() stops it at the end */
+    nc_repaint();
+}
+
+static void nc_click(uint32_t x, uint32_t y)
+{
+    wm_rect_t r;
+    nc_rect(&r, NULL);
+    if (notify_count() && x >= r.x + r.w - 90u && y < r.y + 34u) {
+        notify_clear();
+        nc_repaint();
+    }
+}
+
 static void desktop_notify(const char *icon, const char *title,
                            const char *body)
 {
@@ -7259,13 +7344,28 @@ static void desktop_notify_tick(void)
         return;                         /* shown when the app is closed */
     if (notify_serial() != g_notify_seen) {
         g_notify_seen = notify_serial();
-        g_toast_on = g_settings.popups && notify_count() != 0u;
+        if (g_nc_open)
+            notify_mark_read();
+        g_toast_on = !g_nc_open && g_settings.popups && notify_count() != 0u;
         g_toast_start = tick;
         g_toast_slide = 280u;
         drawn = tick - 100u;
         desktop_compose_notify_card();
         if (!g_toast_on)
             desktop_compose_toast();
+        mouse_clear_cursor();
+        desktop_compose(0u, 0u, framebuffer_get_width(),
+                        framebuffer_top_bar_height());
+        mouse_draw_cursor();
+        if (g_nc_open)
+            nc_repaint();
+    }
+    if (g_nc_open) {                    /* repair what an app drew over it */
+        static uint32_t repaired;
+        if (tick - repaired >= 25u) {
+            repaired = tick;
+            nc_repaint();
+        }
     }
     if (!g_toast_on)
         return;
@@ -8944,6 +9044,347 @@ static void desktop_update_dock_hover(void)
     }
 }
 
+/* ---------- screenshot dialog ---------- */
+
+/* The dialog and the region frame are drawn straight on the screen and the
+ * pixels under them are put back afterwards. Nothing else repaints while they
+ * are up, so this also works on top of Notes and the image viewer. */
+
+#define SHOT_W      384u
+#define SHOT_H      236u
+#define SHOT_BTN_W  112u
+#define SHOT_EDGE   8192u               /* two widths and two heights */
+
+enum { SHOT_OFF, SHOT_DIALOG, SHOT_SELECT, SHOT_DRAG, SHOT_WAIT };
+enum { SHOT_FULL, SHOT_WINDOW, SHOT_REGION };
+
+static int g_shot_state, g_shot_mode, g_shot_delay, g_shot_pointer;
+static uint32_t *g_shot_under;          /* what the dialog or hint covers */
+static wm_rect_t g_shot_box, g_shot_area;
+static uint32_t g_shot_x0, g_shot_y0, g_shot_due, g_shot_left;
+static uint32_t g_shot_edge[SHOT_EDGE];
+
+static const uint32_t shot_delays[3] = { 0u, 3u, 5u };
+
+static void shot_uncover(void)
+{
+    uint32_t x, y;
+    if (!g_shot_under)
+        return;
+    mouse_clear_cursor();
+    for (y = 0u; y < g_shot_box.h; ++y)
+        for (x = 0u; x < g_shot_box.w; ++x)
+            framebuffer_put_pixel(g_shot_box.x + x, g_shot_box.y + y,
+                                  g_shot_under[y * g_shot_box.w + x]);
+    mouse_draw_cursor();
+    kfree(g_shot_under);
+    g_shot_under = NULL;
+}
+
+static void shot_button(uint32_t x, uint32_t y, uint32_t w,
+                        const char *label, int on)
+{
+    gui_box(x, y, w, 30u, 7u, on ? C_ACCENT : C_LINE, on ? C_SELECT : C_FIELD);
+    gui_text_centered(x, y + 7u, w, label, on, on ? C_TEXT : C_MUTED);
+}
+
+static void shot_draw(void)
+{
+    static const char *const modes[3] = { "Full screen", "Window", "Region" };
+    static const char *const delays[3] = { "No delay", "3 seconds", "5 seconds" };
+    uint32_t x = g_shot_box.x, y = g_shot_box.y, i;
+
+    mouse_clear_cursor();
+    gui_box(x, y, SHOT_W, SHOT_H, 12u, C_ACCENT, C_WINDOW);
+    gui_text(x + 16u, y + 12u, "Screenshot", SHOT_W - 32u, 1, C_TEXT);
+    for (i = 0u; i < 3u; ++i) {
+        uint32_t bx = x + 16u + i * (SHOT_BTN_W + 8u);
+        shot_button(bx, y + 44u, SHOT_BTN_W, modes[i], (int)i == g_shot_mode);
+        shot_button(bx, y + 104u, SHOT_BTN_W, delays[i], (int)i == g_shot_delay);
+    }
+    gui_text(x + 16u, y + 84u, "Delay", 120u, 0, C_MUTED);
+    shot_button(x + 16u, y + 144u, SHOT_W - 32u,
+                g_shot_pointer ? "Mouse pointer: shown" : "Mouse pointer: hidden",
+                g_shot_pointer);
+    shot_button(x + 136u, y + 190u, SHOT_BTN_W, "Cancel", 0);
+    shot_button(x + 256u, y + 190u, SHOT_BTN_W, "Capture", 1);
+    mouse_draw_cursor();
+}
+
+static void shot_close(void)
+{
+    shot_uncover();
+    g_shot_state = SHOT_OFF;
+}
+
+static void shot_take(void)
+{
+    char name[32], body[48];
+    wm_rect_t r;
+    int ok;
+
+    r.x = r.y = 0u;
+    r.w = framebuffer_get_width();
+    r.h = framebuffer_get_height();
+    if (g_shot_mode == SHOT_REGION) {
+        r = g_shot_area;
+    } else if (g_shot_mode == SHOT_WINDOW && !notes_is_open() &&
+               !image_viewer_is_open()) {
+        /* no window on the desktop: keep the full screen */
+        wm_rect_t win;
+        uint32_t id = window_manager_focused_id();
+        if (id && !window_manager_is_minimized(id) &&
+            desktop_window_rect(id, &win) == 0)
+            r = win;
+    }
+    g_shot_state = SHOT_OFF;
+
+    if (g_toast_on && !notes_is_open() && !image_viewer_is_open()) {
+        g_toast_on = 0;                 /* the pop-up is not part of it */
+        desktop_compose_toast();
+    }
+    if (g_shot_pointer)
+        mouse_draw_cursor();
+    else
+        mouse_clear_cursor();
+    ok = screenshot_save_rect(r.x, r.y, r.w, r.h, name, sizeof(name)) == 0;
+    mouse_draw_cursor();
+    if (ok) {
+        strcpy(body, "Pictures/");
+        strcpy(body + 9, name);
+        desktop_notify("pictures", "Screenshot saved", body);
+    } else {
+        desktop_notify("pictures", "Screenshot", "Could not save the picture");
+    }
+}
+
+/* the choices are made: take it now or after the delay */
+static void shot_start(void)
+{
+    if (!shot_delays[g_shot_delay]) {
+        shot_take();
+        return;
+    }
+    g_shot_state = SHOT_WAIT;
+    g_shot_left = shot_delays[g_shot_delay];
+    g_shot_due = pit_get_ticks() + 100u;    /* the PIT runs at 100 Hz */
+    {
+        char body[] = "Taking it in 0 s";
+        body[13] = (char)('0' + g_shot_left);
+        desktop_notify("pictures", "Screenshot", body);
+    }
+}
+
+static void shot_capture_pressed(void)
+{
+    static const char hint[] = "Drag to select an area - Esc to cancel";
+
+    shot_uncover();
+    if (g_shot_mode != SHOT_REGION) {
+        shot_start();
+        return;
+    }
+    g_shot_box.w = 360u;
+    g_shot_box.h = 100u;                    /* desktop_grab's smallest box */
+    g_shot_box.x = (framebuffer_get_width() - g_shot_box.w) / 2u;
+    g_shot_box.y = framebuffer_top_bar_height() + 8u;
+    g_shot_under = desktop_grab(&g_shot_box);
+    if (g_shot_under) {
+        mouse_clear_cursor();
+        gui_box(g_shot_box.x, g_shot_box.y, g_shot_box.w, 34u, 8u,
+                C_ACCENT, C_WINDOW);
+        gui_text_centered(g_shot_box.x, g_shot_box.y + 9u, g_shot_box.w,
+                          hint, 0, C_TEXT);
+        mouse_draw_cursor();
+    }
+    g_shot_state = SHOT_SELECT;
+}
+
+static void shot_open(void)
+{
+    if (g_shot_state != SHOT_OFF && g_shot_state != SHOT_WAIT)
+        return;
+    if (g_toast_on && !notes_is_open() && !image_viewer_is_open()) {
+        g_toast_on = 0;
+        desktop_compose_toast();
+    }
+    g_shot_box.w = SHOT_W;
+    g_shot_box.h = SHOT_H;
+    g_shot_box.x = (framebuffer_get_width() - SHOT_W) / 2u;
+    g_shot_box.y = (framebuffer_get_height() - SHOT_H) / 2u;
+    framebuffer_set_cursor_shape(FRAMEBUFFER_CURSOR_ARROW);
+    g_shot_under = framebuffer_get_width() >= SHOT_W &&
+                   framebuffer_get_height() >= SHOT_H
+                   ? desktop_grab(&g_shot_box) : NULL;
+    if (!g_shot_under) {                /* no room for a dialog: just do it */
+        g_shot_mode = SHOT_FULL;
+        shot_take();
+        return;
+    }
+    g_shot_state = SHOT_DIALOG;
+    shot_draw();
+}
+
+/* Walks the one pixel frame around the area: draws it and remembers what was
+ * there, or puts that back. */
+static void shot_frame(int draw)
+{
+    const wm_rect_t *a = &g_shot_area;
+    uint32_t i, n = 0u, total = 2u * (a->w + a->h);
+
+    if (!a->w || !a->h || total > SHOT_EDGE)
+        return;
+    for (i = 0u; i < total; ++i) {
+        /* backwards when restoring: the corners are visited twice */
+        uint32_t k = draw ? i : total - 1u - i, x, y;
+        if (k < 2u * a->w) {
+            x = a->x + k % a->w;
+            y = k < a->w ? a->y : a->y + a->h - 1u;
+        } else {
+            n = k - 2u * a->w;
+            x = n < a->h ? a->x : a->x + a->w - 1u;
+            y = a->y + n % a->h;
+        }
+        if (draw) {
+            g_shot_edge[k] = framebuffer_get_pixel(x, y);
+            framebuffer_put_pixel(x, y, C_ACCENT);
+        } else {
+            framebuffer_put_pixel(x, y, g_shot_edge[k]);
+        }
+    }
+}
+
+static void shot_key(char key)
+{
+    if (key == 0x1B) {
+        if (g_shot_state == SHOT_DRAG) {
+            mouse_clear_cursor();
+            shot_frame(0);
+            mouse_draw_cursor();
+        }
+        shot_close();
+        return;
+    }
+    if (g_shot_state != SHOT_DIALOG)
+        return;
+    if (key == '\r' || key == '\n' || key == KBD_KEY_SCREENSHOT) {
+        shot_capture_pressed();
+        return;
+    }
+    if (key >= '1' && key <= '3')
+        g_shot_mode = key - '1';
+    else if (key == 0x02)                       /* Left */
+        g_shot_mode = (g_shot_mode + 2) % 3;
+    else if (key == 0x06 || key == '\t')        /* Right */
+        g_shot_mode = (g_shot_mode + 1) % 3;
+    else if (key == 'd' || key == 'D')
+        g_shot_delay = (g_shot_delay + 1) % 3;
+    else if (key == 'p' || key == 'P')
+        g_shot_pointer = !g_shot_pointer;
+    else
+        return;
+    shot_draw();
+}
+
+static void shot_click(uint32_t px, uint32_t py)
+{
+    uint32_t x = px - g_shot_box.x, y = py - g_shot_box.y, i;
+
+    if (x >= SHOT_W || y >= SHOT_H) {           /* outside: cancel */
+        shot_close();
+        return;
+    }
+    for (i = 0u; i < 3u; ++i) {
+        uint32_t bx = 16u + i * (SHOT_BTN_W + 8u);
+        if (x < bx || x >= bx + SHOT_BTN_W)
+            continue;
+        if (y >= 44u && y < 74u)
+            g_shot_mode = (int)i;
+        else if (y >= 104u && y < 134u)
+            g_shot_delay = (int)i;
+    }
+    if (y >= 144u && y < 174u && x >= 16u && x < SHOT_W - 16u)
+        g_shot_pointer = !g_shot_pointer;
+    if (y >= 190u && y < 220u) {
+        if (x >= 256u && x < 256u + SHOT_BTN_W) {
+            shot_capture_pressed();
+            return;
+        }
+        if (x >= 136u && x < 136u + SHOT_BTN_W) {
+            shot_close();
+            return;
+        }
+    }
+    shot_draw();
+}
+
+/* from the main loop. Returns 1 while the dialog or the selection owns the
+ * mouse and nothing else may repaint. */
+static int shot_poll(void)
+{
+    int cx, cy, px, py;
+    uint32_t flags, mx, my;
+    wm_rect_t area;
+
+    if (g_shot_state == SHOT_OFF)
+        return 0;
+    if (g_shot_state == SHOT_WAIT) {    /* the desktop keeps running */
+        if ((int32_t)(pit_get_ticks() - g_shot_due) >= 0) {
+            g_shot_due += 100u;
+            if (!--g_shot_left)
+                shot_take();
+        }
+        return 0;
+    }
+    (void)mouse_take_right_click(&cx, &cy);
+    if (g_shot_state == SHOT_DIALOG) {
+        if (mouse_take_left_click(&cx, &cy))
+            shot_click((uint32_t)cx, (uint32_t)cy);
+        return 1;
+    }
+    if (g_shot_state == SHOT_SELECT) {
+        if (mouse_take_left_click(&cx, &cy)) {
+            shot_uncover();             /* the hint */
+            g_shot_x0 = (uint32_t)cx;
+            g_shot_y0 = (uint32_t)cy;
+            g_shot_area.w = g_shot_area.h = 0u;
+            g_shot_state = SHOT_DRAG;
+        }
+        return 1;
+    }
+
+    mouse_get_position(&px, &py);
+    mx = px < 0 ? 0u : (uint32_t)px;
+    my = py < 0 ? 0u : (uint32_t)py;
+    area.x = mx < g_shot_x0 ? mx : g_shot_x0;
+    area.y = my < g_shot_y0 ? my : g_shot_y0;
+    area.w = (mx < g_shot_x0 ? g_shot_x0 - mx : mx - g_shot_x0) + 1u;
+    area.h = (my < g_shot_y0 ? g_shot_y0 - my : my - g_shot_y0) + 1u;
+
+    if (mouse_left_down()) {
+        if (area.x != g_shot_area.x || area.y != g_shot_area.y ||
+            area.w != g_shot_area.w || area.h != g_shot_area.h) {
+            DESKTOP_IRQ_SAVE(flags);
+            mouse_clear_cursor();
+            shot_frame(0);
+            g_shot_area = area;
+            shot_frame(1);
+            mouse_draw_cursor();
+            DESKTOP_IRQ_RESTORE(flags);
+        }
+        return 1;
+    }
+    mouse_clear_cursor();
+    shot_frame(0);
+    mouse_draw_cursor();
+    g_shot_area = area;
+    if (area.w < 4u || area.h < 4u)     /* a click, not a drag: try again */
+        g_shot_state = SHOT_SELECT;
+    else
+        shot_start();
+    return 1;
+}
+
 void desktop_gui_poll(void)
 {
     int click_x, click_y;
@@ -8956,6 +9397,8 @@ void desktop_gui_poll(void)
 
     if (!framebuffer_is_available() || framebuffer_get_width() < 420u ||
         framebuffer_get_height() < 360u)
+        return;
+    if (shot_poll())
         return;
 
     /* A short opening sweep across the frame; redraw at 20 fps for 0.9 s. */
@@ -9044,7 +9487,7 @@ void desktop_gui_poll(void)
      * top window (nothing can overlap it) */
     if (terminal_app_is_open() && g_terminal_window_id && !notes_is_open() &&
         !image_viewer_is_open() &&
-        !g_switch_active &&
+        !g_switch_active && !g_nc_open &&
         window_manager_top_visible() == g_terminal_window_id) {
         int terminal_state = terminal_app_tick(pit_get_ticks() * 10u);
         if (terminal_state >= 2) {
@@ -9085,7 +9528,7 @@ void desktop_gui_poll(void)
         if (!g_file_manager_open && !g_viewer_open && !notes_is_open() &&
             !image_viewer_is_open() &&
             !terminal_app_is_open() && !calculator_is_open() &&
-            !docs_is_open() && !g_clock_window_id && !g_file_manager_create_kind && !g_menu_open &&
+            !docs_is_open() && !g_clock_window_id && !g_file_manager_create_kind && !g_menu_open && !g_nc_open &&
             !wallpaper_active() &&
             tick - last_background_tick >= 8u) {
             last_background_tick = tick;
@@ -9175,6 +9618,11 @@ void desktop_gui_poll(void)
 
     if (mouse_take_right_click(&click_x, &click_y)) {
         mouse_clear_cursor();
+        if (g_nc_open) {
+            nc_show(0);
+            mouse_draw_cursor();
+            return;
+        }
         if (g_menu_open) {
             desktop_menu_right_click((uint32_t)click_x, (uint32_t)click_y);
             mouse_draw_cursor();
@@ -9311,6 +9759,27 @@ void desktop_gui_poll(void)
     }
     {
         uint32_t window_id, dock_item;
+        int on_bell = (uint32_t)click_y < framebuffer_top_bar_height() &&
+                      (uint32_t)click_x >= framebuffer_get_width() - 76u &&
+                      (uint32_t)click_x < framebuffer_get_width() - 44u;
+        if (g_nc_open) {
+            wm_rect_t r;
+            nc_rect(&r, NULL);
+            if ((uint32_t)click_x - r.x < r.w && (uint32_t)click_y - r.y < r.h) {
+                nc_click((uint32_t)click_x, (uint32_t)click_y);
+                mouse_draw_cursor();
+                return;
+            }
+            nc_show(0);                 /* a click elsewhere closes it */
+            if (on_bell) {
+                mouse_draw_cursor();
+                return;
+            }
+        } else if (on_bell) {
+            nc_show(1);
+            mouse_draw_cursor();
+            return;
+        }
         if ((uint32_t)click_y < framebuffer_top_bar_height() &&
             (uint32_t)click_x >= framebuffer_get_width() - 44u) {
             desktop_menu_open(SM_POWER);
@@ -9760,7 +10229,10 @@ int desktop_gui_open_terminal(void)
 
 int desktop_gui_wants_keyboard(void)
 {
-    if (ns_open)
+    if (g_shot_state == SHOT_DIALOG || g_shot_state == SHOT_SELECT ||
+        g_shot_state == SHOT_DRAG)
+        return 1;
+    if (g_nc_open || ns_open)
         return 1;
     /* with two or more windows the GUI also takes the keys, for Alt+Tab */
     if (window_manager_count() >= 2u)
@@ -9779,33 +10251,28 @@ int desktop_gui_wants_keyboard(void)
            g_file_manager_create_kind == 6;
 }
 
-/* before anything else reads the key: the picture has to show the screen as
- * it is, menus and all */
-static void desktop_screenshot(void)
-{
-    char name[32], body[48];
-    int ok;
-
-    g_toast_on = 0;                     /* the last pop-up is not part of it */
-    desktop_compose_toast();
-    mouse_clear_cursor();
-    ok = screenshot_save(name, sizeof(name)) == 0;
-    mouse_draw_cursor();
-    if (ok) {
-        strcpy(body, "Pictures/");
-        strcpy(body + 9, name);
-        desktop_notify("pictures", "Screenshot saved", body);
-    } else {
-        desktop_notify("pictures", "Screenshot", "Could not save the picture");
-    }
-}
-
 void desktop_gui_handle_key(char key)
 {
     int accepted = 0;
     uint32_t input_limit;
+    /* before anything else reads the key: the picture has to show the screen
+     * as it is, menus and all */
+    if (g_shot_state == SHOT_DIALOG || g_shot_state == SHOT_SELECT ||
+        g_shot_state == SHOT_DRAG) {
+        shot_key(key);
+        return;
+    }
     if (key == KBD_KEY_SCREENSHOT) {
-        desktop_screenshot();
+        shot_open();
+        return;
+    }
+    if (g_nc_open) {
+        if (key == 0x1B)
+            nc_show(0);
+        else if (key == 0x10 || key == 0x15)        /* Up, wheel up */
+            nc_scroll(-1);
+        else if (key == 0x0E || key == 0x04)        /* Down, wheel down */
+            nc_scroll(1);
         return;
     }
     if (ns_open) {

@@ -1,7 +1,7 @@
 #include "../include/notify.h"
 
 static notification_t g_list[NOTIFY_MAX];       /* newest first */
-static uint32_t g_count, g_serial;
+static uint32_t g_count, g_serial, g_unread;
 
 static void copy_text(char *out, const char *in, uint32_t size)
 {
@@ -24,6 +24,8 @@ void notify_push(const char *icon, const char *title, const char *body,
     g_list[0].minute = (uint8_t)minute;
     if (g_count < NOTIFY_MAX)
         ++g_count;
+    if (g_unread < NOTIFY_MAX)
+        ++g_unread;
     ++g_serial;
 }
 
@@ -37,7 +39,10 @@ const notification_t *notify_get(uint32_t index)
 void notify_clear(void)
 {
     g_count = 0u;
+    g_unread = 0u;
     ++g_serial;
 }
 
 uint32_t notify_serial(void) { return g_serial; }
+uint32_t notify_unread(void) { return g_unread; }
+void notify_mark_read(void) { g_unread = 0u; }

@@ -36,14 +36,29 @@ static void make_path(char *out, uint32_t n)
 
 int screenshot_save(char *name, uint32_t size)
 {
-    uint32_t w = framebuffer_get_width(), h = framebuffer_get_height();
+    return screenshot_save_rect(0u, 0u, framebuffer_get_width(),
+                                framebuffer_get_height(), name, size);
+}
+
+int screenshot_save_rect(uint32_t left, uint32_t top, uint32_t w, uint32_t h,
+                         char *name, uint32_t size)
+{
+    uint32_t screen_w = framebuffer_get_width();
+    uint32_t screen_h = framebuffer_get_height();
     uint32_t stride = (w * 3u + 3u) & ~3u;
     uint32_t used = 54u, offset = 0u, row, x, n, i;
     char path[64];
     fatfs_info_t info;
     fatfs_file_t file;
 
-    if (!w || !h || stride + 54u > CHUNK)
+    if (left >= screen_w || top >= screen_h || !w || !h)
+        return -1;
+    if (w > screen_w - left)            /* a window can hang off the screen */
+        w = screen_w - left;
+    if (h > screen_h - top)
+        h = screen_h - top;
+    stride = (w * 3u + 3u) & ~3u;
+    if (stride + 54u > CHUNK)
         return -1;
     (void)fs_mkdir("/home");
     (void)fs_mkdir("/home/Pictures");
@@ -79,7 +94,7 @@ int screenshot_save(char *name, uint32_t size)
         }
         p = g_chunk + used;
         for (x = 0u; x < w; ++x) {
-            uint32_t c = framebuffer_get_pixel(x, h - 1u - row);
+            uint32_t c = framebuffer_get_pixel(left + x, top + h - 1u - row);
             *p++ = (uint8_t)c;
             *p++ = (uint8_t)(c >> 8);
             *p++ = (uint8_t)(c >> 16);

@@ -950,7 +950,8 @@ void shell_run(void)
                 sysstat_idle();
                 continue;
             }
-            if (ch == 0x0B) {          /* Ctrl+K / Ctrl+Space: Nebula Search */
+            if (ch == 0x0B ||          /* Ctrl+K / Ctrl+Space: Nebula Search */
+                ch == KBD_KEY_SCREENSHOT) {   /* works with no window open */
                 desktop_gui_handle_key(ch);
                 continue;
             }

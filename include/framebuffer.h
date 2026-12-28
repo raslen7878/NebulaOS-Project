@@ -78,6 +78,8 @@ int framebuffer_notify_card_rect(uint32_t *x, uint32_t *y,
 int framebuffer_notify_toast_rect(uint32_t *x, uint32_t *y,
                                   uint32_t *w, uint32_t *h);
 void framebuffer_draw_notify_card(void);
+void framebuffer_draw_notify_center(uint32_t x, uint32_t y, uint32_t w,
+                                    uint32_t h, uint32_t first, uint32_t rows);
 void framebuffer_draw_notify_toast(uint32_t slide);
 /* One open window on the top bar. A tab narrower than its name shows only
  * the icon. */

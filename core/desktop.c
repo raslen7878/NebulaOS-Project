@@ -6163,20 +6163,38 @@ static void desktop_draw_snap_preview(void)
  * most recently used first. Each Tab moves the selection (Shift+Tab goes the
  * other way); letting go of Alt switches to the selected window, Esc or a
  * click cancels. */
+/* commint: the open windows as live previews, while Alt is held */
 #define SWITCH_PAD    14u
 #define SWITCH_GAP    10u
-#define SWITCH_CARD_H 92u
-
+#define SWITCH_HEAD   28u
+#define SWITCH_CARD_W 184u
+#define SWITCH_CARD_H 150u
+#define SWITCH_THUMB_H 105u
+#define SWITCH_RISE   24u                /* how far the panel slides up */
+#define SWITCH_OPEN_TICKS  16u           /* 160 ms */
+#define SWITCH_SLIDE_TICKS 12u
 static int g_switch_active;
 static uint32_t g_switch_ids[WINDOW_MANAGER_MAX_WINDOWS];
 static uint32_t g_switch_count, g_switch_sel;
+static uint32_t *g_switch_thumb[WINDOW_MANAGER_MAX_WINDOWS];
+static uint32_t g_switch_thumb_w[WINDOW_MANAGER_MAX_WINDOWS];
+static uint32_t g_switch_thumb_h[WINDOW_MANAGER_MAX_WINDOWS];
+static uint32_t g_switch_opened, g_switch_moved;    /* PIT ticks */
+static uint32_t g_switch_from_x, g_switch_frame;
+static uint32_t *g_switch_under;    /* the desktop behind the panel, kept so a
+                                     * frame does not redraw every window */
+static wm_rect_t g_switch_area;
+static int g_switch_moving;
 
 /* the strip's rectangle and the width of one card */
+static void desktop_draw_one(const wm_window_t *w);
+static void desktop_draw_switcher(void);
+
 static void desktop_switch_layout(wm_rect_t *panel, uint32_t *card_w)
 {
     uint32_t sw = framebuffer_get_width(), sh = framebuffer_get_height();
     uint32_t n = g_switch_count ? g_switch_count : 1u;
-    uint32_t cw = 150u;
+    uint32_t cw = SWITCH_CARD_W;
     uint32_t avail = sw > 40u ? sw - 40u : sw;
     uint32_t fixed = 2u * SWITCH_PAD + (n - 1u) * SWITCH_GAP;
     uint32_t total = fixed + n * cw;
@@ -6186,7 +6204,7 @@ static void desktop_switch_layout(wm_rect_t *panel, uint32_t *card_w)
         total = fixed + n * cw;
     }
     panel->w = total;
-    panel->h = SWITCH_CARD_H + 2u * SWITCH_PAD;
+    panel->h = SWITCH_CARD_H + 2u * SWITCH_PAD + SWITCH_HEAD;
     panel->x = sw > total ? (sw - total) / 2u : 0u;
     panel->y = sh > panel->h ? (sh - panel->h) / 2u : 0u;
     *card_w = cw;
@@ -6201,18 +6219,55 @@ static int desktop_switch_info(uint32_t id, wm_window_t *out)
     return 0;
 }
 
+/* fast at first, settling at the end: 0..256 */
+static uint32_t switch_ease(uint32_t since, uint32_t length)
+{
+    uint32_t age = pit_get_ticks() - since, left;
+    if (age >= length)
+        return 256u;
+    left = (length - age) * 256u / length;
+    return 256u - left * left / 256u;
+}
+
+static uint32_t switch_card_x(const wm_rect_t *p, uint32_t cw, uint32_t i)
+{
+    return p->x + SWITCH_PAD + i * (cw + SWITCH_GAP);
+}
+
+/* where the highlight is now, on its way to the selected card */
+static uint32_t switch_highlight_x(const wm_rect_t *p, uint32_t cw)
+{
+    int32_t to = (int32_t)switch_card_x(p, cw, g_switch_sel);
+    int32_t from = (int32_t)g_switch_from_x;
+    return (uint32_t)(from + (to - from) *
+           (int32_t)switch_ease(g_switch_moved, SWITCH_SLIDE_TICKS) / 256);
+}
+
 static void desktop_draw_switcher(void)
 {
     wm_rect_t p;
-    uint32_t cw, i;
+    uint32_t cw, i, rise, hx;
     if (!g_switch_active || !g_switch_count)
         return;
     desktop_switch_layout(&p, &cw);
+    rise = SWITCH_RISE * (256u - switch_ease(g_switch_opened,
+                                             SWITCH_OPEN_TICKS)) / 256u;
+    p.y += rise;
     gui_box(p.x, p.y, p.w, p.h, 12u, C_LINE, gui_color(9u, 11u, 18u));
+    gui_text(p.x + SWITCH_PAD, p.y + 10u, "commint", p.w - 2u * SWITCH_PAD,
+             1, C_ACCENT);
+    hx = switch_highlight_x(&p, cw);
+    for (i = 0u; i < g_switch_count; ++i) {
+        uint32_t x = switch_card_x(&p, cw, i);
+        uint32_t y = p.y + SWITCH_HEAD + SWITCH_PAD;
+        gui_box(x, y, cw, SWITCH_CARD_H, 9u, C_LINE, C_FIELD);
+    }
+    gui_box(hx - 3u, p.y + SWITCH_HEAD + SWITCH_PAD - 3u, cw + 6u,
+            SWITCH_CARD_H + 6u, 11u, C_ACCENT, C_SELECT);
     for (i = 0u; i < g_switch_count; ++i) {
         wm_window_t win;
-        uint32_t x = p.x + SWITCH_PAD + i * (cw + SWITCH_GAP);
-        uint32_t y = p.y + SWITCH_PAD;
+        uint32_t x = switch_card_x(&p, cw, i);
+        uint32_t y = p.y + SWITCH_HEAD + SWITCH_PAD;
         int selected = i == g_switch_sel;
         const char *icon;
         if (!desktop_switch_info(g_switch_ids[i], &win))
@@ -6223,16 +6278,86 @@ static void desktop_draw_switcher(void)
                win.type == WM_WINDOW_CLOCK ? "clock" :
                win.type == WM_WINDOW_SETTINGS ? "settings" :
                (uint32_t)win.type >= API_WINDOW_BASE ? "window" : "terminal";
-        gui_box(x, y, cw, SWITCH_CARD_H, 9u, selected ? C_ACCENT : C_LINE,
-                selected ? C_SELECT : C_FIELD);
-        if (!icon_draw_named(icon, x + (cw - 36u) / 2u, y + 10u, 36u, 36u))
-            gui_text_centered(x, y + 20u, cw, win.type == WM_WINDOW_FILES ? "F" : "T",
-                              1, selected ? C_TEXT : C_MUTED);
-        gui_text_centered(x + 6u, y + 54u, cw - 12u, win.title, 1,
-                          selected ? C_TEXT : C_MUTED);
-        if (win.minimized)
-            gui_text_centered(x + 6u, y + 72u, cw - 12u, "minimized", 0, C_MUTED);
+        if (g_switch_thumb[i]) {
+            uint32_t tw = g_switch_thumb_w[i], th = g_switch_thumb_h[i];
+            uint32_t tx = x + (cw - tw) / 2u;
+            uint32_t ty = y + 8u + (SWITCH_THUMB_H - th) / 2u, px, py;
+            if (framebuffer_visible(tx, ty, tw, th))
+                for (py = 0u; py < th; ++py)
+                    for (px = 0u; px < tw; ++px)
+                        framebuffer_put_pixel(tx + px, ty + py,
+                                              g_switch_thumb[i][py * tw + px]);
+            if (win.minimized) {
+                gui_blend_rect(tx, ty, tw, th, C_FIELD, 140u);
+                gui_text_centered(tx, ty + th / 2u - 8u, tw, "minimized", 1,
+                                  C_TEXT);
+            }
+        } else {
+            (void)icon_draw_named(icon, x + (cw - 36u) / 2u, y + 40u, 36u, 36u);
+        }
+        (void)icon_draw_named(icon, x + 8u, y + SWITCH_CARD_H - 28u, 18u, 18u);
+        gui_text(x + 32u, y + SWITCH_CARD_H - 27u, win.title, cw - 40u,
+                 selected, selected ? C_TEXT : C_MUTED);
     }
+}
+
+/* A small picture of one window, drawn alone into the compositor strip and
+ * averaged down. NULL (no memory) leaves the card with its icon. */
+static uint32_t *switch_preview(const wm_window_t *win, uint32_t max_w,
+                                uint32_t *out_w, uint32_t *out_h)
+{
+    uint32_t sw = framebuffer_get_width(), sh = framebuffer_get_height();
+    uint32_t ww, wh, tw, th, *thumb, *sum, *c, bx, by, x, y, i;
+
+    if (win->x >= sw || win->y >= sh || !win->w || !win->h)
+        return NULL;
+    ww = win->w < sw - win->x ? win->w : sw - win->x;
+    wh = win->h < sh - win->y ? win->h : sh - win->y;
+    tw = max_w;
+    th = wh * tw / ww;
+    if (th > SWITCH_THUMB_H) {
+        th = SWITCH_THUMB_H;
+        tw = ww * th / wh;
+    }
+    if (!tw || !th || tw > ww || th > wh)
+        return NULL;
+    thumb = (uint32_t *)kmalloc(tw * th * 4u);
+    sum = (uint32_t *)kmalloc(tw * th * 16u);   /* r, g, b, count */
+    if (!thumb || !sum) {
+        if (thumb) kfree(thumb);
+        if (sum) kfree(sum);
+        return NULL;
+    }
+    for (i = 0u; i < tw * th * 4u; ++i)
+        sum[i] = 0u;
+    for (by = 0u; by < wh; by += COMP_H) {
+        uint32_t bh = wh - by < COMP_H ? wh - by : COMP_H;
+        for (bx = 0u; bx < ww; bx += COMP_W) {
+            uint32_t bw = ww - bx < COMP_W ? ww - bx : COMP_W;
+            framebuffer_target_begin(g_comp, win->x + bx, win->y + by, bw, bh);
+            gui_fill(win->x + bx, win->y + by, bw, bh, C_WINDOW);
+            desktop_draw_one(win);
+            framebuffer_target_end();
+            for (y = 0u; y < bh; ++y)
+                for (x = 0u; x < bw; ++x) {
+                    uint32_t v = g_comp[y * bw + x];
+                    c = sum + ((by + y) * th / wh * tw + (bx + x) * tw / ww) * 4u;
+                    c[0] += (v >> 16) & 0xFFu;
+                    c[1] += (v >> 8) & 0xFFu;
+                    c[2] += v & 0xFFu;
+                    ++c[3];
+                }
+        }
+    }
+    for (i = 0u; i < tw * th; ++i) {
+        c = sum + i * 4u;
+        thumb[i] = c[3] ? ((c[0] / c[3]) << 16) | ((c[1] / c[3]) << 8) |
+                          (c[2] / c[3]) : 0u;
+    }
+    kfree(sum);
+    *out_w = tw;
+    *out_h = th;
+    return thumb;
 }
 
 /* ---------- start menu ---------- */
@@ -7186,6 +7311,31 @@ static void nc_draw(void)
     framebuffer_draw_notify_center(r.x, r.y, r.w, r.h, g_nc_first, rows);
 }
 
+static void desktop_draw_one(const wm_window_t *w)
+{
+    desktop_window_shade(w);
+    if (w->type == WM_WINDOW_SETTINGS && g_settings_window_id) {
+        desktop_settings_draw(w);
+    } else if (w->type == WM_WINDOW_FILES && g_file_manager_open) {
+        file_manager_render();
+        desktop_draw_grip(w->id);
+    } else if (w->type == WM_WINDOW_TERMINAL && terminal_app_is_open()) {
+        terminal_app_set_focused(w->id == window_manager_focused_id());
+        terminal_app_draw();
+        desktop_draw_grip(w->id);
+    } else if (w->type == WM_WINDOW_CALCULATOR && calculator_is_open()) {
+        calculator_set_pos(w->x, w->y);
+        calculator_draw();
+    } else if (w->type == WM_WINDOW_DOCS && docs_is_open()) {
+        docs_set_pos(w->x, w->y);
+        docs_draw();
+    } else if ((uint32_t)w->type >= API_WINDOW_BASE) {
+        desktop_draw_api_window(w);
+    } else if (w->type == WM_WINDOW_CLOCK && g_clock_window_id) {
+        desktop_clock_draw(w);
+    }
+}
+
 static void desktop_draw_windows(void)
 {
     uint32_t i;
@@ -7194,27 +7344,7 @@ static void desktop_draw_windows(void)
         if (window_manager_get_at(i, &window) < 0 || window.minimized ||
             (g_anim_hidden_id && window.id == g_anim_hidden_id))
             continue;
-        desktop_window_shade(&window);
-        if (window.type == WM_WINDOW_SETTINGS && g_settings_window_id) {
-            desktop_settings_draw(&window);
-        } else if (window.type == WM_WINDOW_FILES && g_file_manager_open) {
-            file_manager_render();
-            desktop_draw_grip(window.id);
-        } else if (window.type == WM_WINDOW_TERMINAL && terminal_app_is_open()) {
-            terminal_app_set_focused(window.id == window_manager_focused_id());
-            terminal_app_draw();
-            desktop_draw_grip(window.id);
-        } else if (window.type == WM_WINDOW_CALCULATOR && calculator_is_open()) {
-            calculator_set_pos(window.x, window.y);
-            calculator_draw();
-        } else if (window.type == WM_WINDOW_DOCS && docs_is_open()) {
-            docs_set_pos(window.x, window.y);
-            docs_draw();
-        } else if ((uint32_t)window.type >= API_WINDOW_BASE) {
-            desktop_draw_api_window(&window);
-        } else if (window.type == WM_WINDOW_CLOCK && g_clock_window_id) {
-            desktop_clock_draw(&window);
-        }
+        desktop_draw_one(&window);
     }
     if (g_toast_on)
         framebuffer_draw_notify_toast(g_toast_slide);
@@ -7400,9 +7530,120 @@ static int desktop_docs_focused(void);
 static void desktop_switch_repaint(void)
 {
     wm_rect_t p;
-    uint32_t cw;
+    uint32_t cw, by, bx, x, y, flags;
+    const wm_rect_t *a = &g_switch_area;
+
     desktop_switch_layout(&p, &cw);
-    desktop_compose(p.x, p.y, p.w, p.h);
+    mouse_clear_cursor();
+    if (!g_switch_active || !g_switch_under) {
+        desktop_compose(p.x, p.y, p.w, p.h + SWITCH_RISE);
+        mouse_draw_cursor();
+        return;
+    }
+    for (by = 0u; by < a->h; by += COMP_H) {
+        uint32_t bh = a->h - by < COMP_H ? a->h - by : COMP_H;
+        for (bx = 0u; bx < a->w; bx += COMP_W) {
+            uint32_t bw = a->w - bx < COMP_W ? a->w - bx : COMP_W;
+            for (y = 0u; y < bh; ++y)
+                for (x = 0u; x < bw; ++x)
+                    g_comp[y * bw + x] =
+                        g_switch_under[(by + y) * a->w + bx + x];
+            framebuffer_target_begin(g_comp, a->x + bx, a->y + by, bw, bh);
+            desktop_draw_switcher();
+            DESKTOP_IRQ_SAVE(flags);
+            mouse_clear_cursor();
+            framebuffer_target_present();
+            mouse_draw_cursor();
+            DESKTOP_IRQ_RESTORE(flags);
+            framebuffer_target_end();
+        }
+    }
+    mouse_draw_cursor();
+}
+
+/* draws everything behind the panel once, before it opens */
+static void switch_keep_under(void)
+{
+    wm_rect_t p;
+    uint32_t cw, by, bx, x, y;
+    wm_rect_t *a = &g_switch_area;
+
+    desktop_switch_layout(&p, &cw);
+    a->x = p.x;
+    a->y = p.y;
+    a->w = p.x + p.w <= framebuffer_get_width()
+           ? p.w : framebuffer_get_width() - p.x;
+    a->h = p.y + p.h + SWITCH_RISE <= framebuffer_get_height()
+           ? p.h + SWITCH_RISE : framebuffer_get_height() - p.y;
+    g_switch_under = (uint32_t *)kmalloc(a->w * a->h * 4u);
+    if (!g_switch_under)
+        return;                         /* slower frames, same picture */
+    for (by = 0u; by < a->h; by += COMP_H) {
+        uint32_t bh = a->h - by < COMP_H ? a->h - by : COMP_H;
+        for (bx = 0u; bx < a->w; bx += COMP_W) {
+            uint32_t bw = a->w - bx < COMP_W ? a->w - bx : COMP_W;
+            framebuffer_target_begin(g_comp, a->x + bx, a->y + by, bw, bh);
+            desktop_draw_backdrop();
+            desktop_draw_windows();
+            framebuffer_target_end();
+            for (y = 0u; y < bh; ++y)
+                for (x = 0u; x < bw; ++x)
+                    g_switch_under[(by + y) * a->w + bx + x] =
+                        g_comp[y * bw + x];
+        }
+    }
+}
+
+static void switch_select(uint32_t index)
+{
+    wm_rect_t p;
+    uint32_t cw;
+    if (index == g_switch_sel)
+        return;
+    desktop_switch_layout(&p, &cw);
+    g_switch_from_x = switch_highlight_x(&p, cw);
+    g_switch_sel = index;
+    g_switch_moved = pit_get_ticks();
+    g_switch_moving = 1;
+}
+
+/* the card under the point, or -1 */
+static int switch_card_at(uint32_t px, uint32_t py)
+{
+    wm_rect_t p;
+    uint32_t cw, i;
+    desktop_switch_layout(&p, &cw);
+    if (py - (p.y + SWITCH_HEAD + SWITCH_PAD) >= SWITCH_CARD_H)
+        return -1;
+    for (i = 0u; i < g_switch_count; ++i)
+        if (px - switch_card_x(&p, cw, i) < cw)
+            return (int)i;
+    return -1;
+}
+
+/* from the main loop while commint is up: the pointer selects, and the two
+ * animations get their frames */
+static void switch_tick(void)
+{
+    static int last_x, last_y;
+    uint32_t now = pit_get_ticks();
+    int x, y, card;
+
+    mouse_get_position(&x, &y);
+    if (x != last_x || y != last_y) {       /* a resting pointer is ignored */
+        last_x = x;
+        last_y = y;
+        card = switch_card_at((uint32_t)x, (uint32_t)y);
+        if (card >= 0)
+            switch_select((uint32_t)card);
+    }
+    if (g_switch_moving && now - g_switch_frame >= 2u) {
+        g_switch_frame = now;
+        if (now - g_switch_opened >= SWITCH_OPEN_TICKS &&
+            now - g_switch_moved >= SWITCH_SLIDE_TICKS)
+            g_switch_moving = 0;            /* this is the last frame */
+        desktop_switch_repaint();
+    }
 }
 
 /* Tab pressed while Alt is held: open the strip, or move the selection. */
@@ -7431,11 +7672,26 @@ static void desktop_switch_step(int dir)
             g_switch_sel = dir > 0 ? 1u : g_switch_count - 1u;
         else                                /* nothing focused: start at the top */
             g_switch_sel = 0u;
+        {
+            wm_rect_t p;
+            uint32_t cw;
+            desktop_switch_layout(&p, &cw);
+            for (i = 0u; i < g_switch_count; ++i)
+                g_switch_thumb[i] =
+                    desktop_switch_info(g_switch_ids[i], &win)
+                    ? switch_preview(&win, cw - 16u, &g_switch_thumb_w[i],
+                                     &g_switch_thumb_h[i])
+                    : NULL;
+            g_switch_from_x = switch_card_x(&p, cw, g_switch_sel);
+        }
+        switch_keep_under();            /* g_switch_active is still 0 */
+        g_switch_opened = g_switch_moved = pit_get_ticks();
+        g_switch_moving = 1;
         g_switch_active = 1;
     } else if (dir > 0) {
-        g_switch_sel = (g_switch_sel + 1u) % g_switch_count;
+        switch_select((g_switch_sel + 1u) % g_switch_count);
     } else {
-        g_switch_sel = (g_switch_sel + g_switch_count - 1u) % g_switch_count;
+        switch_select((g_switch_sel + g_switch_count - 1u) % g_switch_count);
     }
     desktop_switch_repaint();
 }
@@ -7450,7 +7706,19 @@ static void desktop_switch_end(int commit)
     if (commit && g_switch_sel < g_switch_count)
         id = g_switch_ids[g_switch_sel];
     g_switch_active = 0;
+    if (g_switch_under) {
+        kfree(g_switch_under);
+        g_switch_under = NULL;
+    }
     desktop_switch_repaint();               /* the strip disappears first */
+    {
+        uint32_t i;
+        for (i = 0u; i < g_switch_count; ++i)
+            if (g_switch_thumb[i]) {
+                kfree(g_switch_thumb[i]);
+                g_switch_thumb[i] = NULL;
+            }
+    }
     if (id && window_manager_get_rect(id, &unused) == 0 &&
         (id != window_manager_focused_id() || window_manager_is_minimized(id)))
         desktop_focus_window(id);
@@ -9404,7 +9672,7 @@ void desktop_gui_poll(void)
     /* A short opening sweep across the frame; redraw at 20 fps for 0.9 s. */
     if (g_file_manager_animation_active && g_file_manager_open &&
         !g_viewer_open && !notes_is_open() && !image_viewer_is_open() &&
-        !window_manager_dragging() &&
+        !window_manager_dragging() && !g_switch_active &&
         window_manager_top_visible() == g_file_manager_window_id) {
         uint32_t tick = pit_get_ticks();
         if (tick - g_file_manager_animation_last_frame >= 5u) {
@@ -9439,6 +9707,8 @@ void desktop_gui_poll(void)
     /* letting go of Alt picks the window the strip has selected */
     if (g_switch_active && !kbd_alt_down())
         desktop_switch_end(1);
+    if (g_switch_active)
+        switch_tick();
 
     /* أنيميشن الترمنال: pit 100Hz => ticks * 10 = ms */
     /* a drag in progress: follow the pointer, nothing else happens meanwhile */
@@ -9716,8 +9986,11 @@ void desktop_gui_poll(void)
     if (!mouse_take_left_click(&click_x, &click_y))
         return;
 
-    if (g_switch_active) {              /* a click dismisses the strip */
-        desktop_switch_end(0);
+    if (g_switch_active) {      /* a click picks a card, elsewhere cancels */
+        int card = switch_card_at((uint32_t)click_x, (uint32_t)click_y);
+        if (card >= 0)
+            g_switch_sel = (uint32_t)card;
+        desktop_switch_end(card >= 0);
         return;
     }
     mouse_clear_cursor();

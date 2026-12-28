@@ -44,8 +44,7 @@
 #include "../apps/clock/clock.h"
 #include "../sdk/include/nebula/window.h"
 
-void sdk_hello_open(void);
-void sdk_gallery_open(void);
+#include "../sdk/include/nebula/app.h"
 int ui_timers_run(unsigned ticks);
 #define API_WINDOW_BASE 64u      /* window types made by the SDK */
 #include "../include/acpi_driver.h"
@@ -6374,17 +6373,23 @@ static uint32_t *switch_preview(const wm_window_t *win, uint32_t max_w,
 #define SM_CELL_H   86u
 #define SM_GRID_X   (SM_SIDE + 5u)
 #define SM_GRID_Y   (SM_HEAD + 10u)
-#define SM_APPS     9u
+#define SM_BUILTIN  7u              /* the system apps listed below */
+#define SM_MAX      (SM_BUILTIN + UI_APP_MAX)
+#define SM_APPS     g_sm_count      /* grows with ui_app_register() */
+#define SM_MORE     SM_MAX          /* grid cell that turns the page */
+#define SM_PER_PAGE 9u
 #define SM_QUERY    20u
 
 enum { SM_ALL, SM_FAVORITES, SM_RECENT, SM_SETTINGS, SM_POWER, SM_PAGES };
 
 /* same order as the dock */
-static const char *const sm_names[SM_APPS] = {
-    "Files", "Terminal", "Notes", "Images", "Calculator", "Docs", "Clock", "SDK Demo", "Widgets"
+static uint32_t g_sm_count = SM_BUILTIN;
+static uint32_t g_sm_first;        /* apps before the page shown */
+static const char *sm_names[SM_MAX] = {
+    "Files", "Terminal", "Notes", "Images", "Calculator", "Docs", "Clock"
 };
-static const char *const sm_icons[SM_APPS] = {
-    "files", "terminal", "notes", "images", "calculator", "docs", "clock", "window", "window"
+static const char *sm_icons[SM_MAX] = {
+    "files", "terminal", "notes", "images", "calculator", "docs", "clock"
 };
 static const char *const sm_pages[SM_PAGES] = {
     "All Apps", "Favorites", "Recent", "Settings", "Power"
@@ -6394,8 +6399,38 @@ static uint32_t g_menu_page;
 static char g_menu_query[SM_QUERY];
 static uint32_t g_menu_query_len;
 /* favorites are kept on disk, the recent list lasts until reboot */
-static uint8_t g_menu_favorite[SM_APPS] = { 1u, 1u, 0u, 0u, 0u, 0u, 0u, 0u, 0u };
-static uint32_t g_menu_recent[SM_APPS], g_menu_recent_n;
+static uint8_t g_menu_favorite[SM_MAX] = { 1u, 1u };
+static uint32_t g_menu_recent[SM_MAX], g_menu_recent_n;
+
+/* append the apps registered through the SDK */
+static void sm_apps_init(void)
+{
+    static int done;
+    int i;
+    if (done)
+        return;
+    done = 1;
+    for (i = 0; i < ui_app_count() && g_sm_count < SM_MAX; ++i) {
+        sm_names[g_sm_count] = ui_app_get(i)->name;
+        sm_icons[g_sm_count] = "window";
+        ++g_sm_count;
+    }
+}
+
+static int sm_visible(uint32_t app, int searching)
+{
+    const ui_app_t *a;
+    if (app < SM_BUILTIN)
+        return 1;
+    a = ui_app_get((int)(app - SM_BUILTIN));
+    return a && (searching ? a->in_search : a->in_menu);
+}
+
+/* favorites file key: registered apps share an icon, so use their name */
+static const char *sm_key(uint32_t app)
+{
+    return app < SM_BUILTIN ? sm_icons[app] : sm_names[app];
+}
 
 static uint32_t sm_top(void)
 {
@@ -6421,17 +6456,27 @@ static int sm_name_matches(const char *name)
 static uint32_t sm_matches(uint32_t *out)
 {
     uint32_t i, n = 0u;
+    sm_apps_init();
     if (g_menu_query_len) {
         for (i = 0u; i < SM_APPS; ++i)
-            if (sm_name_matches(sm_names[i]))
+            if (sm_visible(i, 1) && sm_name_matches(sm_names[i]))
                 out[n++] = i;
     } else if (g_menu_page == SM_ALL || g_menu_page == SM_FAVORITES) {
         for (i = 0u; i < SM_APPS; ++i)
-            if (g_menu_page == SM_ALL || g_menu_favorite[i])
+            if (sm_visible(i, 0) && (g_menu_page == SM_ALL || g_menu_favorite[i]))
                 out[n++] = i;
     } else if (g_menu_page == SM_RECENT) {
         for (i = 0u; i < g_menu_recent_n; ++i)
             out[n++] = g_menu_recent[i];
+    }
+    if (n > SM_PER_PAGE) {          /* 8 apps and a "More" cell */
+        uint32_t k;
+        if (g_sm_first >= n)
+            g_sm_first = 0u;
+        for (k = 0u; k < SM_PER_PAGE - 1u && g_sm_first + k < n; ++k)
+            out[k] = out[g_sm_first + k];
+        out[k] = SM_MORE;
+        return k + 1u;
     }
     return n;
 }
@@ -6534,14 +6579,14 @@ static void sm_glyph(uint32_t kind, uint32_t cx, uint32_t cy, uint32_t color)
 /* one favorite per line, by icon key, so reordering the apps keeps them */
 static void sm_fav_save(void)
 {
-    char buf[SM_APPS * 16u];
+    char buf[SM_MAX * 16u];
     uint32_t n = 0u, i, len;
 
     for (i = 0u; i < SM_APPS; ++i) {
         if (!g_menu_favorite[i])
             continue;
-        len = (uint32_t)strlen(sm_icons[i]);
-        memcpy(buf + n, sm_icons[i], len);
+        len = (uint32_t)strlen(sm_key(i));
+        memcpy(buf + n, sm_key(i), len);
         n += len;
         buf[n++] = '\n';
     }
@@ -6553,10 +6598,11 @@ static void sm_fav_save(void)
 /* without the file the defaults stay; an empty file means no favorites */
 static void sm_fav_load(void)
 {
-    char buf[SM_APPS * 16u + 1u];
+    char buf[SM_MAX * 16u + 1u];
     int fd, n, i, start = 0;
     uint32_t a;
 
+    sm_apps_init();
     fd = fs_open(SM_FAV_FILE);
     if (fd < 1)
         return;
@@ -6571,7 +6617,7 @@ static void sm_fav_load(void)
             continue;
         buf[i] = '\0';
         for (a = 0u; a < SM_APPS; ++a)
-            if (strcmp(buf + start, sm_icons[a]) == 0)
+            if (strcmp(buf + start, sm_key(a)) == 0)
                 g_menu_favorite[a] = 1u;
         start = i + 1;
     }
@@ -6579,7 +6625,7 @@ static void sm_fav_load(void)
 
 static void desktop_draw_start_menu(void)
 {
-    uint32_t list[SM_APPS], n, i, y, violet, white;
+    uint32_t list[SM_MAX], n, i, y, violet, white;
 
     if (!g_menu_open || !framebuffer_visible(SM_X, sm_top(), SM_W, SM_H))
         return;
@@ -6620,6 +6666,13 @@ static void desktop_draw_start_menu(void)
         if (i == 0u && g_menu_query_len)
             gui_blend_rect(cx + 6u, cy, SM_CELL_W - 12u, SM_CELL_H - 4u,
                            violet, 150u);
+        if (list[i] == SM_MORE) {
+            gui_box(cx + (SM_CELL_W - 44u) / 2u, cy + 10u, 44u, 44u, 10u,
+                    violet, gui_color(38u, 18u, 90u));
+            gui_text_centered(cx, cy + 24u, SM_CELL_W, "...", 1, white);
+            gui_text_centered(cx, cy + 61u, SM_CELL_W, "More", 0, white);
+            continue;
+        }
         if (!icon_draw_named(sm_icons[list[i]], cx + (SM_CELL_W - 44u) / 2u,
                              cy + 10u, 44u, 44u))
             gui_box(cx + (SM_CELL_W - 44u) / 2u, cy + 10u, 44u, 44u, 10u,
@@ -6865,6 +6918,7 @@ static void ns_update(void)
     uint32_t i;
     int v;
     ns_count = ns_sel = 0;
+    sm_apps_init();
     if (!ns_len)
         return;
     if (strncmp(ns_query, "timer ", 6) == 0) {
@@ -6887,7 +6941,7 @@ static void ns_update(void)
         return;
     }
     for (i = 0u; i < SM_APPS; ++i)
-        if (ns_match(sm_names[i]))
+        if (sm_visible(i, 1) && ns_match(sm_names[i]))
             ns_add(NS_APP, (int)i, sm_names[i]);
     if (ns_len >= 2)
         ns_files();
@@ -9110,11 +9164,10 @@ static void desktop_launch_app(uint32_t app)
     uint32_t windows_before = window_manager_count();
 
     sm_remember(app);
-    if (app == 8u) {
-        sdk_gallery_open();
-        desktop_redraw_windows();
-    } else if (app == 7u) {
-        sdk_hello_open();
+    if (app >= SM_BUILTIN) {
+        const ui_app_t *registered = ui_app_get((int)(app - SM_BUILTIN));
+        if (registered)
+            registered->open();
         desktop_redraw_windows();
     } else if (app == 6u) {
         desktop_open_clock_window();
@@ -9181,7 +9234,7 @@ static void desktop_power(int restart)
 /* which grid cell is under the pointer: the app number, or -1 */
 static int sm_app_at(uint32_t px, uint32_t py)
 {
-    uint32_t list[SM_APPS], n, i, y = sm_top();
+    uint32_t list[SM_MAX], n, i, y = sm_top();
     n = sm_matches(list);
     for (i = 0u; i < n; ++i) {
         uint32_t cx = SM_X + SM_GRID_X + (i % SM_COLS) * SM_CELL_W;
@@ -9196,6 +9249,7 @@ static void desktop_open_settings_window(void);
 
 static void sm_set_page(uint32_t page)
 {
+    g_sm_first = 0u;
     if (page == SM_SETTINGS) {
         desktop_menu_show(0);
         desktop_open_settings_window();
@@ -9239,6 +9293,11 @@ static void desktop_menu_click(uint32_t px, uint32_t py)
         return;
     }
     app = sm_app_at(px, py);
+    if (app == (int)SM_MORE) {
+        g_sm_first += SM_PER_PAGE - 1u;     /* wraps in sm_matches */
+        desktop_menu_repaint();
+        return;
+    }
     if (app >= 0) {
         desktop_menu_show(0);
         desktop_launch_app((uint32_t)app);
@@ -9260,6 +9319,8 @@ static void desktop_menu_right_click(uint32_t px, uint32_t py)
     uint32_t y = sm_top();
     int app = sm_app_at(px, py);
 
+    if (app == (int)SM_MORE)
+        return;
     if (app >= 0) {
         g_menu_favorite[app] ^= 1u;
         sm_fav_save();
@@ -9271,7 +9332,7 @@ static void desktop_menu_right_click(uint32_t px, uint32_t py)
 
 static void desktop_menu_key(char key)
 {
-    uint32_t list[SM_APPS];
+    uint32_t list[SM_MAX];
 
     if (key == 0x1B) {
         desktop_menu_dismiss();
@@ -9293,6 +9354,7 @@ static void desktop_menu_key(char key)
         return;
     }
     g_menu_query[g_menu_query_len] = '\0';
+    g_sm_first = 0u;
     desktop_menu_repaint();
 }
 

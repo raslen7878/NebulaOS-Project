@@ -230,3 +230,10 @@ void sdk_gallery_open(void)
     ui_choice_add(c, "Dropdown 1"); ui_choice_add(c, "Dropdown 2");
     ui_choice_on_change(c, on_choice, "Dropdown changed");
 }
+
+static void gallery_register(void)
+{
+    /* name, open function, in the menu, in search */
+    ui_app_register("Widgets", sdk_gallery_open, NEBULA_TRUE, NEBULA_TRUE);
+}
+NB_APP(gallery_register);

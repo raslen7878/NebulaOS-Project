@@ -26,5 +26,6 @@
 #include "nebula/ui/dialog.h"
 #include "nebula/ui/filedialog.h"
 #include "nebula/timer.h"
+#include "nebula/app.h"
 
 #endif

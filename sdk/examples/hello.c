@@ -19,16 +19,8 @@ static void on_hello(void *userdata)
     text[i] = '\0';
     ui_label_set_text(result, text);
 }
-static int boom(int n)
-{
-    volatile char pad[512];
-    pad[0] = (char)n;
-    return boom(n + 1) + pad[0];
-}
-
 void sdk_hello_open(void)
 {
-boom(0);
     window_info_t info;
     nebula_button_t *ok;
 
@@ -45,3 +37,10 @@ boom(0);
     ui_button_set_callback(ok, on_hello, 0);
     result = ui_label_create(win, "", 24, 150);
 }
+
+static void hello_register(void)
+{
+    /* name, open function, in the menu, in search */
+    ui_app_register("SDK Demo", sdk_hello_open, NEBULA_TRUE, NEBULA_TRUE);
+}
+NB_APP(hello_register);

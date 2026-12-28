@@ -71,3 +71,10 @@ void sdk_paint_open(void)
     ui_button_set_callback(b, on_clear, 0);
     ui_label_create(win, "Hold the left button and draw", 120, 56);
 }
+
+static void paint_register(void)
+{
+    /* name, open function, in the menu, in search */
+    ui_app_register("Paint", sdk_paint_open, NEBULA_TRUE, NEBULA_TRUE);
+}
+NB_APP(paint_register);

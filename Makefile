@@ -79,6 +79,7 @@ CORE_OBJS += $(BUILD_DIR)/terminal_app.o
 CORE_OBJS += $(BUILD_DIR)/notes.o
 CORE_OBJS += $(BUILD_DIR)/calculator.o
 CORE_OBJS += $(BUILD_DIR)/clock.o
+CORE_OBJS += $(BUILD_DIR)/browser.o
 CORE_OBJS += $(BUILD_DIR)/docs.o
 CORE_OBJS += $(BUILD_DIR)/sysstat.o
 CORE_OBJS += $(BUILD_DIR)/notify.o
@@ -117,7 +118,27 @@ LOADER_OBJS = $(BUILD_DIR)/elf.o
 DRIVER_OBJS += $(BUILD_DIR)/ata.o $(BUILD_DIR)/fat32.o $(BUILD_DIR)/ahci.o $(BUILD_DIR)/fatfs.o
 CORE_OBJS += $(BUILD_DIR)/image.o
 CORE_OBJS += $(BUILD_DIR)/doc_viewer.o
-ALL_OBJS = $(BOOT_ASM_OBJS) $(BOOT_C_OBJS) $(KERNEL_OBJS) $(DRIVER_OBJS) $(LIB_OBJS) $(CORE_OBJS) $(ICON_OBJS) $(SECURITY_OBJS) $(TEST_OBJS) $(ARCH_OBJS) $(ARCH_ASM_OBJS) $(MM_OBJS) $(SYS_OBJS) $(LOADER_OBJS)
+# ---- lwIP ----
+LWIP := third_party/lwip/src
+LWIP_INC := -Iinclude/third_party/shim -I$(LWIP)/include -Inetwork/lwip_port/include
+LWIP_SRCS := $(wildcard $(LWIP)/core/*.c $(LWIP)/core/ipv4/*.c) $(LWIP)/netif/ethernet.c network/lwip_port/port.c
+LWIP_OBJS := $(patsubst %.c,$(BUILD_DIR)/lwip/%.o,$(LWIP_SRCS))
+$(BUILD_DIR)/lwip/%.o: %.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $(LWIP_INC) -c $< -o $@
+$(BUILD_DIR)/shell.o $(BUILD_DIR)/browser.o: CFLAGS += -Inetwork/lwip_port/include
+
+# ---- BearSSL (static library: only what is used gets linked) ----
+BEARSSL := third_party/BearSSL
+BEARSSL_OBJS := $(patsubst %.c,$(BUILD_DIR)/bearssl/%.o,$(wildcard $(BEARSSL)/src/*.c $(BEARSSL)/src/*/*.c))
+BEARSSL_LIB := $(BUILD_DIR)/libbearssl.a
+$(BUILD_DIR)/bearssl/%.o: %.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -Iinclude/third_party/shim -I$(BEARSSL)/inc -I$(BEARSSL)/src \
+		-DBR_AES_X86NI=0 -DBR_SSE2=0 -DBR_RDRAND=0 -DBR_USE_URANDOM=0 -DBR_USE_UNIX_TIME=0 -c $< -o $@
+LWIP_INC += -I$(BEARSSL)/inc
+
+ALL_OBJS = $(BOOT_ASM_OBJS) $(BOOT_C_OBJS) $(KERNEL_OBJS) $(DRIVER_OBJS) $(LIB_OBJS) $(CORE_OBJS) $(ICON_OBJS) $(SECURITY_OBJS) $(TEST_OBJS) $(ARCH_OBJS) $(ARCH_ASM_OBJS) $(MM_OBJS) $(SYS_OBJS) $(LOADER_OBJS) $(LWIP_OBJS) $(BEARSSL_LIB)
 
 # Targets
 ELF_TARGET = $(BUILD_DIR)/nebula.elf
@@ -320,6 +341,9 @@ $(BUILD_DIR)/calculator.o: apps/calculator/calculator.c apps/calculator/calculat
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD_DIR)/clock.o: apps/clock/clock.c apps/clock/clock.h | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/browser.o: apps/browser/browser.c apps/browser/browser.h | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD_DIR)/sysstat.o: core/sysstat.c include/sysstat.h include/fatfs.h include/vmm.h | $(BUILD_DIR)
@@ -693,3 +717,6 @@ iso: $(ELF_TARGET)
 $(BUILD_DIR)/sdk/%.o: sdk/%.c | $(BUILD_DIR)
 	@mkdir -p $(dir $@)
 	gcc -Wall -Wextra -m32 -ffreestanding -fno-stack-protector -fno-builtin -nostdlib -Os -fno-pie -no-pie -fno-omit-frame-pointer -Iinclude -Isdk/include -c $< -o $@
+
+$(BEARSSL_LIB): $(BEARSSL_OBJS)
+	$(AR) rcs $@ $^

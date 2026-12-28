@@ -6799,10 +6799,39 @@ static void desktop_open_clock_window(void)
 }
 
 /* ---------- Browser ---------- */
+/* like clock_text_cb, without its 300 px limit (the address bar is wider) */
+static void browser_text_cb(int x, int y, const char *s, unsigned c, int bold)
+{
+    gui_text((uint32_t)x, (uint32_t)y, s, 4000u, bold,
+             gui_color((uint8_t)(c >> 16), (uint8_t)(c >> 8), (uint8_t)c));
+}
+
+static void browser_image_cb(int x, int y, int w, int h,
+                             const unsigned char *rgba, int iw, int ih,
+                             int top, int bottom)
+{
+    int px, py;
+    for (py = 0; py < h; ++py) {
+        const unsigned char *row;
+        if (y + py < top || y + py >= bottom)
+            continue;
+        row = rgba + (uint32_t)(py * ih / h) * (uint32_t)iw * 4u;
+        for (px = 0; px < w; ++px) {
+            const unsigned char *p = row + (px * iw / w) * 4;
+            uint32_t a = p[3];                  /* blend on the page colour */
+            framebuffer_put_pixel((uint32_t)(x + px), (uint32_t)(y + py),
+                gui_color((uint8_t)((p[0] * a + 0xf7u * (255u - a)) / 255u),
+                          (uint8_t)((p[1] * a + 0xf6u * (255u - a)) / 255u),
+                          (uint8_t)((p[2] * a + 0xfbu * (255u - a)) / 255u)));
+        }
+    }
+}
+
 static void desktop_browser_draw(const wm_window_t *win)
 {
-    const browser_gfx_t gfx = { clock_fill_cb, clock_text_cb, clock_width_cb };
-    browser_draw(&gfx, (int)win->x, (int)win->y);
+    const browser_gfx_t gfx = { clock_fill_cb, browser_text_cb, clock_width_cb,
+                                browser_image_cb };
+    browser_draw(&gfx, (int)win->x, (int)win->y, (int)win->w, (int)win->h);
 }
 
 static void desktop_browser_redraw(void)
@@ -6824,10 +6853,14 @@ static void desktop_open_browser_window(void)
     g_browser_window_id = window_manager_open(WM_WINDOW_BROWSER, "Browser");
     if (g_browser_window_id &&
         window_manager_get_rect(g_browser_window_id, &r) == 0 && !r.w) {
-        (void)window_manager_set_rect(g_browser_window_id, 100u, 70u,
-                                      (uint32_t)BROWSER_W, (uint32_t)BROWSER_H);
-        (void)window_manager_set_min_size(g_browser_window_id,
-                                          (uint32_t)BROWSER_W, (uint32_t)BROWSER_H);
+        uint32_t sw = framebuffer_get_width(), sh = framebuffer_get_height();
+        uint32_t w = sw * 4u / 5u, h = sh * 4u / 5u;
+        if (w < BROWSER_W) w = BROWSER_W;
+        if (h < BROWSER_H) h = BROWSER_H;
+        (void)window_manager_set_rect(g_browser_window_id,
+                                      sw > w ? (sw - w) / 2u : 0u,
+                                      sh > h ? (sh - h) / 3u : 0u, w, h);
+        (void)window_manager_set_min_size(g_browser_window_id, 560u, 360u);
     }
 }
 
@@ -8075,7 +8108,7 @@ static int desktop_handle_window_click(uint32_t x, uint32_t y)
         uint32_t now = pit_get_ticks();
         /* two clicks on the title bar within 400 ms (the timer runs at
          * 100 Hz) maximize the window, or bring it back */
-        if (id != g_calc_window_id && id != g_docs_window_id && id != g_clock_window_id && id != g_browser_window_id && !desktop_fixed(id) && id == g_last_title_id && now - g_last_title_tick <= 40u &&
+        if (id != g_calc_window_id && id != g_docs_window_id && id != g_clock_window_id && !desktop_fixed(id) && id == g_last_title_id && now - g_last_title_tick <= 40u &&
             (x > g_last_title_x ? x - g_last_title_x : g_last_title_x - x) <= 6u &&
             (y > g_last_title_y ? y - g_last_title_y : g_last_title_y - y) <= 6u) {
             wm_rect_t before, after;
@@ -8094,7 +8127,7 @@ static int desktop_handle_window_click(uint32_t x, uint32_t y)
         (void)window_manager_begin_drag(id, x, y);
         return 1;
     }
-    if (id != g_calc_window_id && id != g_docs_window_id && id != g_clock_window_id && id != g_browser_window_id && !desktop_fixed(id) && window_manager_hit_is_resize(hit)) {
+    if (id != g_calc_window_id && id != g_docs_window_id && id != g_clock_window_id && !desktop_fixed(id) && window_manager_hit_is_resize(hit)) {
         (void)window_manager_begin_resize(id, hit, x, y);
         return 1;
     }
@@ -8118,7 +8151,7 @@ static void desktop_update_cursor_shape(void)
             hit = window_manager_hit_test((uint32_t)mx, (uint32_t)my, &id);
             if (!window_manager_hit_is_resize(hit))
                 hit = WM_HIT_NONE;
-            else if (id == g_calc_window_id || id == g_docs_window_id || id == g_clock_window_id || id == g_browser_window_id || desktop_fixed(id) ||
+            else if (id == g_calc_window_id || id == g_docs_window_id || id == g_clock_window_id || desktop_fixed(id) ||
                      id != window_manager_focused_id() ||
                      (id == g_file_manager_window_id &&
                       desktop_file_manager_modal()))
@@ -8143,7 +8176,7 @@ static void desktop_update_cursor_shape(void)
 /* show or hide the snap preview when the pointer enters/leaves an edge zone */
 static void desktop_update_snap_preview(uint32_t id, uint32_t mx, uint32_t my)
 {
-    wm_snap_t zone = id == g_calc_window_id || id == g_docs_window_id || id == g_clock_window_id || id == g_browser_window_id || desktop_fixed(id) ?
+    wm_snap_t zone = id == g_calc_window_id || id == g_docs_window_id || id == g_clock_window_id || desktop_fixed(id) ?
         WM_SNAP_NONE : window_manager_snap_zone(id, mx, my);
     wm_rect_t old_rect, new_rect;
     int had_old = g_snap_zone != WM_SNAP_NONE &&
@@ -9845,6 +9878,11 @@ void desktop_gui_poll(void)
     desktop_update_dock_hover();
     desktop_notify_tick();
     desktop_settings_tick();
+    if (g_browser_window_id &&
+        !window_manager_is_minimized(g_browser_window_id) && browser_tick()) {
+        desktop_browser_redraw();
+        mouse_draw_cursor();
+    }
 
     /* the clock: look once a second, repaint the top bar when the minute
      * changes (full-screen apps cover it, so leave them alone) */

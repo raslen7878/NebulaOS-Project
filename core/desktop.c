@@ -42,6 +42,7 @@
 #include "../apps/calculator/calculator.h"
 #include "../apps/docs/docs.h"
 #include "../apps/clock/clock.h"
+#include "../apps/browser/browser.h"
 #include "../sdk/include/nebula/window.h"
 
 #include "../sdk/include/nebula/app.h"
@@ -77,6 +78,7 @@ static uint32_t g_terminal_window_id;
 static uint32_t g_calc_window_id;
 static uint32_t g_docs_window_id;
 static uint32_t g_clock_window_id;
+static uint32_t g_browser_window_id;
 static uint32_t g_settings_window_id;
 static int g_settings_page;
 static clock_app_t g_clock;
@@ -6796,6 +6798,46 @@ static void desktop_open_clock_window(void)
     }
 }
 
+/* ---------- Browser ---------- */
+static void desktop_browser_draw(const wm_window_t *win)
+{
+    const browser_gfx_t gfx = { clock_fill_cb, clock_text_cb, clock_width_cb };
+    browser_draw(&gfx, (int)win->x, (int)win->y);
+}
+
+static void desktop_browser_redraw(void)
+{
+    wm_rect_t r;
+    if (window_manager_get_rect(g_browser_window_id, &r) == 0)
+        desktop_refresh_rects(&r, NULL);
+}
+
+static void desktop_open_browser_window(void)
+{
+    wm_rect_t r;
+    if (!g_window_manager_initialized) {
+        window_manager_init();
+        g_window_manager_initialized = 1;
+    }
+    if (!g_browser_window_id)
+        browser_open();
+    g_browser_window_id = window_manager_open(WM_WINDOW_BROWSER, "Browser");
+    if (g_browser_window_id &&
+        window_manager_get_rect(g_browser_window_id, &r) == 0 && !r.w) {
+        (void)window_manager_set_rect(g_browser_window_id, 100u, 70u,
+                                      (uint32_t)BROWSER_W, (uint32_t)BROWSER_H);
+        (void)window_manager_set_min_size(g_browser_window_id,
+                                          (uint32_t)BROWSER_W, (uint32_t)BROWSER_H);
+    }
+}
+
+/* lists "Browser" in the start menu and search, like the SDK apps */
+static void browser_register(void)
+{
+    ui_app_register("Browser", desktop_open_browser_window, NEBULA_TRUE, NEBULA_TRUE);
+}
+NB_APP(browser_register);
+
 /* ---------- Nebula Search (Ctrl+K) ---------- */
 
 #define NS_W   460u
@@ -7392,6 +7434,8 @@ static void desktop_draw_one(const wm_window_t *w)
         desktop_draw_api_window(w);
     } else if (w->type == WM_WINDOW_CLOCK && g_clock_window_id) {
         desktop_clock_draw(w);
+    } else if (w->type == WM_WINDOW_BROWSER && g_browser_window_id) {
+        desktop_browser_draw(w);
     }
 }
 
@@ -7983,6 +8027,8 @@ static void desktop_close_window(uint32_t id)
         g_docs_window_id = 0;
     } else if (id == g_clock_window_id) {
         g_clock_window_id = 0;
+    } else if (id == g_browser_window_id) {
+        g_browser_window_id = 0;
     } else if (id == g_settings_window_id) {
         g_settings_window_id = 0;
     }
@@ -8029,7 +8075,7 @@ static int desktop_handle_window_click(uint32_t x, uint32_t y)
         uint32_t now = pit_get_ticks();
         /* two clicks on the title bar within 400 ms (the timer runs at
          * 100 Hz) maximize the window, or bring it back */
-        if (id != g_calc_window_id && id != g_docs_window_id && id != g_clock_window_id && !desktop_fixed(id) && id == g_last_title_id && now - g_last_title_tick <= 40u &&
+        if (id != g_calc_window_id && id != g_docs_window_id && id != g_clock_window_id && id != g_browser_window_id && !desktop_fixed(id) && id == g_last_title_id && now - g_last_title_tick <= 40u &&
             (x > g_last_title_x ? x - g_last_title_x : g_last_title_x - x) <= 6u &&
             (y > g_last_title_y ? y - g_last_title_y : g_last_title_y - y) <= 6u) {
             wm_rect_t before, after;
@@ -8048,7 +8094,7 @@ static int desktop_handle_window_click(uint32_t x, uint32_t y)
         (void)window_manager_begin_drag(id, x, y);
         return 1;
     }
-    if (id != g_calc_window_id && id != g_docs_window_id && id != g_clock_window_id && !desktop_fixed(id) && window_manager_hit_is_resize(hit)) {
+    if (id != g_calc_window_id && id != g_docs_window_id && id != g_clock_window_id && id != g_browser_window_id && !desktop_fixed(id) && window_manager_hit_is_resize(hit)) {
         (void)window_manager_begin_resize(id, hit, x, y);
         return 1;
     }
@@ -8072,7 +8118,7 @@ static void desktop_update_cursor_shape(void)
             hit = window_manager_hit_test((uint32_t)mx, (uint32_t)my, &id);
             if (!window_manager_hit_is_resize(hit))
                 hit = WM_HIT_NONE;
-            else if (id == g_calc_window_id || id == g_docs_window_id || id == g_clock_window_id || desktop_fixed(id) ||
+            else if (id == g_calc_window_id || id == g_docs_window_id || id == g_clock_window_id || id == g_browser_window_id || desktop_fixed(id) ||
                      id != window_manager_focused_id() ||
                      (id == g_file_manager_window_id &&
                       desktop_file_manager_modal()))
@@ -8097,7 +8143,7 @@ static void desktop_update_cursor_shape(void)
 /* show or hide the snap preview when the pointer enters/leaves an edge zone */
 static void desktop_update_snap_preview(uint32_t id, uint32_t mx, uint32_t my)
 {
-    wm_snap_t zone = id == g_calc_window_id || id == g_docs_window_id || id == g_clock_window_id || desktop_fixed(id) ?
+    wm_snap_t zone = id == g_calc_window_id || id == g_docs_window_id || id == g_clock_window_id || id == g_browser_window_id || desktop_fixed(id) ?
         WM_SNAP_NONE : window_manager_snap_zone(id, mx, my);
     wm_rect_t old_rect, new_rect;
     int had_old = g_snap_zone != WM_SNAP_NONE &&
@@ -10250,6 +10296,21 @@ void desktop_gui_poll(void)
             return;
         }
     }
+    if (g_browser_window_id &&
+        window_manager_focused_id() == g_browser_window_id) {
+        uint32_t hit_id;
+        wm_rect_t r;
+        if (window_manager_hit_test((uint32_t)click_x, (uint32_t)click_y,
+                                    &hit_id) != WM_HIT_NONE &&
+            hit_id == g_browser_window_id &&
+            window_manager_get_rect(hit_id, &r) == 0) {
+            browser_click((int)((uint32_t)click_x - r.x),
+                          (int)((uint32_t)click_y - r.y));
+            desktop_browser_redraw();
+            mouse_draw_cursor();
+            return;
+        }
+    }
     if (desktop_clock_focused()) {
         uint32_t hit_id;
         wm_rect_t r;
@@ -10616,6 +10677,9 @@ int desktop_gui_wants_keyboard(void)
            desktop_calculator_focused() || desktop_docs_focused() ||
             desktop_clock_focused() || desktop_api_focused() ||
             desktop_settings_focused() ||
+           (g_browser_window_id &&
+            window_manager_focused_id() == g_browser_window_id &&
+            !window_manager_is_minimized(g_browser_window_id)) ||
            g_file_manager_search_active ||
            (g_file_manager_create_kind >= 1 && g_file_manager_create_kind <= 4) ||
            g_file_manager_create_kind == 6;
@@ -10726,6 +10790,17 @@ void desktop_gui_handle_key(char key)
         mouse_clear_cursor();
         if (key == 27)
             desktop_close_window(g_settings_window_id);
+        mouse_draw_cursor();
+        return;
+    }
+    if (g_browser_window_id &&
+        window_manager_focused_id() == g_browser_window_id &&
+        !window_manager_is_minimized(g_browser_window_id)) {
+        mouse_clear_cursor();
+        if (browser_key(key))
+            desktop_browser_redraw();
+        else if (key == 27)
+            desktop_close_window(g_browser_window_id);
         mouse_draw_cursor();
         return;
     }

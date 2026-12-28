@@ -10,6 +10,7 @@
 #include "../include/user.h"
 #include "../include/stdio.h"
 #include "../include/network.h"
+#include "lwip_port.h"
 #include "../include/nic.h"
 #include "../include/disk_fs.h"
 #include "../include/pit.h"
@@ -638,6 +639,19 @@ static int cmd_dhcp(void)
     return 0;
 }
 
+static int cmd_resolve(int argc, char **argv)
+{
+    char ip[16];
+    if (argc < 2) { vgacon_print("usage: resolve <name>\n"); return -1; }
+    if (lwip_resolve(argv[1], ip) < 0) {
+        vgacon_print("resolve: failed (card, cable, DHCP or DNS)\n");
+        return -1;
+    }
+    vgacon_print(ip);
+    vgacon_print("\n");
+    return 0;
+}
+
 int cmd_ping(int argc, char **argv)
 {
     uint32_t ip, ms, i, start;
@@ -933,6 +947,7 @@ static int shell_dispatch(shell_cmd_t *cmd)
     if (strcmp(cmd->cmd, "groups") == 0) return cmd_groups(cmd->argc, cmd->args);
     if (strcmp(cmd->cmd, "ping") == 0) return cmd_ping(cmd->argc, cmd->args);
     if (strcmp(cmd->cmd, "ifconfig") == 0) return cmd_ifconfig();
+    if (strcmp(cmd->cmd, "resolve") == 0) return cmd_resolve(cmd->argc, cmd->args);
     if (strcmp(cmd->cmd, "dhcp") == 0) return cmd_dhcp();
     if (strcmp(cmd->cmd, "diskinfo") == 0) return cmd_diskinfo(cmd->argc, cmd->args);
     if (strcmp(cmd->cmd, "diskls") == 0) return cmd_diskls(cmd->argc, cmd->args);

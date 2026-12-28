@@ -16,6 +16,8 @@ struct nebula_window {
     nebula_window_draw_t draw;
     nebula_window_click_t click;
     nebula_window_key_t key;
+    nebula_window_mouse_t mouse;
+    void *mouse_userdata;
 };
 
 static struct nebula_window g_windows[WINDOW_MANAGER_MAX_WINDOWS];
@@ -82,6 +84,31 @@ nebula_bool window_set_handlers(nebula_window_t *window,
     entry->click = click;
     entry->key = key;
     return NEBULA_TRUE;
+}
+
+nebula_bool window_set_mouse_handler(nebula_window_t *window,
+                                     nebula_window_mouse_t mouse, void *userdata)
+{
+    struct nebula_window *entry = find_window(window);
+    if (!entry) return NEBULA_FALSE;
+    entry->mouse = mouse;
+    entry->mouse_userdata = userdata;
+    return NEBULA_TRUE;
+}
+
+int window_mouse_event(nebula_u32 type, int event, int screen_x, int screen_y)
+{
+    nebula_u32 i;
+    wm_rect_t rect;
+    for (i = 0u; i < WINDOW_MANAGER_MAX_WINDOWS; ++i)
+        if (g_windows[i].active && g_windows[i].type == type &&
+            g_windows[i].mouse &&
+            window_manager_get_rect(g_windows[i].id, &rect) == 0) {
+            g_windows[i].mouse(event, screen_x - (int)rect.x,
+                               screen_y - (int)rect.y, g_windows[i].mouse_userdata);
+            return 1;
+        }
+    return 0;
 }
 
 nebula_bool window_lookup_type(nebula_u32 type, const char **title,
@@ -184,6 +211,8 @@ nebula_window_t *window_create(const char *title,
     g_windows[i].draw = 0;
     g_windows[i].click = 0;
     g_windows[i].key = 0;
+    g_windows[i].mouse = 0;
+    g_windows[i].mouse_userdata = 0;
     id = window_manager_open((wm_window_type_t)g_windows[i].type, title);
     if (!id) return 0;
     g_windows[i].id = id;

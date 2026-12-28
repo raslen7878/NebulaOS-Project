@@ -6,7 +6,7 @@
 #include "element_internal.h"
 #include "button_internal.h"
 
-#define UI_BUTTON_MAX 32u
+#define UI_BUTTON_MAX 64u
 
 struct nebula_button {
     nebula_window_t *window;

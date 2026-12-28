@@ -30,6 +30,17 @@ typedef void (*nebula_window_draw_t)(int x, int y, unsigned w, unsigned h);
 typedef void (*nebula_window_click_t)(int x, int y);
 typedef void (*nebula_window_key_t)(char key);
 
+/* Mouse events in the body of a window (below the title bar). x and y are
+ * measured from the top left of the window, like widget positions. A press
+ * is followed by DRAG events while the button is held (also outside the
+ * window) and then one UP. There are no hover events. */
+enum { NB_MOUSE_DOWN = 1, NB_MOUSE_DRAG = 2, NB_MOUSE_UP = 3 };
+typedef void (*nebula_window_mouse_t)(int event, int x, int y, void *userdata);
+nebula_bool window_set_mouse_handler(nebula_window_t *window,
+                                     nebula_window_mouse_t mouse, void *userdata);
+/* for the desktop: screen coordinates; returns 1 if a handler ran */
+int window_mouse_event(nebula_u32 type, int event, int screen_x, int screen_y);
+
 nebula_bool window_set_handlers(nebula_window_t *window,
                                 nebula_window_draw_t draw,
                                 nebula_window_click_t click,

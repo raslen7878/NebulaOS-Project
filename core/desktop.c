@@ -7010,6 +7010,10 @@ static int desktop_fixed(uint32_t id)
     return id == g_settings_window_id || desktop_api_id(id);
 }
 
+/* the SDK window that got the press, until the button is released */
+static uint32_t g_api_drag_type;
+static int g_api_drag_x, g_api_drag_y;
+
 static int desktop_api_focused(void)
 {
     uint32_t id = window_manager_focused_id();
@@ -9832,6 +9836,20 @@ void desktop_gui_poll(void)
                     desktop_compose(0u, 0u, framebuffer_get_width(),
                                     framebuffer_get_height());
             }
+            if (g_api_drag_type) {
+                mouse_get_position(&px, &py);
+                if (px != g_api_drag_x || py != g_api_drag_y) {
+                    g_api_drag_x = px;
+                    g_api_drag_y = py;
+                    redraw |= window_mouse_event((nebula_u32)g_api_drag_type,
+                                                 NB_MOUSE_DRAG, px, py);
+                }
+                if (!mouse_left_down()) {
+                    redraw |= window_mouse_event((nebula_u32)g_api_drag_type,
+                                                 NB_MOUSE_UP, px, py);
+                    g_api_drag_type = 0;
+                }
+            }
             if (mouse_left_down()) {            /* slider dragging */
                 mouse_get_position(&px, &py);
                 redraw |= window_drag_widgets(px, py);
@@ -10141,8 +10159,14 @@ void desktop_gui_poll(void)
             window_manager_get_rect(hit_id, &r) == 0) {
             if ((uint32_t)click_y >= r.y + WM_TITLE_H) {
                 uint32_t before = window_manager_count();
-                window_click_widgets((nebula_u32)window_manager_focused_type(),
-                                     (int)click_x, (int)click_y);
+                uint32_t type = (uint32_t)window_manager_focused_type();
+                window_click_widgets((nebula_u32)type, (int)click_x, (int)click_y);
+                if (window_mouse_event((nebula_u32)type, NB_MOUSE_DOWN,
+                                       (int)click_x, (int)click_y)) {
+                    g_api_drag_type = type;
+                    g_api_drag_x = (int)click_x;
+                    g_api_drag_y = (int)click_y;
+                }
                 if (window_manager_count() != before)     /* opened or closed */
                     desktop_compose(0u, 0u, framebuffer_get_width(),
                                     framebuffer_get_height());

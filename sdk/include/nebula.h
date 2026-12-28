@@ -24,6 +24,7 @@
 #include "nebula/ui/image.h"
 #include "nebula/ui/choice.h"
 #include "nebula/ui/dialog.h"
+#include "nebula/ui/filedialog.h"
 #include "nebula/timer.h"
 
 #endif

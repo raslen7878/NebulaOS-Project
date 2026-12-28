@@ -54,6 +54,25 @@ static void on_dialog(void *u)
     ui_dialog_confirm("Confirm", "Do you like NebulaOS?", on_answer, 0);
 }
 
+static void on_file(const char *path, void *u)
+{
+    (void)u;
+    say(path);
+}
+static void on_open(void *u)
+{
+    (void)u;
+    ui_dialog_open_file("/", on_file, 0);
+}
+static void on_save(void *u)
+{
+    (void)u;
+    ui_dialog_save_file("/", "note.txt", on_file, 0);
+}
+
+void sdk_paint_open(void);
+static void on_paint(void *u) { (void)u; sdk_paint_open(); }
+
 static void on_apply(void *u)
 {
     (void)u;
@@ -186,6 +205,14 @@ void sdk_gallery_open(void)
     ui_button_set_callback(b, on_dialog, 0);
     b = ui_button_create(win, "Timer", 120, 398, 90u, 30u);
     ui_button_set_callback(b, on_timer, 0);
+
+    b = ui_button_create(win, "Open", 220, 398, 80u, 30u);
+    ui_button_set_callback(b, on_open, 0);
+    b = ui_button_create(win, "Save", 310, 398, 80u, 30u);
+    ui_button_set_callback(b, on_save, 0);
+
+    b = ui_button_create(win, "Paint", 400, 398, 80u, 30u);
+    ui_button_set_callback(b, on_paint, 0);
 
     for (i = 0; i < 4; ++i)
         result[i] = ui_label_create(win, "-", 20, 296 + i * 26);

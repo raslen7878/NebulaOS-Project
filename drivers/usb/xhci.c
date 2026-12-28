@@ -894,11 +894,16 @@ static void draw_status(void)
                                           : framebuffer_rgb(30u, 40u, 60u));
 }
 
-static int xhci_start(uint32_t base)
+static uint32_t g_enum_failed;    /* an enumeration failed in this attempt */
+static uint32_t g_bad_ports;      /* bit per port that failed */
+
+static int xhci_start_once(uint32_t base, int last)
 {
     uint32_t op = base + (rd(base) & 0xFFu);
     g_op = op;
     g_ctxsz = (rd(base + 0x10u) & 4u) ? 64u : 32u;
+    g_stage = 0u;
+    g_enum_failed = 0u;
     uint32_t db = base + (rd(base + 0x14u) & ~3u);
     uint32_t rt = base + (rd(base + 0x18u) & ~0x1Fu);
     uint32_t port, i;
@@ -967,7 +972,7 @@ static int xhci_start(uint32_t base)
      * scan again a few times (ports that already have a device are skipped). */
     {
         uint32_t pass;
-        for (pass = 0; pass < 4u; ++pass) {
+        for (pass = 0; pass < 4u && !g_enum_failed; ++pass) {
             if (pass) {
                 if (g_stage & 16u)
                     break;                      /* keyboard found */
@@ -980,20 +985,32 @@ static int xhci_start(uint32_t base)
                 for (k = 0; k < g_ndev; ++k)
                     if (g_dev[k].port == port + 1u)
                         owned = 1;
+                /* last attempt: leave the failing port, keep the others working */
+                if (last && (g_bad_ports & (1u << (port & 31u))))
+                    continue;
                 if (owned || !(rd(reg) & 1u))
                     continue;
                 g_stage |= 8u;
                 /* بلاش ما نكتبو 1 على bits اللي تتمسح بالكتابة */
+                /* clear old change bits first: a stale PRC ends the wait at once */
+                wr(reg, (rd(reg) & 0x0E00C200u) | 0x00FE0000u);
                 wr(reg, (rd(reg) & 0x0E00C200u) | (1u << 4));
                 (void)wait_bits(reg, 1u << 21, 1u << 21);
+                wr(reg, (rd(reg) & 0x0E00C200u) | (1u << 21));
+                delay_us(50000u);   /* reset recovery before SET_ADDRESS */
                 serial_write("[xhci] port ");
                 serial_write_dec(port + 1u);
                 serial_write_line((rd(reg) & 2u) ? " enabled" : " reset failed");
                 if ((rd(reg) & 2u) && g_ndev < MAX_DEV) {
                     d = &g_dev[g_ndev];
                     memset(d, 0, sizeof(*d));
-                    (void)xhci_enumerate(port + 1u, (rd(reg) >> 10) & 0xFu,
-                                         (rd(base + 0x10u) & 4u) ? 64u : 32u);
+                    if (xhci_enumerate(port + 1u, (rd(reg) >> 10) & 0xFu,
+                                       (rd(base + 0x10u) & 4u) ? 64u : 32u)) {
+                        /* the command ring may be stuck: stop and reset */
+                        g_enum_failed = 1u;
+                        g_bad_ports |= 1u << (port & 31u);
+                        break;
+                    }
                 }
             }
         }
@@ -1005,6 +1022,21 @@ static int xhci_start(uint32_t base)
             int_queue();
     }
     return 0;
+}
+
+static int xhci_start(uint32_t base)
+{
+    int attempt, rc = -1;
+
+    g_bad_ports = 0u;
+    for (attempt = 0; attempt < 3; ++attempt) {
+        rc = xhci_start_once(base, attempt == 2);
+        if (rc || (g_stage & 16u) || !g_enum_failed)
+            break;
+        if (attempt < 2)
+            serial_write_line("[xhci] enumeration failed: resetting the controller");
+    }
+    return rc;
 }
 
 const char *xhci_get_log(void)

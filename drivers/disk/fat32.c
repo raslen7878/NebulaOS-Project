@@ -204,14 +204,15 @@ static int vbr_is_nebula(uint32_t lba)
 }
 
 /* Finds the FAT32 partition labelled NEBULA on drive 0, in the MBR (4 entries) or in
-   the GPT (up to 128 entries).  Returns its first sector, 0 when there is none. */
-static uint32_t find_nebula_partition(const uint8_t *mbr)
+   the GPT (up to 128 entries).  Returns its first sector, 0 when there is none,
+   and stores the size the partition table gives it in *size. */
+static uint32_t find_nebula_partition(const uint8_t *mbr, uint32_t *size)
 {
     uint8_t sec[512];
     int i;
 
     if (mbr[450] == 0xEE) {                 /* protective MBR: the disk is GPT */
-        uint32_t entries, esize, per_sec, n, lba_lo, lba_hi;
+        uint32_t entries, esize, per_sec, n, lba_lo, lba_hi, end_lo, end_hi;
         uint64_t table;
         if (ata_read_sector(0, 1, sec) < 0 || memcmp(sec, "EFI PART", 8) != 0)
             return 0;
@@ -235,7 +236,11 @@ static uint32_t find_nebula_partition(const uint8_t *mbr)
                 continue;                   /* unused entry */
             lba_lo = *(const uint32_t *)(const void *)(e + 32);
             lba_hi = *(const uint32_t *)(const void *)(e + 36);
+            end_lo = *(const uint32_t *)(const void *)(e + 40);   /* last sector */
+            end_hi = *(const uint32_t *)(const void *)(e + 44);
             if (lba_hi == 0 && vbr_is_nebula(lba_lo)) {
+                *size = end_hi ? 0xFFFFFFFFu :
+                        end_lo >= lba_lo ? end_lo - lba_lo + 1u : 0u;
                 return lba_lo;
             }
         }
@@ -247,8 +252,10 @@ static uint32_t find_nebula_partition(const uint8_t *mbr)
         uint8_t type = e[4];
         if (type == 0 || type == 0x05 || type == 0x0F || type == 0x85)
             continue;
-        if (vbr_is_nebula(lba))
+        if (vbr_is_nebula(lba)) {
+            *size = *(const uint32_t *)(const void *)(e + 12);
             return lba;
+        }
     }
     return 0;
 }
@@ -263,6 +270,7 @@ static int fat32_mount(int require_nebula)
     int ret;
     uint8_t raw_sector[512];
     uint32_t partition_start = 0;
+    uint32_t partition_size = 0xFFFFFFFFu;     /* no partition table: no limit */
     extern void serial_write_line(const char *);
     extern void serial_write_hex(uint32_t);
 
@@ -282,13 +290,14 @@ static int fat32_mount(int require_nebula)
         /* MBR / GPT disk */
         int i;
         if (require_nebula) {
-            partition_start = find_nebula_partition(raw_sector);
+            partition_start = find_nebula_partition(raw_sector, &partition_size);
         } else {
             for (i = 0; i < 4; ++i) {
                 uint8_t *entry = raw_sector + 446 + i * 16;
                 uint8_t type = entry[4];
                 if (type == 0x0B || type == 0x0C) {
                     partition_start = *(uint32_t *)(entry + 8);
+                    partition_size = *(uint32_t *)(entry + 12);
                     break;
                 }
             }
@@ -331,12 +340,19 @@ static int fat32_mount(int require_nebula)
         return -2;
     g_writable = ata_image_active() ||
                  memcmp(g_boot.volume_label, "NEBULA     ", 11) == 0;
+    /* A volume that claims to be bigger than its partition would let writes
+       land in whatever comes next on the disk. */
+    if (g_writable && !ata_image_active() &&
+        g_boot.total_sectors_32 > partition_size) {
+        g_writable = 0;
+        serial_write_line("[fat32] volume is bigger than its partition");
+    }
     if (g_writable && ata_ahci_active())
         ata_ahci_allow_writes(partition_start, g_boot.total_sectors_32);
     g_fat32_initialized = 1;
     serial_write_line("[fat32] initialized successfully");
     if (!g_writable)
-        serial_write_line("[fat32] volume is not labelled NEBULA: mounted READ-ONLY");
+        serial_write_line("[fat32] mounted READ-ONLY");
 
     return 0;
 }

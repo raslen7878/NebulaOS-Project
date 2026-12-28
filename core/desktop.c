@@ -6796,6 +6796,8 @@ static void desktop_open_clock_window(void)
     }
 }
 
+static void desktop_open_settings_window(void);
+
 /* ---------- Nebula Search (Ctrl+K) ---------- */
 
 #define NS_W   460u
@@ -6808,7 +6810,7 @@ static void desktop_launch_app(uint32_t app);
 static void desktop_animate_open(uint32_t id);
 static void desktop_wallpaper_picked(const char *path, void *context);
 
-enum { NS_APP, NS_FILE, NS_DIR, NS_CALC, NS_TIMER };
+enum { NS_APP, NS_FILE, NS_DIR, NS_CALC, NS_TIMER, NS_SETTINGS };
 typedef struct { int kind, value; char text[200]; } ns_item_t;
 static ns_item_t ns_item[NS_MAX];
 static char ns_query[32];
@@ -6943,6 +6945,9 @@ static void ns_update(void)
     for (i = 0u; i < SM_APPS; ++i)
         if (sm_visible(i, 1) && ns_match(sm_names[i]))
             ns_add(NS_APP, (int)i, sm_names[i]);
+    /* Settings is a page of the menu, not one of the apps above */
+    if (ns_match("Settings"))
+        ns_add(NS_SETTINGS, 0, "Settings");
     if (ns_len >= 2)
         ns_files();
 }
@@ -6958,6 +6963,9 @@ static void ns_run(void)
     mouse_clear_cursor();
     if (it.kind == NS_APP) {
         desktop_launch_app((uint32_t)it.value);
+    } else if (it.kind == NS_SETTINGS) {
+        desktop_open_settings_window();
+        desktop_redraw_windows();
     } else if (it.kind == NS_TIMER) {
         if (!g_clock.timer_set)
             g_clock.al_hour = 7;
@@ -7024,7 +7032,7 @@ static void ns_draw(void)
             gui_fill(x + 12u, ry, NS_W - 24u, 34u, C_SELECT);
         gui_text(x + 22u, ry + 9u, ns_item[i].text, NS_W - 120u, 0, C_TEXT);
         gui_text(x + NS_W - 70u, ry + 9u,
-                 ns_item[i].kind == NS_APP ? "App" : ns_item[i].kind == NS_FILE ? "File" :
+                 ns_item[i].kind == NS_APP || ns_item[i].kind == NS_SETTINGS ? "App" : ns_item[i].kind == NS_FILE ? "File" :
                  ns_item[i].kind == NS_DIR ? "Folder" : ns_item[i].kind == NS_CALC ? "Calc" : "Clock",
                  60u, 0, C_MUTED);
     }

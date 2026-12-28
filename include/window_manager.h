@@ -22,8 +22,7 @@ typedef enum {
     WM_WINDOW_CALCULATOR = 3,
     WM_WINDOW_DOCS = 4,
     WM_WINDOW_CLOCK = 5,
-    WM_WINDOW_SETTINGS = 6,
-    WM_WINDOW_BROWSER = 7
+    WM_WINDOW_SETTINGS = 6
 } wm_window_type_t;
 
 typedef struct {

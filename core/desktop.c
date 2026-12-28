@@ -42,7 +42,6 @@
 #include "../apps/calculator/calculator.h"
 #include "../apps/docs/docs.h"
 #include "../apps/clock/clock.h"
-#include "../apps/browser/browser.h"
 #include "../sdk/include/nebula/window.h"
 
 #include "../sdk/include/nebula/app.h"
@@ -78,7 +77,6 @@ static uint32_t g_terminal_window_id;
 static uint32_t g_calc_window_id;
 static uint32_t g_docs_window_id;
 static uint32_t g_clock_window_id;
-static uint32_t g_browser_window_id;
 static uint32_t g_settings_window_id;
 static int g_settings_page;
 static clock_app_t g_clock;
@@ -6798,79 +6796,6 @@ static void desktop_open_clock_window(void)
     }
 }
 
-/* ---------- Browser ---------- */
-/* like clock_text_cb, without its 300 px limit (the address bar is wider) */
-static void browser_text_cb(int x, int y, const char *s, unsigned c, int bold)
-{
-    gui_text((uint32_t)x, (uint32_t)y, s, 4000u, bold,
-             gui_color((uint8_t)(c >> 16), (uint8_t)(c >> 8), (uint8_t)c));
-}
-
-static void browser_image_cb(int x, int y, int w, int h,
-                             const unsigned char *rgba, int iw, int ih,
-                             int top, int bottom)
-{
-    int px, py;
-    for (py = 0; py < h; ++py) {
-        const unsigned char *row;
-        if (y + py < top || y + py >= bottom)
-            continue;
-        row = rgba + (uint32_t)(py * ih / h) * (uint32_t)iw * 4u;
-        for (px = 0; px < w; ++px) {
-            const unsigned char *p = row + (px * iw / w) * 4;
-            uint32_t a = p[3];                  /* blend on the page colour */
-            framebuffer_put_pixel((uint32_t)(x + px), (uint32_t)(y + py),
-                gui_color((uint8_t)((p[0] * a + 0xf7u * (255u - a)) / 255u),
-                          (uint8_t)((p[1] * a + 0xf6u * (255u - a)) / 255u),
-                          (uint8_t)((p[2] * a + 0xfbu * (255u - a)) / 255u)));
-        }
-    }
-}
-
-static void desktop_browser_draw(const wm_window_t *win)
-{
-    const browser_gfx_t gfx = { clock_fill_cb, browser_text_cb, clock_width_cb,
-                                browser_image_cb };
-    browser_draw(&gfx, (int)win->x, (int)win->y, (int)win->w, (int)win->h);
-}
-
-static void desktop_browser_redraw(void)
-{
-    wm_rect_t r;
-    if (window_manager_get_rect(g_browser_window_id, &r) == 0)
-        desktop_refresh_rects(&r, NULL);
-}
-
-static void desktop_open_browser_window(void)
-{
-    wm_rect_t r;
-    if (!g_window_manager_initialized) {
-        window_manager_init();
-        g_window_manager_initialized = 1;
-    }
-    if (!g_browser_window_id)
-        browser_open();
-    g_browser_window_id = window_manager_open(WM_WINDOW_BROWSER, "Browser");
-    if (g_browser_window_id &&
-        window_manager_get_rect(g_browser_window_id, &r) == 0 && !r.w) {
-        uint32_t sw = framebuffer_get_width(), sh = framebuffer_get_height();
-        uint32_t w = sw * 4u / 5u, h = sh * 4u / 5u;
-        if (w < BROWSER_W) w = BROWSER_W;
-        if (h < BROWSER_H) h = BROWSER_H;
-        (void)window_manager_set_rect(g_browser_window_id,
-                                      sw > w ? (sw - w) / 2u : 0u,
-                                      sh > h ? (sh - h) / 3u : 0u, w, h);
-        (void)window_manager_set_min_size(g_browser_window_id, 560u, 360u);
-    }
-}
-
-/* lists "Browser" in the start menu and search, like the SDK apps */
-static void browser_register(void)
-{
-    ui_app_register("Browser", desktop_open_browser_window, NEBULA_TRUE, NEBULA_TRUE);
-}
-NB_APP(browser_register);
-
 /* ---------- Nebula Search (Ctrl+K) ---------- */
 
 #define NS_W   460u
@@ -7467,8 +7392,6 @@ static void desktop_draw_one(const wm_window_t *w)
         desktop_draw_api_window(w);
     } else if (w->type == WM_WINDOW_CLOCK && g_clock_window_id) {
         desktop_clock_draw(w);
-    } else if (w->type == WM_WINDOW_BROWSER && g_browser_window_id) {
-        desktop_browser_draw(w);
     }
 }
 
@@ -8060,8 +7983,6 @@ static void desktop_close_window(uint32_t id)
         g_docs_window_id = 0;
     } else if (id == g_clock_window_id) {
         g_clock_window_id = 0;
-    } else if (id == g_browser_window_id) {
-        g_browser_window_id = 0;
     } else if (id == g_settings_window_id) {
         g_settings_window_id = 0;
     }
@@ -9878,11 +9799,6 @@ void desktop_gui_poll(void)
     desktop_update_dock_hover();
     desktop_notify_tick();
     desktop_settings_tick();
-    if (g_browser_window_id &&
-        !window_manager_is_minimized(g_browser_window_id) && browser_tick()) {
-        desktop_browser_redraw();
-        mouse_draw_cursor();
-    }
 
     /* the clock: look once a second, repaint the top bar when the minute
      * changes (full-screen apps cover it, so leave them alone) */
@@ -10334,21 +10250,6 @@ void desktop_gui_poll(void)
             return;
         }
     }
-    if (g_browser_window_id &&
-        window_manager_focused_id() == g_browser_window_id) {
-        uint32_t hit_id;
-        wm_rect_t r;
-        if (window_manager_hit_test((uint32_t)click_x, (uint32_t)click_y,
-                                    &hit_id) != WM_HIT_NONE &&
-            hit_id == g_browser_window_id &&
-            window_manager_get_rect(hit_id, &r) == 0) {
-            browser_click((int)((uint32_t)click_x - r.x),
-                          (int)((uint32_t)click_y - r.y));
-            desktop_browser_redraw();
-            mouse_draw_cursor();
-            return;
-        }
-    }
     if (desktop_clock_focused()) {
         uint32_t hit_id;
         wm_rect_t r;
@@ -10715,9 +10616,6 @@ int desktop_gui_wants_keyboard(void)
            desktop_calculator_focused() || desktop_docs_focused() ||
             desktop_clock_focused() || desktop_api_focused() ||
             desktop_settings_focused() ||
-           (g_browser_window_id &&
-            window_manager_focused_id() == g_browser_window_id &&
-            !window_manager_is_minimized(g_browser_window_id)) ||
            g_file_manager_search_active ||
            (g_file_manager_create_kind >= 1 && g_file_manager_create_kind <= 4) ||
            g_file_manager_create_kind == 6;
@@ -10828,17 +10726,6 @@ void desktop_gui_handle_key(char key)
         mouse_clear_cursor();
         if (key == 27)
             desktop_close_window(g_settings_window_id);
-        mouse_draw_cursor();
-        return;
-    }
-    if (g_browser_window_id &&
-        window_manager_focused_id() == g_browser_window_id &&
-        !window_manager_is_minimized(g_browser_window_id)) {
-        mouse_clear_cursor();
-        if (browser_key(key))
-            desktop_browser_redraw();
-        else if (key == 27)
-            desktop_close_window(g_browser_window_id);
         mouse_draw_cursor();
         return;
     }

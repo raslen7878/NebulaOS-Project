@@ -1,6 +1,7 @@
 #include "../include/sysstat.h"
 #include "../include/fatfs.h"
 #include "../include/multiboot.h"
+#include "../include/pit.h"
 #include "../include/vmm.h"
 
 static sysstat_t g_stat = { -1, -1, -1, 0, { 0 } };
@@ -49,30 +50,31 @@ static void sample_ram(void)
         g_stat.ram = (int)((total - free_pages) / (total / 100u + 1u));
 }
 
-/* Disk: count used clusters, a few FAT sectors per call so that a large disk
- * never stalls the desktop. */
-static void sample_disk(void)
+/* Disk: count used clusters, one piece of the FAT per timer tick so that a
+ * large disk never stalls the desktop. */
+void sysstat_disk_step(void)
 {
-    static uint32_t next = 2u, used;
-    static int wait;
-    uint32_t total;
+    static uint32_t next = 2u, used, last, done_at;
+    static int resting;
+    uint32_t total, now = pit_get_ticks();
 
     if (!fatfs_ready()) {
         g_stat.disk = -1;
         return;
     }
     g_stat.disk_in_ram = fatfs_on_ram();
-    if (wait > 0) {
-        --wait;
+    if (now == last || (resting && now - done_at < 3000u))  /* 30 seconds */
         return;
-    }
-    total = fatfs_scan_used(&next, 8192u, &used);
+    last = now;
+    resting = 0;
+    total = fatfs_scan_used(&next, &used);
     if (next == 0u) {                       /* a full pass is done */
         if (total)
             g_stat.disk = (int)(used / (total / 100u + 1u));
         next = 2u;
         used = 0u;
-        wait = 30;                          /* look again in 30 seconds */
+        resting = 1;
+        done_at = now;
     }
 }
 
@@ -80,7 +82,6 @@ void sysstat_sample(void)
 {
     sample_cpu();
     sample_ram();
-    sample_disk();
 }
 
 const sysstat_t *sysstat_get(void)

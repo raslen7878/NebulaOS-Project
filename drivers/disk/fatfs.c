@@ -1457,16 +1457,29 @@ int fatfs_rename(const char *from, const char *to)
 }
 
 
-uint32_t fatfs_scan_used(uint32_t *next, uint32_t step, uint32_t *used)
+/* Reads 64 KB of the FAT in one disk command (16384 clusters), past the
+ * one-sector FAT cache, so that even a large partition is counted quickly. */
+#define SCAN_SECS 128u
+uint32_t fatfs_scan_used(uint32_t *next, uint32_t *used)
 {
-    uint32_t c = *next;
-    if (!g_ok || c < 2u) {
-        *next = 0u;
+    static uint8_t fat[SCAN_SECS * 512u];
+    uint32_t c = *next, sec, n, end, v;
+
+    *next = 0u;
+    if (!g_ok || c < 2u || c > g_max_cluster || fat_sync() < 0)
         return 0u;
-    }
-    for (; c <= g_max_cluster && step; ++c, --step)
-        if (fat_get(c) != 0u)
+    sec = c / 128u;
+    n = g_max_cluster / 128u - sec + 1u;
+    if (n > SCAN_SECS)
+        n = SCAN_SECS;
+    if (raw_read_n(g_fat_start + sec, n, fat) < 0)
+        return 0u;
+    end = (sec + n) * 128u;
+    for (; c < end && c <= g_max_cluster; ++c) {
+        memcpy(&v, fat + (c - sec * 128u) * 4u, 4);
+        if (v & 0x0FFFFFFFu)
             ++*used;
+    }
     *next = c > g_max_cluster ? 0u : c;
     return g_max_cluster - 1u;
 }

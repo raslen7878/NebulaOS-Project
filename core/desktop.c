@@ -9799,6 +9799,7 @@ void desktop_gui_poll(void)
     desktop_update_dock_hover();
     desktop_notify_tick();
     desktop_settings_tick();
+    sysstat_disk_step();
 
     /* the clock: look once a second, repaint the top bar when the minute
      * changes (full-screen apps cover it, so leave them alone) */

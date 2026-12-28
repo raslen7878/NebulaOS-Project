@@ -16,6 +16,8 @@ typedef struct {
 void sysstat_idle(void);
 /* Call once a second. */
 void sysstat_sample(void);
+/* Call from the main loop: counts the used disk space bit by bit. */
+void sysstat_disk_step(void);
 const sysstat_t *sysstat_get(void);
 
 #endif

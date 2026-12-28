@@ -37,6 +37,12 @@ if [ -d tools/NebulaOS-testprogs/out ]; then
         mcopy -i "$part" -o "$f" "::/bin/$(basename "$f" .elf)"
     done
 fi
+# user space programs (userland/): built here, installed in /bin
+make -C userland >/dev/null || echo "make_boot_disk: userland build failed, skipping" >&2
+for f in userland/out/*.elf; do
+    [ -e "$f" ] || continue
+    mcopy -i "$part" -o "$f" "::/bin/$(basename "$f" .elf)"
+done
 
 truncate -s "${SIZE_MB}M" "$disk"
 echo 'start=2048, type=c' | sfdisk --quiet "$disk"

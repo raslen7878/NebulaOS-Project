@@ -19,8 +19,12 @@
 #include "../include/user_console.h"
 #include "../include/user_exec.h"
 #include "../include/uaccess.h"
+#include "../include/vmm.h"
+#include "../include/string.h"
 
+#ifndef NULL
 #define NULL ((void*)0)
+#endif
 
 /* ============================================================
    Syscall Numbers (من syscall_32.tbl)
@@ -365,12 +369,56 @@ static int sys_time(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t
     return timer_get_seconds();
 }
 
+#define USER_BRK_MAX (16u * 1024u * 1024u)   /* heap limit per process */
+
+static void brk_release_page(page_directory_t *dir, uint32_t page)
+{
+    uint32_t phys = paging_translate(dir, page) & ~(PAGE_SIZE - 1u);
+    if (phys && paging_unmap(dir, page) == 0)
+        vmm_free_pages(phys, 1);
+}
+
 /* SYS_brk - تغيير heap */
 static int sys_brk(uint32_t new_brk, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4)
 {
-    /* في الواقع: تعديل heap pointer */
-    (void)new_brk; (void)a1; (void)a2; (void)a3; (void)a4;
-    return -1;  /* غير منفذ حالياً */
+    process_t *proc;
+    page_directory_t *dir;
+    uint32_t cur, page, old_top, new_top;
+
+    (void)a1; (void)a2; (void)a3; (void)a4;
+    if (!caller_is_user())
+        return -1;
+
+    /* Linux-style: returns the new break, or the unchanged one on failure.
+       new_brk == 0 is the way to ask for the current break. */
+    proc = &g_processes[g_current_process];
+    dir = (page_directory_t *)proc->page_directory;
+    cur = proc->user_heap_ptr;
+    if (new_brk < proc->user_heap_start || new_brk - proc->user_heap_start > USER_BRK_MAX)
+        return (int)cur;
+
+    old_top = (cur + PAGE_SIZE - 1u) & ~(PAGE_SIZE - 1u);
+    new_top = (new_brk + PAGE_SIZE - 1u) & ~(PAGE_SIZE - 1u);
+
+    for (page = old_top; page < new_top; page += PAGE_SIZE) {
+        uint32_t frame = vmm_alloc_pages(1);
+        if (frame) {
+            memset((void *)frame, 0, PAGE_SIZE);
+            if (paging_map(dir, page, frame, PAGING_USER | PAGING_RW) == 0)
+                continue;
+            vmm_free_pages(frame, 1);
+        }
+        while (page > old_top) {            /* out of memory: undo */
+            page -= PAGE_SIZE;
+            brk_release_page(dir, page);
+        }
+        return (int)cur;
+    }
+    for (page = new_top; page < old_top; page += PAGE_SIZE)
+        brk_release_page(dir, page);
+
+    proc->user_heap_ptr = new_brk;
+    return (int)new_brk;
 }
 
 /* ============================================================

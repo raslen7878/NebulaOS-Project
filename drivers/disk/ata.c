@@ -301,13 +301,15 @@ static void ata_delay_400ns(void)
 int ata_read_sectors(uint8_t drive, uint32_t lba, uint32_t count, uint8_t *buffer)
 {
     uint32_t s;
-    if (drive >= 2 || count == 0 || count > 128 || lba >= 0x10000000u ||
-        count > 0x10000000u - lba)
+    if (drive >= 2 || count == 0 || count > 128)
         return -1;
     if (drive == 0 && g_ahci_sel >= 0)
         return ahci_read(g_ahci_sel, lba, count, buffer);
     if (drive == 0 && g_use_img)
         return ata_image_io(lba, count, buffer, 0);
+    /* only the IDE ports below are limited to 28-bit addresses */
+    if (lba >= 0x10000000u || count > 0x10000000u - lba)
+        return -1;
     if (ata_wait_ready() < 0)
         return -2;
     outb((uint8_t)count, ATA_PRIMARY_SECCOUNT);
@@ -328,13 +330,15 @@ int ata_write_sectors(uint8_t drive, uint32_t lba, uint32_t count,
                       const uint8_t *buffer)
 {
     uint32_t s;
-    if (drive >= 2 || count == 0 || count > 128 || lba >= 0x10000000u ||
-        count > 0x10000000u - lba)
+    if (drive >= 2 || count == 0 || count > 128)
         return -1;
     if (drive == 0 && g_ahci_sel >= 0)
         return ahci_write(g_ahci_sel, lba, count, buffer);
     if (drive == 0 && g_use_img)
         return ata_image_io(lba, count, (uint8_t *)buffer, 1);
+    /* only the IDE ports below are limited to 28-bit addresses */
+    if (lba >= 0x10000000u || count > 0x10000000u - lba)
+        return -1;
     if (ata_wait_ready() < 0)
         return -2;
     outb((uint8_t)count, ATA_PRIMARY_SECCOUNT);

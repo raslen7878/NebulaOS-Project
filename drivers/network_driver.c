@@ -8,7 +8,7 @@ int driver_network_register(void) __attribute__((weak));
 static int net_probe(uint16_t vendor_id, uint16_t device_id)
 {
     (void)vendor_id; (void)device_id;
-    /* For now assume the environment (QEMU) provides a compatible NIC */
+    /* net_init() looks for the card itself */
     return 1;
 }
 
@@ -31,7 +31,7 @@ static int net_shutdown(void)
 }
 
 static const driver_ops_t net_ops = {
-    .name = "ne2000",
+    .name = "rtl8169",
     .probe = net_probe,
     .init = net_init_wrapper,
     .shutdown = net_shutdown,

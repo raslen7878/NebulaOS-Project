@@ -32,7 +32,7 @@ DRIVER_SRCS += drivers/driver_manager.c drivers/driver_stub.c
 DRIVER_SRCS += drivers/network_driver.c
 DRIVER_SRCS += drivers/cpu.c
 DRIVER_SRCS += drivers/disk/ata.c drivers/disk/fat32.c drivers/disk/ahci.c
-DRIVER_SRCS += drivers/network.c
+DRIVER_SRCS += drivers/network.c drivers/rtl8169.c
 DRIVER_SRCS += drivers/ar9485.c
 DRIVER_SRCS += drivers/pit.c
 DRIVER_SRCS += drivers/motherboard.c
@@ -69,7 +69,7 @@ DRIVER_OBJS += $(BUILD_DIR)/driver_manager.o $(BUILD_DIR)/driver_stub.o
 DRIVER_OBJS += $(BUILD_DIR)/network_driver.o $(BUILD_DIR)/nvidia_fb.o $(BUILD_DIR)/cpu.o
 DRIVER_OBJS += $(BUILD_DIR)/ata.o $(BUILD_DIR)/fat32.o $(BUILD_DIR)/ahci.o
 DRIVER_OBJS += $(BUILD_DIR)/xhci.o $(BUILD_DIR)/hda.o $(BUILD_DIR)/wav.o $(BUILD_DIR)/player.o
-DRIVER_OBJS += $(BUILD_DIR)/network.o $(BUILD_DIR)/ar9485.o $(BUILD_DIR)/pit.o $(BUILD_DIR)/motherboard.o $(BUILD_DIR)/bios.o $(BUILD_DIR)/mouse.o $(BUILD_DIR)/usb_mouse.o
+DRIVER_OBJS += $(BUILD_DIR)/rtl8169.o $(BUILD_DIR)/network.o $(BUILD_DIR)/ar9485.o $(BUILD_DIR)/pit.o $(BUILD_DIR)/motherboard.o $(BUILD_DIR)/bios.o $(BUILD_DIR)/mouse.o $(BUILD_DIR)/usb_mouse.o
 LIB_OBJS = $(BUILD_DIR)/fs.o $(BUILD_DIR)/file_explorer.o $(BUILD_DIR)/ext2.o $(BUILD_DIR)/stdio.o $(BUILD_DIR)/compiler_helpers.o
 CORE_OBJS = $(BUILD_DIR)/system_integration.o $(BUILD_DIR)/ai_core.o $(BUILD_DIR)/hw_detect.o
 CORE_OBJS += $(BUILD_DIR)/device_manager.o
@@ -201,6 +201,9 @@ $(BUILD_DIR)/fat32.o: drivers/disk/fat32.c | $(BUILD_DIR)
 $(BUILD_DIR)/ahci.o: drivers/disk/ahci.c | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 	@echo "  [CC]    $< -> $@"
+
+$(BUILD_DIR)/rtl8169.o: drivers/rtl8169.c include/rtl8169.h include/nic.h | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD_DIR)/network.o: drivers/network.c | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@

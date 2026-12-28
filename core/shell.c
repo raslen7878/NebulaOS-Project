@@ -10,6 +10,7 @@
 #include "../include/user.h"
 #include "../include/stdio.h"
 #include "../include/network.h"
+#include "../include/nic.h"
 #include "../include/disk_fs.h"
 #include "../include/pit.h"
 #include "../include/sched/scheduler_test.h"
@@ -208,7 +209,7 @@ int cmd_help(int argc, char **argv)
 {
     (void)argc;
     (void)argv;
-    vgacon_print("help clear ls cd pwd cat echo mkdir touch write rm cp mv ping diskinfo diskls uptime schedtest reboot shutdown\n");
+    vgacon_print("help clear ls cd pwd cat echo mkdir touch write rm cp mv ping ifconfig dhcp diskinfo diskls uptime schedtest reboot shutdown\n");
     vgacon_print("run <file.elf> [args]   (or just the file name)  start a program, Ctrl+C stops it\n");
     vgacon_print("redirect output with:  command > file   or   command >> file\n");
     vgacon_print("whoami id login logout su useradd groupadd groups\n");
@@ -568,20 +569,106 @@ int cmd_groups(int argc, char **argv)
     return 0;
 }
 
-int cmd_ping(int argc, char **argv)
+static void net_print_address(const char *name, uint32_t ip)
 {
-    uint32_t ip;
-    if (argc < 2) {
-        vgacon_print("Usage: ping <ip>\n");
+    char text[16];
+    net_ntoa(ip, text);
+    vgacon_print(name);
+    vgacon_print(text);
+    vgacon_print("\n");
+}
+
+/* starts the card and waits for the cable to come up */
+static int net_ready(void)
+{
+    uint32_t start;
+    if (net_init() < 0) {
+        vgacon_print("network: no supported card (RTL8111/8168 or RTL8139)\n");
         return -1;
     }
-    ip = net_aton(argv[1]);
-    if (icmp_send_echo(ip) == 0) {
-        vgacon_print("Ping sent\n");
-        return 0;
+    start = pit_get_ticks();
+    while (nic_link_speed() == 0 && pit_get_ticks() - start < 400u)
+        ;
+    if (nic_link_speed() == 0) {
+        vgacon_print("network: the cable is unplugged\n");
+        return -1;
     }
-    vgacon_print("Ping failed\n");
-    return -1;
+    return 0;
+}
+
+static int cmd_ifconfig(void)
+{
+    const net_interface_t *net;
+    static const char hex[] = "0123456789abcdef";
+    char mac[18];
+    int i;
+
+    if (net_ready() < 0)
+        return -1;
+    net = net_state();
+    for (i = 0; i < 6; ++i) {
+        mac[i * 3] = hex[net->mac[i] >> 4];
+        mac[i * 3 + 1] = hex[net->mac[i] & 15];
+        mac[i * 3 + 2] = i < 5 ? ':' : '\0';
+    }
+    vgacon_print("card     ");
+    vgacon_print(nic_get()->name);
+    vgacon_print("\nMAC      ");
+    vgacon_print(mac);
+    vgacon_print("\nlink     ");
+    vgacon_print_int(nic_link_speed());
+    vgacon_print(" Mb/s\n");
+    net_print_address("address  ", net->ip);
+    net_print_address("netmask  ", net->netmask);
+    net_print_address("gateway  ", net->gateway);
+    net_print_address("dns      ", net->dns);
+    return 0;
+}
+
+static int cmd_dhcp(void)
+{
+    if (net_ready() < 0)
+        return -1;
+    if (net_dhcp() < 0) {
+        vgacon_print("dhcp: no answer\n");
+        return -1;
+    }
+    net_print_address("address  ", net_state()->ip);
+    net_print_address("gateway  ", net_state()->gateway);
+    return 0;
+}
+
+int cmd_ping(int argc, char **argv)
+{
+    uint32_t ip, ms, i, start;
+    int got = 0, result;
+
+    ip = argc < 2 ? 0u : net_aton(argv[1]);
+    if (!ip) {
+        vgacon_print("Usage: ping <a.b.c.d>\n");
+        return -1;
+    }
+    if (net_ready() < 0)
+        return -1;
+    if (!net_state()->ip && cmd_dhcp() < 0)
+        return -1;
+    for (i = 0u; i < 4u; ++i) {
+        result = net_ping(ip, &ms);
+        if (result == 0) {
+            ++got;
+            vgacon_print("reply in ");
+            vgacon_print_int((int)ms);
+            vgacon_print(" ms\n");
+            start = pit_get_ticks();
+            while (i < 3u && pit_get_ticks() - start < 50u)
+                net_poll();
+        } else {
+            vgacon_print(result == -1 ? "unreachable\n" : "no reply\n");
+        }
+    }
+    vgacon_print_int(got);
+    vgacon_print(" of 4 answered\n");
+    return got ? 0 : -1;
 }
 
 /* --- redirection support: begin --- */
@@ -845,6 +932,8 @@ static int shell_dispatch(shell_cmd_t *cmd)
     if (strcmp(cmd->cmd, "groupadd") == 0) return cmd_groupadd(cmd->argc, cmd->args);
     if (strcmp(cmd->cmd, "groups") == 0) return cmd_groups(cmd->argc, cmd->args);
     if (strcmp(cmd->cmd, "ping") == 0) return cmd_ping(cmd->argc, cmd->args);
+    if (strcmp(cmd->cmd, "ifconfig") == 0) return cmd_ifconfig();
+    if (strcmp(cmd->cmd, "dhcp") == 0) return cmd_dhcp();
     if (strcmp(cmd->cmd, "diskinfo") == 0) return cmd_diskinfo(cmd->argc, cmd->args);
     if (strcmp(cmd->cmd, "diskls") == 0) return cmd_diskls(cmd->argc, cmd->args);
     if (strcmp(cmd->cmd, "uptime") == 0) return cmd_uptime(cmd->argc, cmd->args);

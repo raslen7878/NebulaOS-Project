@@ -22,6 +22,7 @@
 #include "../include/notify.h"
 #include "../include/settings.h"
 #include "../include/nic.h"
+#include "../include/network.h"
 #include "../include/screenshot.h"
 #include "../include/hda.h"
 #include "../apps/settings/settings.h"
@@ -9668,6 +9669,7 @@ void desktop_gui_poll(void)
     uint32_t x, y, w, h;
 
     desktop_stack_watch();
+    net_poll();                         /* answer ARP and pings */
     mouse_poll();
     mouse_apply_usb_packet();
 

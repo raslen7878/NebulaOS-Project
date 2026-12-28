@@ -2,13 +2,11 @@
  * NebulaOS AR9485 Minimal Wireless NIC Driver
  *
  * This is a minimal driver shell suitable for the project's current
- * generic network abstraction. It is intentionally small and compatible
- * with the existing network stack without pretending to be a full ath9k
- * implementation.
+ * generic network abstraction. It does not send or receive anything yet: a
+ * real ath9k driver is still to be written.
  */
 
 #include "../include/ar9485.h"
-#include "../include/network.h"
 #include "../include/string.h"
 
 static ar9485_device_t g_ar9485 = {
@@ -20,20 +18,6 @@ static ar9485_device_t g_ar9485 = {
     .tx_packets = 0,
     .rx_packets = 0,
 };
-
-static int ar9485_set_interface(void)
-{
-    net_interface_t iface;
-
-    memset(&iface, 0, sizeof(iface));
-    iface.up = true;
-    iface.ip = 0xC0A80164;      /* 192.168.1.100 */
-    iface.netmask = 0xFFFFFF00; /* 255.255.255.0 */
-    iface.gateway = 0xC0A80101; /* 192.168.1.1 */
-    memcpy(iface.mac, g_ar9485.mac, sizeof(iface.mac));
-
-    return net_set_interface(&iface);
-}
 
 bool ar9485_is_present(void)
 {
@@ -62,7 +46,7 @@ int ar9485_init(void)
     g_ar9485.mac[4] = 0x44;
     g_ar9485.mac[5] = 0x55;
 
-    return ar9485_set_interface();
+    return 0;                   /* not connected to the network stack */
 }
 
 int ar9485_reset(void)

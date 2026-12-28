@@ -415,7 +415,7 @@ static void draw_page(int page, const settings_info_t *info,
         fact(g, ox, oy, 2, "Cable", info->net_cable);
         fact(g, ox, oy, 3, "Wi-Fi", info->wifi);
         g->text(ox + PX, oy + TITLE_H + 250, PW,
-                "Sending and receiving data is not supported yet.", MUTED, 0);
+                "Terminal commands: ifconfig, dhcp, ping.", MUTED, 0);
     } else if (page == SETTINGS_SYSTEM) {
         fact(g, ox, oy, 0, "System", "NebulaOS, x86 32-bit");
         fact(g, ox, oy, 1, "User", info->user);

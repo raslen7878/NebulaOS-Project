@@ -7,6 +7,7 @@
 
 static nic_info_t g_nic;
 static uint16_t g_io;
+static uint32_t g_bus, g_slot, g_func;
 static int g_scanned;
 
 static inline void out32(uint16_t port, uint32_t v)
@@ -78,6 +79,9 @@ static void take_ethernet(uint32_t bus, uint32_t slot, uint32_t func,
     command = cfg_read(bus, slot, func, 0x04u) & 0xFFFFu;
     cfg_write(bus, slot, func, 0x04u, command | 1u);
     g_nic.supported = 1;
+    g_bus = bus;
+    g_slot = slot;
+    g_func = func;
     for (i = 0u; i < 6u; ++i) {
         g_nic.mac[i] = in8((uint16_t)(g_io + i));
         any |= g_nic.mac[i];
@@ -118,6 +122,17 @@ const nic_info_t *nic_get(void)
     if (!g_scanned)
         scan();
     return &g_nic;
+}
+
+uint16_t nic_enable_dma(void)
+{
+    uint32_t command;
+
+    if (!nic_get()->supported || !g_nic.mac_ok)
+        return 0u;
+    command = cfg_read(g_bus, g_slot, g_func, 0x04u) & 0xFFFFu;
+    cfg_write(g_bus, g_slot, g_func, 0x04u, command | 5u);  /* I/O, master */
+    return g_io;
 }
 
 int nic_link_speed(void)

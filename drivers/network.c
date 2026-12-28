@@ -1,450 +1,391 @@
-/*
- * NebulaOS Network Driver Implementation
- * Basic TCP/IP stack for x86
- */
-
+/* ARP, IPv4, ICMP echo and DHCP over the Realtek driver. Everything is
+ * polled: a command that waits for an answer keeps calling net_poll(). */
+#include <stddef.h>
 #include "../include/network.h"
-#include "../include/vgacon.h"
-#include "../include/io.h"
-#include "../include/string.h"
+#include "../include/rtl8169.h"
+#include "../include/nic.h"
+#include "../include/pit.h"
 
-/* Network interface */
-static net_interface_t g_net_iface;
-static arp_entry_t g_arp_cache[NET_ARP_CACHE_SIZE];
+#define FRAME_MAX   1514u
+#define TYPE_IP     0x0800u
+#define TYPE_ARP    0x0806u
+#define PROTO_ICMP  1u
+#define PROTO_UDP   17u
+#define ARP_CACHE   8u
+#define DHCP_XID    0x4E45424Cu         /* "NEBL" */
 
-/* Network card I/O ports */
-#define NE2000_BASE    0x300
-#define NE2000_DATA    (NE2000_BASE + 0x10)
-#define NE2000_CMD     (NE2000_BASE + 0x00)
-#define NE2000_STATUS  (NE2000_BASE + 0x00)
-#define NE2000_CONFIG  (NE2000_BASE + 0x06)
+static net_interface_t g_net;
+static uint8_t g_frame_in[FRAME_MAX + 4u];
+static uint8_t g_frame_out[FRAME_MAX];
+static struct { uint32_t ip; uint8_t mac[6]; } g_arp[ARP_CACHE];
+static uint32_t g_arp_next;
+static uint16_t g_ping_seq;
+static int g_ping_answered;
+static struct {                         /* the last DHCP answer */
+    int type;                           /* 2 offer, 5 ack, 6 nak */
+    uint32_t ip, mask, router, dns, server;
+} g_dhcp;
 
-/* Network card commands */
-#define NE2000_CMD_STOP      0x21
-#define NE2000_CMD_START     0x22
-#define NE2000_CMD_TX        0x26
-#define NE2000_CMD_RX        0x0A
+static void copy(uint8_t *to, const uint8_t *from, uint32_t n)
+{
+    while (n--)
+        *to++ = *from++;
+}
+static void put16(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)(v >> 8);
+    p[1] = (uint8_t)v;
+}
+static void put32(uint8_t *p, uint32_t v)
+{
+    put16(p, v >> 16);
+    put16(p + 2, v);
+}
+static uint32_t get16(const uint8_t *p)
+{
+    return ((uint32_t)p[0] << 8) | p[1];
+}
+static uint32_t get32(const uint8_t *p)
+{
+    return (get16(p) << 16) | get16(p + 2);
+}
 
-/* ============================================================
-   Network initialization
-   ============================================================ */
+static uint32_t checksum(const uint8_t *p, uint32_t n)
+{
+    uint32_t sum = 0u;
+    for (; n > 1u; n -= 2u, p += 2)
+        sum += get16(p);
+    if (n)
+        sum += (uint32_t)p[0] << 8;
+    while (sum >> 16)
+        sum = (sum & 0xFFFFu) + (sum >> 16);
+    return ~sum & 0xFFFFu;
+}
+
+static void eth_header(const uint8_t *to, uint32_t type)
+{
+    copy(g_frame_out, to, 6u);
+    copy(g_frame_out + 6, g_net.mac, 6u);
+    put16(g_frame_out + 12, type);
+}
+
+static void arp_send(uint32_t op, const uint8_t *to, uint32_t target_ip)
+{
+    static const uint8_t broadcast[6] = { 255, 255, 255, 255, 255, 255 };
+    uint8_t *a = g_frame_out + 14;
+    uint32_t i;
+
+    eth_header(to ? to : broadcast, TYPE_ARP);
+    put16(a, 1u);
+    put16(a + 2, TYPE_IP);
+    a[4] = 6u;
+    a[5] = 4u;
+    put16(a + 6, op);
+    copy(a + 8, g_net.mac, 6u);
+    put32(a + 14, g_net.ip);
+    for (i = 0u; i < 6u; ++i)
+        a[18 + i] = to ? to[i] : 0u;
+    put32(a + 24, target_ip);
+    (void)rtl8169_send(g_frame_out, 42u);
+}
+
+static const uint8_t *arp_find(uint32_t ip)
+{
+    uint32_t i;
+    for (i = 0u; i < ARP_CACHE; ++i)
+        if (g_arp[i].ip == ip && ip)
+            return g_arp[i].mac;
+    return NULL;
+}
+
+static void arp_receive(const uint8_t *a, uint32_t len)
+{
+    uint32_t sender, i;
+
+    if (len < 28u || get16(a + 2) != TYPE_IP)
+        return;
+    sender = get32(a + 14);
+    if (sender && g_net.ip && get32(a + 24) == g_net.ip) {
+        for (i = 0u; i < ARP_CACHE && g_arp[i].ip != sender; ++i)
+            ;
+        if (i == ARP_CACHE)
+            i = g_arp_next++ % ARP_CACHE;
+        g_arp[i].ip = sender;
+        copy(g_arp[i].mac, a + 8, 6u);
+        if (get16(a + 6) == 1u)
+            arp_send(2u, g_arp[i].mac, sender);
+    }
+}
+
+/* the payload is already at g_frame_out + 34 */
+static void ip_send(const uint8_t *mac, uint32_t to, uint32_t proto,
+                    uint32_t len)
+{
+    uint8_t *ip = g_frame_out + 14;
+    static uint16_t id;
+
+    eth_header(mac, TYPE_IP);
+    ip[0] = 0x45u;
+    ip[1] = 0u;
+    put16(ip + 2, 20u + len);
+    put16(ip + 4, ++id);
+    put16(ip + 6, 0x4000u);             /* do not fragment */
+    ip[8] = 64u;
+    ip[9] = (uint8_t)proto;
+    put16(ip + 10, 0u);
+    put32(ip + 12, g_net.ip);
+    put32(ip + 16, to);
+    put16(ip + 10, checksum(ip, 20u));
+    (void)rtl8169_send(g_frame_out, 34u + len);
+}
+
+static void icmp_receive(const uint8_t *frame, uint32_t from,
+                         const uint8_t *icmp, uint32_t len)
+{
+    if (len < 8u || len > FRAME_MAX - 34u || checksum(icmp, len))
+        return;
+    if (icmp[0] == 0u && get16(icmp + 6) == g_ping_seq) {
+        g_ping_answered = 1;
+    } else if (icmp[0] == 8u) {         /* somebody pings us */
+        uint8_t *out = g_frame_out + 34;
+        copy(out, icmp, len);
+        out[0] = 0u;
+        put16(out + 2, 0u);
+        put16(out + 2, checksum(out, len));
+        ip_send(frame + 6, from, PROTO_ICMP, len);
+    }
+}
+
+static void dhcp_receive(const uint8_t *d, uint32_t len)
+{
+    uint32_t i = 240u, k;
+
+    if (len < 244u || d[0] != 2u || get32(d + 4) != DHCP_XID ||
+        get32(d + 236) != 0x63825363u)
+        return;
+    for (k = 0u; k < 6u; ++k)
+        if (d[28 + k] != g_net.mac[k])
+            return;
+    g_dhcp.ip = get32(d + 16);
+    while (i < len && d[i] != 255u) {
+        uint32_t code = d[i], n;
+        if (!code) {
+            ++i;
+            continue;
+        }
+        if (i + 1u >= len || i + 2u + (n = d[i + 1u]) > len)
+            break;
+        if (code == 53u && n >= 1u) g_dhcp.type = d[i + 2u];
+        if (code == 1u && n >= 4u)  g_dhcp.mask = get32(d + i + 2u);
+        if (code == 3u && n >= 4u)  g_dhcp.router = get32(d + i + 2u);
+        if (code == 6u && n >= 4u)  g_dhcp.dns = get32(d + i + 2u);
+        if (code == 54u && n >= 4u) g_dhcp.server = get32(d + i + 2u);
+        i += 2u + n;
+    }
+}
+
+static void ip_receive(const uint8_t *frame, const uint8_t *ip, uint32_t len)
+{
+    uint32_t header, total;
+    const uint8_t *body;
+
+    if (len < 20u || (ip[0] >> 4) != 4u)
+        return;
+    header = (uint32_t)(ip[0] & 0x0Fu) * 4u;
+    total = get16(ip + 2);
+    if (header < 20u || total < header || total > len ||
+        (get16(ip + 6) & 0x3FFFu))              /* no fragments */
+        return;
+    body = ip + header;
+    total -= header;
+    if (ip[9] == PROTO_UDP && total >= 8u && get16(body + 2) == 68u)
+        dhcp_receive(body + 8, total - 8u);
+    else if (ip[9] == PROTO_ICMP && g_net.ip && get32(ip + 16) == g_net.ip)
+        icmp_receive(frame, get32(ip + 12), body, total);
+}
+
+void net_poll(void)
+{
+    int len, budget = 32;
+
+    if (!g_net.up)
+        return;
+    while (budget-- &&
+           (len = rtl8169_receive(g_frame_in, sizeof(g_frame_in))) > 0) {
+        if (len < 14)
+            continue;
+        if (get16(g_frame_in + 12) == TYPE_ARP)
+            arp_receive(g_frame_in + 14, (uint32_t)len - 14u);
+        else if (get16(g_frame_in + 12) == TYPE_IP)
+            ip_receive(g_frame_in, g_frame_in + 14, (uint32_t)len - 14u);
+    }
+}
+
+/* polls until *flag is set or `ticks` (10 ms each) have passed */
+static int wait_for(const int *flag, uint32_t ticks)
+{
+    uint32_t start = pit_get_ticks();
+    do {
+        net_poll();
+        if (*(const volatile int *)flag)
+            return 1;
+    } while (pit_get_ticks() - start < ticks);
+    return 0;
+}
+
 int net_init(void)
 {
-    int i;
-    
-    /* Initialize ARP cache */
-    for (i = 0; i < NET_ARP_CACHE_SIZE; i++) {
-        g_arp_cache[i].valid = false;
-    }
-    
-    /* Initialize network interface */
-    g_net_iface.ip = net_aton("192.168.1.100");
-    g_net_iface.netmask = net_aton("255.255.255.0");
-    g_net_iface.gateway = net_aton("192.168.1.1");
-    g_net_iface.up = false;
-    
-    /* Set default MAC address */
-    g_net_iface.mac[0] = 0x52;
-    g_net_iface.mac[1] = 0x54;
-    g_net_iface.mac[2] = 0x00;
-    g_net_iface.mac[3] = 0x12;
-    g_net_iface.mac[4] = 0x34;
-    g_net_iface.mac[5] = 0x56;
-    
-    /* Initialize network card */
-    outb(NE2000_CMD_STOP, NE2000_CMD);
-    outb(0x49, NE2000_CONFIG);  /* Page 0, DMA */
-    outb(NE2000_CMD_START, NE2000_CMD);
-    
-    g_net_iface.up = true;
-    
-    vgacon_print("Network: Initialized (192.168.1.100)\n");
+    const nic_info_t *nic;
+
+    if (g_net.up)
+        return 0;
+    if (rtl8169_init() < 0)
+        return -1;
+    nic = nic_get();
+    copy(g_net.mac, nic->mac, 6u);
+    g_net.up = 1;
     return 0;
 }
 
-/* ============================================================
-   Network interface management
-   ============================================================ */
-int net_set_interface(net_interface_t *iface)
+const net_interface_t *net_state(void)
 {
-    g_net_iface = *iface;
+    return &g_net;
+}
+
+/* builds and broadcasts a DISCOVER (1) or REQUEST (3) */
+static void dhcp_send(uint32_t type)
+{
+    static const uint8_t broadcast[6] = { 255, 255, 255, 255, 255, 255 };
+    uint8_t *udp = g_frame_out + 34, *d = udp + 8;
+    uint32_t i, n = 240u, saved = g_net.ip;
+
+    for (i = 0u; i < 300u; ++i)
+        d[i] = 0u;
+    d[0] = 1u;                          /* request */
+    d[1] = 1u;                          /* Ethernet */
+    d[2] = 6u;
+    put32(d + 4, DHCP_XID);
+    put16(d + 10, 0x8000u);             /* answer by broadcast */
+    copy(d + 28, g_net.mac, 6u);
+    put32(d + 236, 0x63825363u);
+    d[n++] = 53u; d[n++] = 1u; d[n++] = (uint8_t)type;
+    if (type == 3u) {
+        d[n++] = 50u; d[n++] = 4u; put32(d + n, g_dhcp.ip); n += 4u;
+        d[n++] = 54u; d[n++] = 4u; put32(d + n, g_dhcp.server); n += 4u;
+    }
+    d[n++] = 55u; d[n++] = 3u; d[n++] = 1u; d[n++] = 3u; d[n++] = 6u;
+    d[n++] = 255u;
+
+    put16(udp, 68u);
+    put16(udp + 2, 67u);
+    put16(udp + 4, 308u);
+    put16(udp + 6, 0u);                 /* no checksum (allowed in IPv4) */
+    g_net.ip = 0u;
+    ip_send(broadcast, 0xFFFFFFFFu, PROTO_UDP, 308u);
+    g_net.ip = saved;
+}
+
+/* sends and waits for an answer of the wanted type, three times */
+static int dhcp_exchange(uint32_t send, int want)
+{
+    uint32_t attempt, start;
+
+    for (attempt = 0u; attempt < 3u; ++attempt) {
+        g_dhcp.type = 0;
+        dhcp_send(send);
+        start = pit_get_ticks();
+        while (pit_get_ticks() - start < 200u) {
+            net_poll();
+            if (g_dhcp.type == want)
+                return 0;
+            if (g_dhcp.type == 6)
+                return -1;
+        }
+    }
+    return -1;
+}
+
+int net_dhcp(void)
+{
+    if (net_init() < 0)
+        return -1;
+    g_dhcp.mask = g_dhcp.router = g_dhcp.dns = g_dhcp.server = 0u;
+    if (dhcp_exchange(1u, 2) < 0 || dhcp_exchange(3u, 5) < 0)
+        return -1;
+    g_net.ip = g_dhcp.ip;
+    g_net.netmask = g_dhcp.mask;
+    g_net.gateway = g_dhcp.router;
+    g_net.dns = g_dhcp.dns;
     return 0;
 }
 
-int net_get_interface(net_interface_t *iface)
+int net_ping(uint32_t to, uint32_t *ms)
 {
-    *iface = g_net_iface;
+    uint8_t *icmp;
+    const uint8_t *mac;
+    uint32_t hop, attempt, start, i;
+
+    if (!g_net.up || !g_net.ip)
+        return -1;
+    /* outside our network everything goes through the gateway */
+    hop = (to & g_net.netmask) == (g_net.ip & g_net.netmask) ? to
+                                                             : g_net.gateway;
+    if (!hop)
+        return -1;
+    for (attempt = 0u; !(mac = arp_find(hop)) && attempt < 3u; ++attempt) {
+        arp_send(1u, NULL, hop);
+        start = pit_get_ticks();
+        while (!arp_find(hop) && pit_get_ticks() - start < 50u)
+            net_poll();
+    }
+    if (!mac)
+        return -1;
+
+    icmp = g_frame_out + 34;
+    icmp[0] = 8u;
+    icmp[1] = 0u;
+    put16(icmp + 2, 0u);
+    put16(icmp + 4, 0x4E42u);
+    put16(icmp + 6, ++g_ping_seq);
+    for (i = 8u; i < 40u; ++i)
+        icmp[i] = (uint8_t)i;
+    put16(icmp + 2, checksum(icmp, 40u));
+    g_ping_answered = 0;
+    start = pit_get_ticks();
+    ip_send(mac, to, PROTO_ICMP, 40u);
+    if (!wait_for(&g_ping_answered, 100u))
+        return -2;
+    if (ms)
+        *ms = (pit_get_ticks() - start) * 10u;
     return 0;
 }
 
-/* ============================================================
-   Packet transmission and reception
-   ============================================================ */
-int net_send_packet(net_packet_t *packet)
+uint32_t net_aton(const char *text)
 {
-    if (!g_net_iface.up) {
-        return -1;
-    }
-    
-    /* Send via network card */
-    outb(NE2000_CMD_TX, NE2000_CMD);
-    
-    /* Write packet data */
-    int i;
-    for (i = 0; i < packet->len; i++) {
-        outb(packet->data[i], NE2000_DATA);
-    }
-    
-    return packet->len;
-}
+    uint32_t ip = 0u, part, digits, i;
 
-int net_receive_packet(net_packet_t *packet)
-{
-    if (!g_net_iface.up) {
-        return -1;
+    for (i = 0u; i < 4u; ++i) {
+        for (part = digits = 0u; *text >= '0' && *text <= '9' && digits < 3u;
+             ++text, ++digits)
+            part = part * 10u + (uint32_t)(*text - '0');
+        if (!digits || part > 255u || *text != (i < 3u ? '.' : '\0'))
+            return 0u;
+        if (i < 3u)
+            ++text;
+        ip = (ip << 8) | part;
     }
-    
-    /* Check if packet available */
-    uint8_t status = inb(NE2000_STATUS);
-    if (!(status & 0x01)) {
-        return 0;  /* No packet */
-    }
-    
-    /* Read packet */
-    packet->len = 0;
-    while (packet->len < NET_MAX_PACKET_SIZE) {
-        uint8_t byte = inb(NE2000_DATA);
-        packet->data[packet->len++] = byte;
-        
-        /* Check for end of packet */
-        if (packet->len >= 14) {
-            uint16_t eth_type = (packet->data[12] << 8) | packet->data[13];
-            if (eth_type == ETH_TYPE_IP || eth_type == ETH_TYPE_ARP) {
-                break;
-            }
-        }
-    }
-    
-    return packet->len;
-}
-
-/* ============================================================
-   Ethernet frame handling
-   ============================================================ */
-int eth_send_frame(uint8_t *dest_mac, uint16_t type, uint8_t *data, uint16_t len)
-{
-    net_packet_t packet;
-    int i;
-    
-    /* Build Ethernet header */
-    for (i = 0; i < 6; i++) {
-        packet.data[i] = dest_mac[i];        /* Destination MAC */
-        packet.data[i + 6] = g_net_iface.mac[i];  /* Source MAC */
-    }
-    
-    packet.data[12] = (type >> 8) & 0xFF;   /* Type */
-    packet.data[13] = type & 0xFF;
-    
-    /* Copy data */
-    for (i = 0; i < len; i++) {
-        packet.data[14 + i] = data[i];
-    }
-    
-    packet.len = 14 + len;
-    packet.type = type;
-    
-    return net_send_packet(&packet);
-}
-
-int eth_receive_frame(net_packet_t *packet)
-{
-    int len = net_receive_packet(packet);
-    if (len < 14) {
-        return -1;
-    }
-    
-    packet->type = (packet->data[12] << 8) | packet->data[13];
-    return len;
-}
-
-/* ============================================================
-   ARP protocol handling
-   ============================================================ */
-int arp_send_request(uint32_t target_ip)
-{
-    uint8_t packet[42];
-    int i;
-    
-    /* Build ARP request */
-    /* Ethernet header */
-    for (i = 0; i < 6; i++) {
-        packet[i] = 0xFF;  /* Broadcast MAC */
-        packet[i + 6] = g_net_iface.mac[i];  /* Source MAC */
-    }
-    packet[12] = 0x08;  /* ARP type */
-    packet[13] = 0x06;
-    
-    /* ARP header */
-    packet[14] = 0x00;  /* Hardware type: Ethernet */
-    packet[15] = 0x01;
-    packet[16] = 0x08;  /* Protocol type: IP */
-    packet[17] = 0x00;
-    packet[18] = 0x06;  /* Hardware length */
-    packet[19] = 0x04;  /* Protocol length */
-    packet[20] = (ARP_REQUEST >> 8) & 0xFF;  /* Operation */
-    packet[21] = ARP_REQUEST & 0xFF;
-    
-    /* Sender MAC */
-    for (i = 0; i < 6; i++) {
-        packet[22 + i] = g_net_iface.mac[i];
-    }
-    
-    /* Sender IP */
-    packet[28] = (g_net_iface.ip >> 24) & 0xFF;
-    packet[29] = (g_net_iface.ip >> 16) & 0xFF;
-    packet[30] = (g_net_iface.ip >> 8) & 0xFF;
-    packet[31] = g_net_iface.ip & 0xFF;
-    
-    /* Target MAC (zeros for request) */
-    for (i = 0; i < 6; i++) {
-        packet[32 + i] = 0x00;
-    }
-    
-    /* Target IP */
-    packet[38] = (target_ip >> 24) & 0xFF;
-    packet[39] = (target_ip >> 16) & 0xFF;
-    packet[40] = (target_ip >> 8) & 0xFF;
-    packet[41] = target_ip & 0xFF;
-    
-    net_packet_t arp_packet;
-    arp_packet.len = 42;
-    memcpy(arp_packet.data, packet, 42);
-    
-    return net_send_packet(&arp_packet);
-}
-
-int arp_resolve(uint32_t ip, uint8_t *mac)
-{
-    int i;
-    
-    /* Check cache first */
-    for (i = 0; i < NET_ARP_CACHE_SIZE; i++) {
-        if (g_arp_cache[i].valid && g_arp_cache[i].ip == ip) {
-            memcpy(mac, g_arp_cache[i].mac, 6);
-            return 0;
-        }
-    }
-    
-    /* Send ARP request */
-    arp_send_request(ip);
-    
-    /* Wait for reply (simplified) */
-    for (i = 0; i < 1000; i++) {
-        net_packet_t packet;
-        if (eth_receive_frame(&packet) > 0) {
-            if (packet.type == ETH_TYPE_ARP) {
-                /* Parse ARP reply */
-                if (packet.data[21] == ARP_REPLY) {
-                    uint32_t reply_ip = (packet.data[38] << 24) | 
-                                      (packet.data[39] << 16) | 
-                                      (packet.data[40] << 8) | 
-                                      packet.data[41];
-                    
-                    if (reply_ip == ip) {
-                        /* Cache the result */
-                        int cache_idx = ip % NET_ARP_CACHE_SIZE;
-                        g_arp_cache[cache_idx].ip = ip;
-                        g_arp_cache[cache_idx].valid = true;
-                        memcpy(g_arp_cache[cache_idx].mac, &packet.data[22], 6);
-                        
-                        memcpy(mac, &packet.data[22], 6);
-                        return 0;
-                    }
-                }
-            }
-        }
-    }
-    
-    return -1;  /* Timeout */
-}
-
-/* ============================================================
-   IP protocol handling
-   ============================================================ */
-int ip_send_packet(uint32_t dest_ip, uint8_t protocol, uint8_t *data, uint16_t len)
-{
-    uint8_t packet[NET_MAX_PACKET_SIZE];
-    uint8_t dest_mac[6];
-    
-    /* Resolve MAC address */
-    if (arp_resolve(dest_ip, dest_mac) != 0) {
-        return -1;
-    }
-    
-    /* Build IP header */
-    packet[0] = 0x45;  /* Version 4, Header length 5 */
-    packet[1] = 0x00;  /* Type of service */
-    packet[2] = (20 + len) >> 8;  /* Total length */
-    packet[3] = (20 + len) & 0xFF;
-    packet[4] = 0x00;  /* Identification */
-    packet[5] = 0x00;
-    packet[6] = 0x40;  /* Flags: Don't fragment */
-    packet[7] = 0x00;  /* Fragment offset */
-    packet[8] = 64;    /* TTL */
-    packet[9] = protocol;  /* Protocol */
-    packet[10] = 0x00; /* Header checksum (filled later) */
-    packet[11] = 0x00;
-    
-    /* Source IP */
-    packet[12] = (g_net_iface.ip >> 24) & 0xFF;
-    packet[13] = (g_net_iface.ip >> 16) & 0xFF;
-    packet[14] = (g_net_iface.ip >> 8) & 0xFF;
-    packet[15] = g_net_iface.ip & 0xFF;
-    
-    /* Destination IP */
-    packet[16] = (dest_ip >> 24) & 0xFF;
-    packet[17] = (dest_ip >> 16) & 0xFF;
-    packet[18] = (dest_ip >> 8) & 0xFF;
-    packet[19] = dest_ip & 0xFF;
-    
-    /* Calculate checksum */
-    uint16_t checksum = net_checksum((uint16_t*)packet, 20);
-    packet[10] = (checksum >> 8) & 0xFF;
-    packet[11] = checksum & 0xFF;
-    
-    /* Copy data */
-    int i;
-    for (i = 0; i < len; i++) {
-        packet[20 + i] = data[i];
-    }
-    
-    return eth_send_frame(dest_mac, ETH_TYPE_IP, packet, 20 + len);
-}
-
-/* ============================================================
-   ICMP handling
-   ============================================================ */
-int icmp_send_echo(uint32_t dest_ip)
-{
-    uint8_t icmp_data[8];
-    
-    /* Build ICMP echo request */
-    icmp_data[0] = 8;   /* Type: Echo request */
-    icmp_data[1] = 0;   /* Code */
-    icmp_data[2] = 0;   /* Checksum */
-    icmp_data[3] = 0;   /* Checksum */
-    icmp_data[4] = 0;   /* Identifier */
-    icmp_data[5] = 1;
-    icmp_data[6] = 0;   /* Sequence number */
-    icmp_data[7] = 1;
-    
-    /* Calculate checksum */
-    uint16_t checksum = net_checksum((uint16_t*)icmp_data, 8);
-    icmp_data[2] = (checksum >> 8) & 0xFF;
-    icmp_data[3] = checksum & 0xFF;
-    
-    return ip_send_packet(dest_ip, IP_PROTO_ICMP, icmp_data, 8);
-}
-
-/* ============================================================
-   ICMP receive helper
-   ============================================================ */
-static uint32_t g_last_icmp_src = 0;
-
-int icmp_receive_packet(net_packet_t *packet)
-{
-    net_packet_t eth_pkt;
-    int len = eth_receive_frame(&eth_pkt);
-    if (len <= 0) return -1;
-    if (eth_pkt.type != ETH_TYPE_IP) return -1;
-
-    /* IP header starts after 14 bytes Ethernet header */
-    uint8_t *ip = eth_pkt.data + 14;
-    if ((ip[0] & 0xF0) != 0x40) return -1;
-    if (ip[9] != IP_PROTO_ICMP) return -1;
-
-    /* Source IP */
-    g_last_icmp_src = (ip[12] << 24) | (ip[13] << 16) | (ip[14] << 8) | ip[15];
-
-    uint16_t ip_len = (ip[2] << 8) | ip[3];
-    uint16_t icmp_len = ip_len - 20;
-    if (icmp_len > NET_MAX_PACKET_SIZE) icmp_len = NET_MAX_PACKET_SIZE;
-    memcpy(packet->data, ip + 20, icmp_len);
-    packet->len = icmp_len;
-    return 0;
-}
-
-uint32_t icmp_last_src(void)
-{
-    return g_last_icmp_src;
-}
-
-/* ============================================================
-   Network utilities
-   ============================================================ */
-uint32_t net_aton(const char *ip_str)
-{
-    uint32_t ip = 0;
-    int octet = 0;
-    int i = 0;
-    
-    while (*ip_str && i < 4) {
-        if (*ip_str == '.') {
-            ip = (ip << 8) | octet;
-            octet = 0;
-            i++;
-        } else {
-            octet = octet * 10 + (*ip_str - '0');
-        }
-        ip_str++;
-    }
-    ip = (ip << 8) | octet;
-    
     return ip;
 }
 
-void net_ntoa(uint32_t ip, char *ip_str)
+void net_ntoa(uint32_t ip, char *out)
 {
-    int octet1 = (ip >> 24) & 0xFF;
-    int octet2 = (ip >> 16) & 0xFF;
-    int octet3 = (ip >> 8) & 0xFF;
-    int octet4 = ip & 0xFF;
-    
-    /* Simple conversion */
-    ip_str[0] = (octet1 / 100) + '0';
-    ip_str[1] = ((octet1 % 100) / 10) + '0';
-    ip_str[2] = (octet1 % 10) + '0';
-    ip_str[3] = '.';
-    ip_str[4] = (octet2 / 100) + '0';
-    ip_str[5] = ((octet2 % 100) / 10) + '0';
-    ip_str[6] = (octet2 % 10) + '0';
-    ip_str[7] = '.';
-    ip_str[8] = (octet3 / 100) + '0';
-    ip_str[9] = ((octet3 % 100) / 10) + '0';
-    ip_str[10] = (octet3 % 10) + '0';
-    ip_str[11] = '.';
-    ip_str[12] = (octet4 / 100) + '0';
-    ip_str[13] = ((octet4 % 100) / 10) + '0';
-    ip_str[14] = (octet4 % 10) + '0';
-    ip_str[15] = '\0';
-}
-
-uint16_t net_checksum(uint16_t *data, uint16_t len)
-{
-    uint32_t sum = 0;
-    
-    while (len > 1) {
-        sum += *data++;
-        len -= 2;
+    uint32_t i;
+    for (i = 0u; i < 4u; ++i) {
+        uint32_t v = (ip >> (24u - 8u * i)) & 255u;
+        if (v >= 100u) *out++ = (char)('0' + v / 100u);
+        if (v >= 10u)  *out++ = (char)('0' + v / 10u % 10u);
+        *out++ = (char)('0' + v % 10u);
+        if (i < 3u)    *out++ = '.';
     }
-    
-    if (len > 0) {
-        sum += *(uint8_t*)data;
-    }
-    
-    while (sum >> 16) {
-        sum = (sum & 0xFFFF) + (sum >> 16);
-    }
-    
-    return (uint16_t)(~sum);
+    *out = '\0';
 }

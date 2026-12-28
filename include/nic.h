@@ -18,5 +18,7 @@ typedef struct {
 const nic_info_t *nic_get(void);
 /* Cable state right now: -1 unknown, 0 unplugged, else speed in Mb/s. */
 int nic_link_speed(void);
+/* Lets a supported card use DMA. Returns its I/O base, 0 when there is none. */
+uint16_t nic_enable_dma(void);
 
 #endif

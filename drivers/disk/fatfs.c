@@ -6,6 +6,7 @@
 #include "../../include/fatfs.h"
 #include "../../include/disk/ata.h"
 #include "../../include/string.h"
+#include "../../include/fs_fat32.h"
 
 #define EOC        0x0FFFFFF8u
 #define FAT_LAST   0x0FFFFFFFu
@@ -69,6 +70,8 @@ static int raw_write(uint32_t lba, const uint8_t *b)
         memcpy(g_ram + lba * 512u, b, 512);
         return 0;
     }
+    if (!fat32_is_writable())
+        return -1;
     return ata_write_sector(0, g_vol + lba, b);
 }
 /* many sectors in one disk command (at most 128) */
@@ -90,6 +93,8 @@ static int raw_write_n(uint32_t lba, uint32_t n, const uint8_t *b)
         memcpy(g_ram + lba * 512u, b, n * 512u);
         return 0;
     }
+    if (!fat32_is_writable())
+        return -1;
     return ata_write_sectors(0, g_vol + lba, n, b);
 }
 
@@ -271,25 +276,11 @@ int fatfs_init(void)
     g_hint = 2;
     for (t = 0; t < CACHE_SLOTS; ++t)
         g_tag[t] = 0xFFFFFFFFu;
-    if (ata_read_sector(0, 0, raw) < 0)
+    /* the same volume fat32_init() chose, never "the first FAT32 partition" */
+    g_vol = fat32_volume_start();
+    if (ata_read_sector(0, g_vol, raw) < 0)
         return FATFS_EIO;
     memcpy(&b, raw, sizeof(b));
-    if (!(b.bytes_per_sector == 512 && b.sectors_per_cluster &&
-          b.fat_size && b.type[0] == 'F')) {
-        int i;
-        uint32_t start = 0;
-        for (i = 0; i < 4; ++i) {
-            const uint8_t *e = raw + 446 + i * 16;
-            if (e[4] == 0x0B || e[4] == 0x0C) {
-                memcpy(&start, e + 8, 4);
-                break;
-            }
-        }
-        if (!start || ata_read_sector(0, start, raw) < 0)
-            return FATFS_EINVAL;
-        g_vol = start;
-        memcpy(&b, raw, sizeof(b));
-    }
     if (b.bytes_per_sector != 512 || !b.sectors_per_cluster ||
         b.sectors_per_cluster > 128 || !b.fat_count || b.fat_count > 2 ||
         !b.fat_size || !b.total32 || b.reserved_sectors >= b.total32 ||

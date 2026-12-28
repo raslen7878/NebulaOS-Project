@@ -119,6 +119,9 @@ static int read_sector(uint32_t lba, uint8_t *buffer)
 static int g_writable;
 extern void serial_write_line(const char *);
 
+uint32_t fat32_volume_start(void) { return g_volume_start_sector; }
+int fat32_is_writable(void)       { return g_writable; }
+
 static int write_sector(uint32_t lba, const uint8_t *buffer)
 {
     if (!g_writable)
@@ -326,13 +329,14 @@ static int fat32_mount(int require_nebula)
 
     if (require_nebula && memcmp(g_boot.volume_label, "NEBULA     ", 11) != 0)
         return -2;
-    g_writable = !ata_ahci_active() && (ata_image_active() ||
-                 memcmp(g_boot.volume_label, "NEBULA     ", 11) == 0);
+    g_writable = ata_image_active() ||
+                 memcmp(g_boot.volume_label, "NEBULA     ", 11) == 0;
+    if (g_writable && ata_ahci_active())
+        ata_ahci_allow_writes(partition_start, g_boot.total_sectors_32);
     g_fat32_initialized = 1;
     serial_write_line("[fat32] initialized successfully");
     if (!g_writable)
-        serial_write_line(ata_ahci_active() ? "[fat32] SATA disk: mounted READ-ONLY"
-                                            : "[fat32] volume is not labelled NEBULA: mounted READ-ONLY");
+        serial_write_line("[fat32] volume is not labelled NEBULA: mounted READ-ONLY");
 
     return 0;
 }
@@ -342,7 +346,8 @@ static int fat32_mount(int require_nebula)
    module, drive 0 becomes that image and the mount is tried again. */
 int fat32_init(void)
 {
-    int ret = fat32_mount(0);
+    /* ata_init() may already have made a SATA disk drive 0: then only NEBULA */
+    int ret = fat32_mount(ata_ahci_active());
 
     /* no FAT32 on the IDE disk: look at the SATA disks (AHCI, read only) */
     if (ret != 0 && ata_ahci_count() > 0) {

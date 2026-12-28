@@ -1,9 +1,11 @@
 /*
- *  NebulaOS AHCI (SATA) driver - READ ONLY, polling (no interrupts).
+ *  NebulaOS AHCI (SATA) driver - polling (no interrupts).
  *
  *  Finds AHCI controllers on PCI, hands them over from the BIOS, starts every
  *  port that has a SATA disk, identifies it and reads sectors with READ DMA EXT.
- *  It never writes to a disk: that is intentional until the reads are proven.
+ *  Writes are refused unless they fall inside the window given to
+ *  ahci_allow_writes() (the NEBULA partition), so a file system bug cannot
+ *  reach the rest of the disk.
  */
 
 #include "../../include/disk/ahci.h"
@@ -66,6 +68,8 @@ typedef struct {
 
 static ahci_disk_t g_disk[AHCI_MAX_DISKS];
 static int g_count;
+static int g_win_disk = -1;          /* the only writable range */
+static uint32_t g_win_first, g_win_count;
 static char g_rep[1536];
 static uint32_t g_rep_len;
 
@@ -177,6 +181,8 @@ static int port_setup(int idx, uint32_t p)
 /* one command in slot 0, data through the bounce buffer */
 static int port_cmd(int idx, uint32_t p, uint8_t cmd, uint32_t lba, uint32_t count, uint32_t bytes)
 {
+    int is_write = cmd == 0x35u;
+    uint32_t limit = (cmd == 0x35u || cmd == 0xEAu) ? 300000u : 50000u;
     uint8_t *t = g_ctba[idx];
     volatile uint32_t *hdr = (volatile uint32_t *)(uintptr_t)g_clb[idx];
     uint32_t prd;
@@ -203,17 +209,19 @@ static int port_cmd(int idx, uint32_t p, uint8_t cmd, uint32_t lba, uint32_t cou
     *(uint32_t *)(void *)(t + prd + 8)  = 0;
     *(uint32_t *)(void *)(t + prd + 12) = bytes - 1u;
 
-    hdr[0] = 5u | (1u << 16);                 /* 5 dwords of FIS, 1 PRD entry, read */
+    /* 5 dwords of FIS, a PRD entry when there is data, bit 6 = write */
+    hdr[0] = 5u | (is_write ? (1u << 6) : 0u) | (bytes ? (1u << 16) : 0u);
     hdr[1] = 0;
     hdr[2] = (uint32_t)(uintptr_t)t;
     hdr[3] = 0;
 
-    memset(g_bounce, 0, bytes);
+    if (!is_write && bytes)
+        memset(g_bounce, 0, bytes);
     __sync_synchronize();
     WR(p + PX_IS, 0xFFFFFFFFu);
     WR(p + PX_CI, 1u);
 
-    for (i = 0; i < 50000u; i++) {            /* ~5 s */
+    for (i = 0; i < limit; i++) {             /* ~5 s, ~30 s for writes */
         if ((RD(p + PX_CI) & 1u) == 0)
             break;
         if (RD(p + PX_IS) & IS_TFES)
@@ -405,6 +413,33 @@ int ahci_read(int index, uint32_t lba, uint32_t count, uint8_t *buffer)
         return -1;
     memcpy(buffer, g_bounce, (size_t)count * 512u);
     return 0;
+}
+
+void ahci_allow_writes(int index, uint32_t first, uint32_t count)
+{
+    g_win_disk = index;
+    g_win_first = first;
+    g_win_count = count;
+}
+
+int ahci_write(int index, uint32_t lba, uint32_t count, const uint8_t *buffer)
+{
+    ahci_disk_t *d;
+    if (index < 0 || index >= g_count || !buffer || count == 0 || count > AHCI_BOUNCE_SECS)
+        return -1;
+    d = &g_disk[index];
+    if (lba >= d->info.sectors || count > d->info.sectors - lba)
+        return -1;
+    if (index != g_win_disk || lba < g_win_first ||
+        lba - g_win_first >= g_win_count ||
+        count > g_win_count - (lba - g_win_first)) {
+        serial_write_line("[ahci] write outside the NEBULA partition refused");
+        return -1;
+    }
+    memcpy(g_bounce, buffer, (size_t)count * 512u);
+    if (port_cmd(index, d->port, 0x35u, lba, count, count * 512u) != 0)  /* WRITE DMA EXT */
+        return -1;
+    return port_cmd(index, d->port, 0xEAu, 0, 0, 0);                     /* FLUSH CACHE EXT */
 }
 
 const char *ahci_report(void) { return g_rep; }

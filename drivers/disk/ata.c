@@ -70,7 +70,7 @@ static int g_drive_count = 0;
 static uint8_t *g_img;                 /* start of the module, 0 = none */
 static uint32_t g_img_sectors;
 static int g_use_img;                  /* drive 0 is the image */
-static int g_ahci_sel = -1;            /* drive 0 is this AHCI (SATA) disk, read only */
+static int g_ahci_sel = -1;            /* drive 0 is this AHCI (SATA) disk */
 static ata_drive_info_t g_img_info;
 
 static void ata_image_find(void)
@@ -110,6 +110,10 @@ int ata_image_active(void)    { return g_use_img; }
 /* AHCI disks (SATA, read only): select one as drive 0, or -1 for the IDE disk */
 int ata_ahci_count(void)  { return ahci_disk_count(); }
 int ata_ahci_active(void) { return g_ahci_sel >= 0; }
+void ata_ahci_allow_writes(uint32_t first, uint32_t count)
+{
+    ahci_allow_writes(g_ahci_sel, first, count);
+}
 int ata_ahci_use(int index)
 {
     if (index >= ahci_disk_count())
@@ -121,7 +125,7 @@ int ata_ahci_use(int index)
         (void)ahci_disk_info(index, &inf);
         serial_write("[ata] drive 0 is SATA disk ");
         serial_write(inf.model);
-        serial_write(" (AHCI, read only)\n");
+        serial_write(" (AHCI)\n");
     }
     return 0;
 }
@@ -328,7 +332,7 @@ int ata_write_sectors(uint8_t drive, uint32_t lba, uint32_t count,
         count > 0x10000000u - lba)
         return -1;
     if (drive == 0 && g_ahci_sel >= 0)
-        return -1;                      /* AHCI is read only */
+        return ahci_write(g_ahci_sel, lba, count, buffer);
     if (drive == 0 && g_use_img)
         return ata_image_io(lba, count, (uint8_t *)buffer, 1);
     if (ata_wait_ready() < 0)
@@ -357,7 +361,7 @@ int ata_write_sector(uint8_t drive, uint32_t lba, const uint8_t *buffer)
     if (drive >= 2)
         return -1;
     if (drive == 0 && g_ahci_sel >= 0)
-        return -1;                      /* AHCI is read only */
+        return ahci_write(g_ahci_sel, lba, 1, buffer);
     if (drive == 0 && g_use_img)
         return ata_image_io(lba, 1, (uint8_t *)buffer, 1);
 
@@ -475,7 +479,7 @@ int ata_init(void)
     g_use_img = 0;
     g_ahci_sel = -1;
     ata_image_find();
-    (void)ahci_init();                  /* SATA disks (read only) */
+    (void)ahci_init();                  /* SATA disks */
 
     /* إذا لم نجد قرص، نستخدم قرص افتراضي (للتجربة في QEMU) */
     if (g_drive_count == 0) {

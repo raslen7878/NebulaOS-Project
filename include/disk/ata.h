@@ -43,6 +43,7 @@ int ata_image_use(int on);               /* 1: drive 0 = image, 0: drive 0 = IDE
 /* SATA disks through AHCI (read only): drive 0 can be one of them */
 int ata_ahci_count(void);
 int ata_ahci_active(void);
+void ata_ahci_allow_writes(uint32_t first, uint32_t count); /* active SATA disk */
 int ata_ahci_use(int index);             /* index >= 0: drive 0 = that disk, -1: IDE; -1 result = invalid */
 
 /* تعريف القرص */

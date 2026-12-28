@@ -40,6 +40,9 @@ typedef struct {
 
 /* تهيئة FAT32 */
 int fat32_init(void);
+/* the volume that fat32_init() chose */
+uint32_t fat32_volume_start(void);
+int fat32_is_writable(void);
 
 /* قراءة ملف */
 int fat32_read_file(const char *path, char *buffer, int max_size);

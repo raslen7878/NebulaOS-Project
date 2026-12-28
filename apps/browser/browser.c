@@ -27,7 +27,7 @@ static unsigned char sty[TXT_MAX], lnk[TXT_MAX];
 static char hrefs[LINKS][URL_MAX], url[URL_MAX], edit[URL_MAX];
 static char hist[HIST][URL_MAX];
 static struct { short x, y, w; unsigned char link; } box[BOXES];
-static int len, scroll, lines, nhref, nbox, nhist, editing, cur_link;
+static int scroll, lines, nhref, nbox, nhist, editing, cur_link;
 static char fwd[HIST][URL_MAX], title[64];
 static int nfwd, ntitle, in_title, rows = 1;
 static int win_w = BROWSER_W, win_h = BROWSER_H;
@@ -53,9 +53,11 @@ static void copy_url(char *d, const char *s)
     d[i] = '\0';
 }
 
+static int len;
 #include "css.h"
 
 static unsigned char col[TXT_MAX], fl[TXT_MAX], mark[TXT_MAX];
+static unsigned short ind[TXT_MAX], edge[TXT_MAX];   /* line limits */
 
 static void emit(char c, int s)
 {
@@ -66,11 +68,39 @@ static void emit(char c, int s)
     if (len < TXT_MAX) {
         col[len] = css_now()->color;
         fl[len] = css_now()->fl;
+        ind[len] = (unsigned short)css_now()->ind;
+        edge[len] = (unsigned short)(depth ? ind[len] + css_now()->wide : PAGE_W);
         mark[len] = css_now()->back;
         txt[len] = c;
         lnk[len] = (unsigned char)cur_link;
         sty[len++] = (unsigned char)s;
     }
+}
+
+/* blank lines for px of vertical space; neighbours share the larger one */
+static void space_lines(int px)
+{
+    int want = (px + LINE_H / 2) / LINE_H, have = 0;
+    if (want > 6) want = 6;
+    if (!want || !len) return;
+    while (have < len && txt[len - 1 - have] == '\n') ++have;
+    for (; have <= want && len < TXT_MAX; ++have) {
+        col[len] = fl[len] = mark[len] = ind[len] = lnk[len] = sty[len] = 0;
+        edge[len] = PAGE_W;
+        txt[len++] = '\n';
+    }
+}
+
+static void open_frame(elem_t *e)
+{
+    if (!e->block || e->hide || (!e->own && !e->line) || nfrm >= FRAMES) return;
+    frm[nfrm].a = len;
+    frm[nfrm].b = -1;
+    frm[nfrm].left = (short)(e->ind - e->box[PL]);
+    frm[nfrm].wide = (short)(e->wide + e->box[PL]);
+    frm[nfrm].bg = e->own;
+    frm[nfrm].line = e->line;
+    e->frame = (short)++nfrm;
 }
 
 /* does p start with word w (case-insensitive)? returns its length or 0 */
@@ -305,6 +335,10 @@ static void parse(const char *h)     /* h is NUL-terminated */
                 css_tag(t, close);
                 for (i = 0; i < 10; ++i)
                     if (tag_is(t, blocks[i])) { emit('\n', 0); break; }
+                if (close) space_lines(end_below);
+                else if (i < 10 && css_now()->block && !css_now()->hide)
+                    space_lines(css_now()->box[MT] + css_now()->box[PT]);
+                if (!close && i < 10 && depth) open_frame(&stk[depth - 1]);
                 if (tag_is(t, "h1") || tag_is(t, "h2") || tag_is(t, "h3"))
                     head = !close;
                 if (tag_is(t, "a")) {
@@ -628,6 +662,54 @@ static int line_width(const browser_gfx_t *g, int i, int max)
     return w;
 }
 
+static int top_row[FRAMES], end_row[FRAMES];
+static void no_fill(int x, int y, int w, int h, unsigned c, int a)
+{ (void)x; (void)y; (void)w; (void)h; (void)c; (void)a; }
+static void no_text(int x, int y, const char *s, unsigned c, int b)
+{ (void)x; (void)y; (void)s; (void)c; (void)b; }
+static void no_image(int x, int y, int w, int h, const unsigned char *p,
+                     int iw, int ih, int t, int b)
+{ (void)x; (void)y; (void)w; (void)h; (void)p; (void)iw; (void)ih; (void)t; (void)b; }
+
+/* character i is drawn on this row: grow the frames that hold it */
+static void mark_rows(int i, int row)
+{
+    int k;
+    for (k = 0; k < nfrm; ++k) {
+        if (i < frm[k].a || (frm[k].b >= 0 && i >= frm[k].b)) continue;
+        if (top_row[k] < 0 || row < top_row[k]) top_row[k] = row;
+        if (row > end_row[k]) end_row[k] = row;
+    }
+}
+
+/* the right limit of character i inside a column of width max */
+static int limit(int i, int max) { return edge[i] < max ? edge[i] : max; }
+
+static void paint_frames(const browser_gfx_t *g, int x, int y, int max)
+{
+    int k;
+    for (k = 0; k < nfrm; ++k) {
+        int a = top_row[k] - scroll, b = end_row[k] - scroll + 1;
+        int px, py, w, h;
+        if (a < 0) a = 0;
+        if (b > rows) b = rows;
+        if (top_row[k] < 0 || b <= a) continue;
+        px = x + frm[k].left - 6;
+        w = (frm[k].left + frm[k].wide < max ? frm[k].wide
+                                             : max - frm[k].left) + 12;
+        py = y + a * LINE_H - 4;
+        h = (b - a) * LINE_H + 2;
+        if (frm[k].bg) g->fill(px, py, w, h, pal[frm[k].bg], 255);
+        if (frm[k].line) {
+            unsigned c = pal[frm[k].line];
+            g->fill(px, py, w, 1, c, 255);
+            g->fill(px, py + h - 1, w, 1, c, 255);
+            g->fill(px, py, 1, h, c, 255);
+            g->fill(px + w - 1, py, 1, h, c, 255);
+        }
+    }
+}
+
 void browser_draw(const browser_gfx_t *g, int x, int y, int w, int h)
 {
     int i = 0, cx = 0, line = 0, dark, start = 1, max, left, bar_w, view_h;
@@ -668,6 +750,17 @@ void browser_draw(const browser_gfx_t *g, int x, int y, int w, int h)
         g->fill(x, y + TOP, w, view_h, bg, 255);             /* the page */
     }
 
+    {
+    const browser_gfx_t *real = g;
+    browser_gfx_t quiet = { no_fill, no_text, g->width, no_image };
+    int pass;
+    for (pass = nfrm ? 0 : 1; pass < 2; ++pass) {
+    g = pass ? real : &quiet;
+    if (pass && nfrm) paint_frames(g, x + left, y + TOP + 8, max);
+    i = cx = line = 0;
+    if (!pass)
+        for (start = 0; start < nfrm; ++start) top_row[start] = end_row[start] = -1;
+    start = 1;
     nbox = nfbox = 0;
     while (i < len) {
         char word[64];
@@ -675,9 +768,10 @@ void browser_draw(const browser_gfx_t *g, int x, int y, int w, int h)
         int c = col[i], f = fl[i], bk = mark[i];
 
         if (txt[i] == '\n') { cx = 0; ++line; ++i; start = 1; continue; }
+        if (start) cx = ind[i];
         if (start && s != ST_IMG && (f >> 1)) {
-            int gap = max - line_width(g, i, max);
-            if (gap > 0) cx = (f >> 1) == 1 ? gap / 2 : gap;
+            int gap = limit(i, max) - ind[i] - line_width(g, i, limit(i, max) - ind[i]);
+            if (gap > 0) cx += (f >> 1) == 1 ? gap / 2 : gap;
         }
         start = 0;
         if (txt[i] == ' ') { cx += 6; ++i; continue; }
@@ -687,8 +781,9 @@ void browser_draw(const browser_gfx_t *g, int x, int y, int w, int h)
             ++i;
             if (field[k].type == F_SUBMIT && !*v) v = "Submit";
             fw = field[k].type == F_TEXT ? TEXT_W : g->width(v, 1) + 24;
-            if (fw > max) fw = max;
-            if (cx && cx + fw > max) { cx = 0; ++line; }
+            if (fw > limit(i - 1, max) - ind[i - 1]) fw = limit(i - 1, max) - ind[i - 1];
+            if (cx > ind[i - 1] && cx + fw > limit(i - 1, max)) { cx = ind[i - 1]; ++line; }
+            if (!pass) mark_rows(i - 1, line);
             if (line >= scroll && line - scroll < rows) {
                 int px = x + left + cx,
                     py = y + TOP + 8 + (line - scroll) * LINE_H;
@@ -714,26 +809,30 @@ void browser_draw(const browser_gfx_t *g, int x, int y, int w, int h)
         if (s == ST_IMG) {
             const image_t *m = &img[l - 1];
             int iw, ih, tall, top;
+            int in = ind[i];
             ++i;
             cx = 0;
             if (!m->rgba) {
                 if (line >= scroll && line - scroll < rows)
-                    g->text(x + left, y + TOP + 8 + (line - scroll) * LINE_H,
+                    g->text(x + left + in, y + TOP + 8 + (line - scroll) * LINE_H,
                             "[image]", 0x8a849c, 0);
+                if (!pass) mark_rows(i - 1, line);
                 ++line;
                 continue;
             }
             iw = (int)m->w;
             ih = (int)m->h;
-            if (iw > max) { ih = ih * max / iw; iw = max; }
+            int room = limit(i - 1, max) - in;
+            if (iw > room) { ih = ih * room / iw; iw = room; }
             if (ih > 440) { iw = iw * 440 / ih; ih = 440; }
             if (iw < 1) iw = 1;
             if (ih < 1) ih = 1;
             tall = (ih + LINE_H - 1) / LINE_H;
             top = y + TOP + 8 + (line - scroll) * LINE_H;
             if (line + tall > scroll && line - scroll < rows)
-                g->image(x + left, top, iw, ih, m->rgba, (int)m->w, (int)m->h,
+                g->image(x + left + in, top, iw, ih, m->rgba, (int)m->w, (int)m->h,
                          y + TOP, y + h - STATUS);
+            if (!pass) { mark_rows(i - 1, line); mark_rows(i - 1, line + tall - 1); }
             line += tall;
             continue;
         }
@@ -743,14 +842,16 @@ void browser_draw(const browser_gfx_t *g, int x, int y, int w, int h)
             word[n++] = txt[i++];
         word[n] = '\0';
         ww = g->width(word, bold);
-        if (cx && cx + ww > max) {
-            cx = 0;
+        if (cx > ind[i - n] && cx + ww > limit(i - n, max)) {
+            cx = ind[i - n];
             ++line;
             if (f >> 1) {                       /* align the wrapped line too */
-                int gap = max - line_width(g, i - n, max);
-                if (gap > 0) cx = (f >> 1) == 1 ? gap / 2 : gap;
+                int gap = limit(i - n, max) - cx -
+                          line_width(g, i - n, limit(i - n, max) - cx);
+                if (gap > 0) cx += (f >> 1) == 1 ? gap / 2 : gap;
             }
         }
+        if (!pass) mark_rows(i - n, line);
         if (line >= scroll && line - scroll < rows && ww <= max) {
             int px = x + left + cx, py = y + TOP + 8 + (line - scroll) * LINE_H;
             unsigned ink = c ? pal[c] :
@@ -768,6 +869,9 @@ void browser_draw(const browser_gfx_t *g, int x, int y, int w, int h)
             }
         }
         cx += ww;
+    }
+    }
+    g = real;
     }
     lines = line;
 

@@ -5,6 +5,7 @@
  *  يدمج الواجهة مع VT terminal و keyboard driver
  */
 
+#include "../include/pci.h"
 #include "../include/types.h"
 #include "../include/vgacon.h"
 #include "../include/vt.h"
@@ -470,6 +471,9 @@ if (nvidia_fb_init() == 0) {
     serial_write_line("[nebula] user runtime ready");
 
     /* 7. Minimal desktop layout for early UI test */
+    pci_scan();
+    pci_dump();
+
     dbg("F: xhci_probe");
     (void)xhci_probe();
     (void)hda_init();

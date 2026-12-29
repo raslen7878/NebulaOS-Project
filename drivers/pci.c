@@ -3,6 +3,7 @@
 #include "../include/io.h"
 #include "../include/serial.h"
 #include "../include/hda.h"
+#include "../include/xhci.h"
 
 static pci_device_t devices[PCI_MAX_DEVICES];
 static int count;
@@ -96,6 +97,7 @@ typedef struct {
 } pci_driver_t;
 
 static const pci_driver_t drivers[] = {
+    { 0x0C, 0x03, "usb", xhci_probe }, /* handles EHCI and xHCI itself */
     { 0x04, 0x03, "hda", hda_init },
 };
 

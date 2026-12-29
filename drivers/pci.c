@@ -2,6 +2,7 @@
 #include "../include/pci.h"
 #include "../include/io.h"
 #include "../include/serial.h"
+#include "../include/hda.h"
 
 static pci_device_t devices[PCI_MAX_DEVICES];
 static int count;
@@ -84,5 +85,39 @@ void pci_dump(void)
         serial_write_hex(((uint32_t)d->class_code << 16) |
                          (d->subclass << 8) | d->prog_if);
         serial_write("\n");
+    }
+}
+
+/* ---- Matching: one line per driver ---- */
+typedef struct {
+    uint8_t class_code, subclass;
+    const char *name;
+    int (*init)(void);          /* 0 = ok */
+} pci_driver_t;
+
+static const pci_driver_t drivers[] = {
+    { 0x04, 0x03, "hda", hda_init },
+};
+
+void pci_match(void)
+{
+    for (unsigned n = 0; n < sizeof(drivers) / sizeof(drivers[0]); n++) {
+        const pci_driver_t *drv = &drivers[n];
+        int i = 0;
+        while (i < count && (devices[i].class_code != drv->class_code ||
+                             devices[i].subclass != drv->subclass))
+            i++;
+
+        serial_write("[match] ");
+        serial_write(drv->name);
+        if (i == count) {
+            serial_write(": no device, skipped\n");
+            continue;
+        }
+        serial_write(": probing\n");
+        int rc = drv->init();               /* called once, even with 2 cards */
+        serial_write("[match] ");
+        serial_write(drv->name);
+        serial_write(rc ? ": init failed, boot continues\n" : ": ok\n");
     }
 }

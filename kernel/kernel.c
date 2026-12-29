@@ -476,7 +476,7 @@ if (nvidia_fb_init() == 0) {
 
     dbg("F: xhci_probe");
     (void)xhci_probe();
-    (void)hda_init();
+          pci_match();
 
     dbg("G: mouse_init");
     mouse_init();

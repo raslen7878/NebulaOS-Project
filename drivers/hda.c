@@ -211,11 +211,14 @@ static int setup_codec(uint32_t cad)
 
 static void hda_tick(uint32_t ticks);
 
+/* قبل int hda_init(void) */
+static int g_bdf = -1;
+int hda_claimed_bdf(void) { return g_bdf; }
+
 int hda_init(void)
 {
     uint32_t bdf, id, bar, i;
     uint16_t codecs;
-
     if (find_controller(&bdf) != 0) {
         serial_write_line("[hda] no HD Audio controller");
         return -1;
@@ -274,6 +277,8 @@ int hda_init(void)
         serial_write_line("[hda] no codec answered");
         return -1;
     }
+
+g_bdf = (int)bdf;
     pit_register_callback(hda_tick);
     serial_write_line("[hda] ready");
     return 0;

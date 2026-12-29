@@ -2,6 +2,7 @@
 #define NEBULA_HDA_H
 #include "types.h"
 enum { HDA_IDLE, HDA_PLAYING, HDA_PAUSED };
+int hda_claimed_bdf(void);
 int hda_init(void);   /* 0 = controller out of reset and an output path found */
 int hda_start(uint32_t rate, const void *pcm, uint32_t data_bytes, uint32_t tail_bytes);
 void hda_pause(void);

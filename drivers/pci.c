@@ -101,6 +101,9 @@ static const pci_driver_t drivers[] = {
     { 0x04, 0x03, "hda", hda_init },
 };
 
+/* 0 = no device, 1 = ok, 2 = init failed */
+static uint8_t state[sizeof(drivers) / sizeof(drivers[0])];
+
 void pci_match(void)
 {
     for (unsigned n = 0; n < sizeof(drivers) / sizeof(drivers[0]); n++) {
@@ -118,8 +121,70 @@ void pci_match(void)
         }
         serial_write(": probing\n");
         int rc = drv->init();               /* called once, even with 2 cards */
+        state[n] = rc ? 2 : 1;
         serial_write("[match] ");
         serial_write(drv->name);
         serial_write(rc ? ": init failed, boot continues\n" : ": ok\n");
     }
+}
+
+/* ---- Text report for the lspci command ---- */
+static char report[4096];
+static unsigned rlen;
+
+static void put(const char *s)
+{
+    while (*s && rlen < sizeof(report) - 1)
+        report[rlen++] = *s++;
+    report[rlen] = '\0';
+}
+
+static void put_hex(uint32_t v, int digits)
+{
+    char c[2] = { 0, 0 };
+    while (digits--) {
+        c[0] = "0123456789abcdef"[(v >> (digits * 4)) & 0xF];
+        put(c);
+    }
+}
+
+/* Status of this device itself, not of its whole class */
+static const char *device_status(const pci_device_t *d, uint8_t st)
+{
+    if (d->class_code == 0x04) {        /* HD Audio drives one card only */
+        int bdf = (d->bus << 8) | (d->dev << 3) | d->fn;
+        if (hda_claimed_bdf() == bdf)
+            return "ok";
+        return hda_claimed_bdf() < 0 ? "failed" : "not used";
+    }
+    if (d->prog_if == 0x30)             /* xHCI */
+        return st == 1 ? "ok" : "failed";
+    if (d->prog_if == 0x20)             /* EHCI: the driver only reads its ports */
+        return "ports only";
+    return "not supported";
+}
+
+const char *pci_report(void)
+{
+    rlen = 0;
+    report[0] = '\0';
+    put("bus:dev.fn vendor:device class driver\n");
+    for (int i = 0; i < count; i++) {
+        const pci_device_t *d = &devices[i];
+        put_hex(d->bus, 2); put(":"); put_hex(d->dev, 2); put("."); put_hex(d->fn, 1);
+        put(" "); put_hex(d->vendor_id, 4); put(":"); put_hex(d->device_id, 4);
+        put(" "); put_hex(d->class_code, 2); put_hex(d->subclass, 2);
+
+        unsigned n, total = sizeof(drivers) / sizeof(drivers[0]);
+        for (n = 0; n < total; n++)
+            if (d->class_code == drivers[n].class_code && d->subclass == drivers[n].subclass)
+                break;
+        if (n == total) {
+            put(" -\n");                    /* not in the match table */
+            continue;
+        }
+        put(" "); put(drivers[n].name); put(" "); put(device_status(d, state[n]));
+        put("\n");
+    }
+    return report;
 }

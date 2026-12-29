@@ -14,6 +14,7 @@ typedef struct {
 void pci_scan(void);
 void pci_dump(void);
 void pci_match(void);
+const char *pci_report(void);
 int  pci_count(void);
 const pci_device_t *pci_get(int index);
 uint32_t pci_read(uint8_t bus, uint8_t dev, uint8_t fn, uint8_t off);

@@ -712,7 +712,7 @@ static int shell_write_file(const char *path, const char *data, int append)
 static const char *const g_builtin_names[] = {
     "echo", "help", "clear", "ls", "cd", "pwd", "cat", "mkdir", "touch", "write",
     "rm", "cp", "mv", "whoami", "id", "login", "logout", "su", "useradd",
-    "groupadd", "groups", "ping", "diskinfo", "diskls", "uptime", "usb", "sata",
+    "groupadd", "groups", "ping", "diskinfo", "diskls", "uptime", "usb", "sata", "lspci",
     "schedtest", "reboot", "shutdown", "play", "stop", "pause", "resume", "player", 0
 };
 
@@ -937,6 +937,7 @@ static int shell_dispatch(shell_cmd_t *cmd)
     if (strcmp(cmd->cmd, "diskinfo") == 0) return cmd_diskinfo(cmd->argc, cmd->args);
     if (strcmp(cmd->cmd, "diskls") == 0) return cmd_diskls(cmd->argc, cmd->args);
     if (strcmp(cmd->cmd, "uptime") == 0) return cmd_uptime(cmd->argc, cmd->args);
+    if (strcmp(cmd->cmd, "lspci") == 0) { extern const char *pci_report(void); vgacon_print(pci_report()); return 0; }
     if (strcmp(cmd->cmd, "sata") == 0) { extern const char *ahci_report(void); vgacon_print(ahci_report()); return 0; }
     if (strcmp(cmd->cmd, "usb") == 0) { extern const char *xhci_get_log(void); vgacon_print(xhci_get_log()); return 0; }
     if (strcmp(cmd->cmd, "play") == 0) {

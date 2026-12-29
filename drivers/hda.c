@@ -67,11 +67,68 @@ static int wait_crst(uint32_t want)
     return -1;
 }
 
+/* ---- CORB/RIRB: the standard command rings, used when ICOI/ICII gives nothing ---- */
+static uint32_t g_corb[256] __attribute__((aligned(1024)));
+static volatile uint32_t g_rirb[512] __attribute__((aligned(2048)));   /* {answer, flags} */
+static uint32_t g_rirb_rp;
+static int g_use_rings;
+
+#define REG8(o)  (*(volatile uint8_t  *)(g_regs + (o)))
+#define REG16(o) (*(volatile uint16_t *)(g_regs + (o)))
+
+static void rings_start(void)
+{
+    uint32_t i;
+
+    REG8(0x4C) = 0; REG8(0x5C) = 0;             /* stop both DMA engines */
+    for (i = 0; i < 1000u && ((REG8(0x4C) | REG8(0x5C)) & 2u); i++)
+        delay_us(1);
+    wr32(0x40, (uint32_t)g_corb); wr32(0x44, 0);
+    wr32(0x50, (uint32_t)g_rirb); wr32(0x54, 0);
+    REG8(0x4E) = 2; REG8(0x5E) = 2;             /* 256 entries */
+
+    REG16(0x4A) = 0x8000;                       /* reset CORB read pointer */
+    for (i = 0; i < 1000u && !(REG16(0x4A) & 0x8000u); i++)
+        delay_us(1);
+    REG16(0x4A) = 0;
+    for (i = 0; i < 1000u && (REG16(0x4A) & 0x8000u); i++)
+        delay_us(1);
+    REG16(0x48) = 0;
+    REG16(0x58) = 0x8000;                       /* reset RIRB write pointer */
+    REG16(0x5A) = 1;
+    g_rirb_rp = 0;
+    REG8(0x4C) = 2; REG8(0x5C) = 2;             /* run */
+}
+
+static int codec_ring(uint32_t cmd, uint32_t *answer)
+{
+    uint32_t i, wp = (REG16(0x48) + 1u) & 0xFFu;
+
+    g_corb[wp] = cmd;
+    __asm__ volatile("" ::: "memory");
+    REG16(0x48) = (uint16_t)wp;
+    for (i = 0; i < 2000u; i++) {
+        while (g_rirb_rp != (REG16(0x58) & 0xFFu)) {
+            g_rirb_rp = (g_rirb_rp + 1u) & 0xFFu;
+            REG8(0x5D) = 0x05;                  /* clear RIRB status */
+            if (!(g_rirb[g_rirb_rp * 2u + 1u] & 0x10u)) {   /* skip unsolicited */
+                *answer = g_rirb[g_rirb_rp * 2u];
+                return 0;
+            }
+        }
+        delay_us(1);
+    }
+    return -1;
+}
+
 /* One command, one answer. verb = 12-bit verb id, data = 8-bit payload. */
 static int codec_command(uint32_t cad, uint32_t nid, uint32_t verb, uint32_t data,
                          uint32_t *answer)
 {
     uint32_t i;
+
+    if (g_use_rings)
+        return codec_ring((cad << 28) | (nid << 20) | (verb << 8) | data, answer);
 
     for (i = 0; (rd16(HDA_ICIS) & 1u) && i < 1000u; i++)
         delay_us(1);
@@ -211,14 +268,14 @@ static int setup_codec(uint32_t cad)
 
 static void hda_tick(uint32_t ticks);
 
-/* قبل int hda_init(void) */
 static int g_bdf = -1;
-int hda_claimed_bdf(void) { return g_bdf; }
+int hda_claimed_bdf(void) { return g_bdf; }   /* -1: none */
 
 int hda_init(void)
 {
     uint32_t bdf, id, bar, i;
     uint16_t codecs;
+
     if (find_controller(&bdf) != 0) {
         serial_write_line("[hda] no HD Audio controller");
         return -1;
@@ -259,6 +316,11 @@ int hda_init(void)
             serial_write("[hda] codec at address "); serial_write_dec(i);
             serial_write_line("");
             /* Get Parameter (0xF00), parameter 0 = vendor id, root node 0 */
+            if (!g_use_rings && (codec_command(i, 0, 0xF00, 0x00, &id) != 0 || !id)) {
+                serial_write_line("[hda]   immediate command failed, trying CORB/RIRB");
+                rings_start();
+                g_use_rings = 1;
+            }
             if (codec_command(i, 0, 0xF00, 0x00, &id) == 0) {
                 serial_write("[hda]   vendor id "); serial_write_hex(id);
                 serial_write_line("");
@@ -277,8 +339,7 @@ int hda_init(void)
         serial_write_line("[hda] no codec answered");
         return -1;
     }
-
-g_bdf = (int)bdf;
+    g_bdf = (int)bdf;
     pit_register_callback(hda_tick);
     serial_write_line("[hda] ready");
     return 0;

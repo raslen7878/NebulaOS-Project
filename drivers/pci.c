@@ -3,7 +3,9 @@
 #include "../include/io.h"
 #include "../include/serial.h"
 #include "../include/hda.h"
+#include "../include/nvme.h"
 #include "../include/xhci.h"
+#include "../include/disk/ahci.h"
 
 static pci_device_t devices[PCI_MAX_DEVICES];
 static int count;
@@ -99,6 +101,7 @@ typedef struct {
 static const pci_driver_t drivers[] = {
     { 0x0C, 0x03, "usb", xhci_probe }, /* handles EHCI and xHCI itself */
     { 0x04, 0x03, "hda", hda_init },
+    { 0x01, 0x08, "nvme", nvme_init },
 };
 
 /* 0 = no device, 1 = ok, 2 = init failed */
@@ -157,6 +160,8 @@ static const char *device_status(const pci_device_t *d, uint8_t st)
             return "ok";
         return hda_claimed_bdf() < 0 ? "failed" : "not used";
     }
+    if (d->class_code == 0x01)          /* NVMe */
+        return st == 1 ? "ok" : "failed";
     if (d->prog_if == 0x30)             /* xHCI */
         return st == 1 ? "ok" : "failed";
     if (d->prog_if == 0x20)             /* EHCI: the driver only reads its ports */
@@ -179,6 +184,11 @@ const char *pci_report(void)
         for (n = 0; n < total; n++)
             if (d->class_code == drivers[n].class_code && d->subclass == drivers[n].subclass)
                 break;
+        /* AHCI is started earlier by ata.c, so only report it here */
+        if (d->class_code == 0x01 && d->subclass == 0x06 && d->prog_if == 0x01) {
+            put(ahci_disk_count() > 0 ? " ahci ok\n" : " ahci no disk\n");
+            continue;
+        }
         if (n == total) {
             put(" -\n");                    /* not in the match table */
             continue;

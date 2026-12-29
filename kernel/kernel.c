@@ -255,6 +255,7 @@ static const char *boot_messages[] = {
    ============================================================ */
 void kernel_main(void)
 {
+{ extern void hw_capture_boot_info(void); hw_capture_boot_info(); }
     int i;
 
     dbg("S0: kernel_main start");

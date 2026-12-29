@@ -92,8 +92,11 @@ static uint32_t g_low_pt[KPT_COUNT][1024] __attribute__((aligned(4096)));
 
 /* Split the first 4 MB pages into 4 KB pages and make kernel code read only.
  * CR0.WP makes the missing RW bit apply to ring 0 too. */
+extern uint8_t boot_guard[];           /* page under the boot stack */
+
 static int protect_kernel_image(void)
 {
+    uint32_t guard = (uint32_t)boot_guard;
     uint32_t i, addr, start = (uint32_t)__ro_start, end = (uint32_t)__ro_end;
 
     if (end > KPT_COUNT * 0x400000u)
@@ -103,6 +106,10 @@ static int protect_kernel_image(void)
         g_low_pt[i / 1024][i % 1024] = addr | PDE_P |
             ((addr >= start && addr < end) ? 0 : PDE_RW);
     }
+    /* Not present: a stack overflow faults here instead of corrupting memory,
+     * and the double-fault task reports it. */
+    if (guard < KPT_COUNT * 0x400000u)
+        g_low_pt[guard >> 22][(guard >> 12) & 1023u] = 0;
     for (i = 0; i < KPT_COUNT; i++)
         g_kernel_pd[i] = (uint32_t)g_low_pt[i] | PDE_P | PDE_RW;
     return 0;

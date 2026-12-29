@@ -152,8 +152,17 @@ static void screen_render(void)
 }
 
 /* ---- helpers --------------------------------------------------------------- */
+extern uint8_t boot_guard[];
+
+static int in_stack_guard(uint32_t p)
+{
+    return p >= (uint32_t)boot_guard && p < (uint32_t)boot_guard + 4096u;
+}
+
 static int plausible_stack_ptr(uint32_t p)
 {
+    if (in_stack_guard(p))         /* unmapped: reading it would fault again */
+        return 0;
     /* No paging yet: anything between 1 MB and 1 GB, word aligned. */
     return (p & 3u) == 0 && p >= 0x100000u && p < 0x40000000u;
 }
@@ -378,8 +387,13 @@ void panic_double_fault(void)
     line_flush();
     put_str("EXCEPTION 8: DOUBLE FAULT");
     line_flush();
-    put_str("A FAULT OCCURRED WHILE HANDLING ANOTHER FAULT");
-    line_flush();
+    {
+        uint32_t cr2;
+        __asm__ volatile("mov %%cr2, %0" : "=r"(cr2));
+        put_str(in_stack_guard(cr2) ? "KERNEL STACK OVERFLOW (GUARD PAGE HIT)"
+                : "A FAULT OCCURRED WHILE HANDLING ANOTHER FAULT");
+        line_flush();
+    }
     kv("EIP", t->eip); put_str("  "); kv("CS", t->cs); put_str("  ");
     kv("EFLAGS", t->eflags);
     line_flush();

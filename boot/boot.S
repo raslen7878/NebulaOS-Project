@@ -80,6 +80,7 @@ _start:
  */
 .section .bss, "aw", @nobits
 .align 4096
+.global boot_guard
 boot_guard:
     .skip 4096
 .global boot_stack_bottom

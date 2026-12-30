@@ -27,5 +27,8 @@
 #include "nebula/ui/filedialog.h"
 #include "nebula/timer.h"
 #include "nebula/app.h"
+#include "nebula/ui/textarea.h"
+#include "nebula/ui/menu.h"
+#include "nebula/notify.h"
 
 #endif

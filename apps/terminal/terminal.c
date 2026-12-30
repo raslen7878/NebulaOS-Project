@@ -403,8 +403,35 @@ static void term_stop_job(void)
     process_kill(g_job_pid, 9);
     (void)process_wait_status(g_job_pid, &status, 0);
     g_job_pid = 0;
+    g_input_length = 0u;
+    g_input[0] = '\0';
     (void)term_drain_job_output();
     uconsole_flush();
+}
+
+/* A key typed while a program runs: line editing here, the program gets the
+ * whole line on Enter. Ctrl+D on an empty line means end of input. */
+static void term_job_key(char key)
+{
+    g_scroll = 0u;
+    if (key == '\n' || key == '\r') {
+        (void)term_drain_job_output();      /* prompt first, then the echo */
+        term_append(g_input);
+        term_append("\n");
+        g_input[g_input_length] = '\n';
+        (void)uconsole_input_push(g_input, g_input_length + 1u);
+        g_input_length = 0u;
+        g_input[0] = '\0';
+    } else if (key == 0x04) {
+        if (!g_input_length)
+            uconsole_input_eof();
+    } else if ((key == '\b' || key == 0x7F) && g_input_length) {
+        g_input[--g_input_length] = '\0';
+    } else if (key >= 0x20 && key <= 0x7E &&
+               g_input_length < TERM_INPUT_MAX - 2u) {   /* room for \n */
+        g_input[g_input_length++] = key;
+        g_input[g_input_length] = '\0';
+    }
 }
 
 static void term_run_command(void)
@@ -534,6 +561,8 @@ int terminal_app_tick(uint32_t now_ms)
         if (process_wait_status(g_job_pid, &status, WNOHANG) == g_job_pid) {
             (void)term_drain_job_output();
             g_job_pid = 0;
+            g_input_length = 0u;            /* unsent input is dropped */
+            g_input[0] = '\0';
             term_job_finished(status);
             redraw = 1;
         }
@@ -563,8 +592,9 @@ void terminal_app_handle_key(char key)
         g_scroll = 0u;
         return;
     }
-    if (g_job_pid && key != 0x15 && key != 0x04 && key != 0x1B && key != 0x0C) {
-        g_dirty = 0;                    /* no input to programs yet: keys wait */
+    if (g_job_pid && key != 0x15 && key != 0x1B && key != 0x0C &&
+        !(key == 0x04 && g_scroll)) {   /* typing goes to the program */
+        term_job_key(key);
         return;
     }
     if (key == 0x15) {            /* Ctrl+U: للفوق */
@@ -903,7 +933,7 @@ void terminal_app_draw(void)
     framebuffer_fill_rect(x + 1u, y + h - 28u, w - 2u, 27u, TERM_TITLE);
     term_draw_text(x + 18u, y + h - 22u,
                    g_job_pid
-                       ? "Program running   Ctrl+C Stop   Ctrl+U/D Scroll   Esc Close (stops it)"
+                       ? "Program running   Enter Send   Ctrl+D End input   Ctrl+C Stop"
                        : "Enter Run   Ctrl+P/N History   Ctrl+U/D Scroll   Ctrl+L Clear   Esc Close",
                    w - 36u, TERM_MUTED);
 }

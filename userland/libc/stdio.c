@@ -127,3 +127,32 @@ int putchar(int c)
 }
 
 int puts(const char *s) { return printf("%s\n", s) < 0 ? -1 : 0; }
+
+int getchar(void)
+{
+    static char buf[128];
+    static int len, pos;
+
+    if (pos == len) {
+        len = read(0, buf, sizeof(buf));
+        pos = 0;
+        if (len <= 0) {
+            len = 0;
+            return EOF;
+        }
+    }
+    return (unsigned char)buf[pos++];
+}
+
+char *readline(char *out, int size)
+{
+    int c, n = 0;
+
+    if (size <= 0)
+        return NULL;
+    while ((c = getchar()) != EOF && c != '\n')
+        if (n < size - 1)
+            out[n++] = (char)c;         /* the rest of a long line is dropped */
+    out[n] = '\0';
+    return c == EOF && !n ? NULL : out;
+}

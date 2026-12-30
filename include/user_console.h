@@ -25,4 +25,14 @@ uint32_t uconsole_write(const char *buf, uint32_t count);
 uint32_t uconsole_read(char *dst, uint32_t max);
 void     uconsole_flush(void);                      /* forget pending output */
 
+/* ---- keyboard input (fd 0) of console programs ---- */
+#define UCONSOLE_INPUT 512u
+
+/* Terminal side. push returns how many bytes fit. */
+uint32_t uconsole_input_push(const char *buf, uint32_t count);
+void     uconsole_input_eof(void);                  /* Ctrl+D */
+/* Syscall side, called with interrupts off: sleeps until there is input.
+ * Returns up to max bytes (never past a newline), or 0 on end of input. */
+uint32_t uconsole_input_read(int slot, char *dst, uint32_t max);
+
 #endif

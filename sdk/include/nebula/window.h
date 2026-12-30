@@ -30,6 +30,16 @@ typedef void (*nebula_window_draw_t)(int x, int y, unsigned w, unsigned h);
 typedef void (*nebula_window_click_t)(int x, int y);
 typedef void (*nebula_window_key_t)(char key);
 
+/* request() is asked when the user clicks X or presses Esc. Return false to
+ * keep the window open, for example while a confirm dialog is up, and call
+ * window_destroy() later (that one does not ask). Shutdown does not ask. */
+typedef nebula_bool (*nebula_window_request_t)(void *userdata);
+nebula_bool window_set_close_request_handler(nebula_window_t *window,
+                                             nebula_window_request_t request,
+                                             void *userdata);
+/* for the desktop: by window manager id */
+int window_may_close(nebula_u32 window_id);
+
 /* close(userdata) runs once when the window is gone (X, Esc or
  * window_destroy). Stop timers and save your data there. The window and its
  * widgets no longer exist: do not use them. */
@@ -43,7 +53,9 @@ void window_poll_closed(void);
  * measured from the top left of the window, like widget positions. A press
  * is followed by DRAG events while the button is held (also outside the
  * window) and then one UP. There are no hover events. */
-enum { NB_MOUSE_DOWN = 1, NB_MOUSE_DRAG = 2, NB_MOUSE_UP = 3 };
+/* NB_MOUSE_RIGHT: a single event for a right click. */
+enum { NB_MOUSE_DOWN = 1, NB_MOUSE_DRAG = 2, NB_MOUSE_UP = 3,
+       NB_MOUSE_RIGHT = 4 };
 typedef void (*nebula_window_mouse_t)(int event, int x, int y, void *userdata);
 nebula_bool window_set_mouse_handler(nebula_window_t *window,
                                      nebula_window_mouse_t mouse, void *userdata);

@@ -134,6 +134,22 @@ static int sys_read(uint32_t fd, uint32_t buf, uint32_t count, uint32_t a3, uint
 {
     (void)a3; (void)a4;
 
+    if (fd == 0) {
+        /* keyboard: only programs started from the GUI terminal have one,
+           the others see end of input */
+        static char line[128];
+        uint32_t n;
+        if (!caller_is_user() || !uconsole_is(g_current_process) || !count)
+            return 0;
+        if (count > sizeof(line))
+            count = sizeof(line);
+        if (!user_buf_ok(buf, count, 1))
+            return -1;
+        n = uconsole_input_read(g_current_process, line, count);
+        if (n && copy_to_user(buf, line, n) < 0)
+            return -1;
+        return (int)n;
+    }
     if (fd < UFILE_FIRST_FD)
         return 0;
     if (!caller_is_user())

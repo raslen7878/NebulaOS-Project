@@ -1,3 +1,8 @@
+#include "../../include/nebula/ui/textarea.h"
+#include "../../include/nebula/ui/menu.h"
+
+/* a click the popup menu used must not reach the mouse handler too */
+static int g_menu_took_click;
 #include "../../include/nebula/window.h"
 #include "ui/button_internal.h"
 #include "ui/input_internal.h"
@@ -20,6 +25,8 @@ struct nebula_window {
     void *mouse_userdata;
     nebula_window_close_t close;
     void *close_userdata;
+    nebula_window_request_t request;
+    void *request_userdata;
 };
 
 static struct nebula_window g_windows[WINDOW_MANAGER_MAX_WINDOWS];
@@ -80,6 +87,8 @@ static void release_closed(void)
             ui_panel_release_window(&g_windows[i]);
             ui_image_release_window(&g_windows[i]);
             ui_choice_release_window(&g_windows[i]);
+            ui_textarea_release_window(&g_windows[i]);
+            ui_menu_release_window(&g_windows[i]);
             g_windows[i].active = 0;
             notify_closed(&g_windows[i]);
         }
@@ -127,6 +136,10 @@ int window_mouse_event(nebula_u32 type, int event, int screen_x, int screen_y)
 {
     nebula_u32 i;
     wm_rect_t rect;
+    if (event == NB_MOUSE_DOWN && g_menu_took_click) {
+        g_menu_took_click = 0;
+        return 0;
+    }
     for (i = 0u; i < WINDOW_MANAGER_MAX_WINDOWS; ++i)
         if (g_windows[i].active && g_windows[i].type == type &&
             g_windows[i].mouse &&
@@ -172,7 +185,9 @@ void window_draw_widgets(nebula_u32 type)
             ui_checkbox_draw_window(&g_windows[i]);
             ui_switch_draw_window(&g_windows[i]);
             ui_slider_draw_window(&g_windows[i]);
+            ui_textarea_draw_window(&g_windows[i]);
             ui_choice_draw_window(&g_windows[i]);
+            ui_menu_draw_window(&g_windows[i]);      /* on top of everything */
         }
 }
 
@@ -182,7 +197,10 @@ void window_click_widgets(nebula_u32 type, int x, int y)
     for (i = 0u; i < WINDOW_MANAGER_MAX_WINDOWS; ++i)
         if (g_windows[i].active && g_windows[i].type == type) {
             /* first: an open dropdown covers the widgets under it */
+            g_menu_took_click = ui_menu_click_window(&g_windows[i], x, y);
+            if (g_menu_took_click) return;
             if (ui_choice_click_window(&g_windows[i], x, y)) return;
+            ui_textarea_click_window(&g_windows[i], x, y);
             ui_input_click_window(&g_windows[i], x, y);
             ui_checkbox_click_window(&g_windows[i], x, y);
             ui_switch_click_window(&g_windows[i], x, y);
@@ -196,8 +214,11 @@ int window_key_widgets(nebula_u32 type, char key)
 {
     nebula_u32 i;
     for (i = 0u; i < WINDOW_MANAGER_MAX_WINDOWS; ++i)
-        if (g_windows[i].active && g_windows[i].type == type)
-            return ui_input_key_window(&g_windows[i], key);
+        if (g_windows[i].active && g_windows[i].type == type) {
+            if (ui_menu_key_window(&g_windows[i], key)) return 1;
+            return ui_textarea_key_window(&g_windows[i], key) ||
+                   ui_input_key_window(&g_windows[i], key);
+        }
     return 0;
 }
 
@@ -218,6 +239,27 @@ int window_drag_widgets(int x, int y)
 {
     (void)y;                    /* sliders are horizontal */
     return ui_slider_drag(x);
+}
+
+nebula_bool window_set_close_request_handler(nebula_window_t *window,
+                                             nebula_window_request_t request,
+                                             void *userdata)
+{
+    struct nebula_window *entry = find_window(window);
+    if (!entry) return NEBULA_FALSE;
+    entry->request = request;
+    entry->request_userdata = userdata;
+    return NEBULA_TRUE;
+}
+
+int window_may_close(nebula_u32 window_id)
+{
+    nebula_u32 i;
+    for (i = 0u; i < WINDOW_MANAGER_MAX_WINDOWS; ++i)
+        if (g_windows[i].active && g_windows[i].id == window_id &&
+            g_windows[i].request)
+            return g_windows[i].request(g_windows[i].request_userdata) != 0;
+    return 1;
 }
 
 nebula_window_t *window_create(const char *title,
@@ -242,6 +284,8 @@ nebula_window_t *window_create(const char *title,
     g_windows[i].mouse_userdata = 0;
     g_windows[i].close = 0;
     g_windows[i].close_userdata = 0;
+    g_windows[i].request = 0;
+    g_windows[i].request_userdata = 0;
     id = window_manager_open((wm_window_type_t)g_windows[i].type, title);
     if (!id) return 0;
     g_windows[i].id = id;
@@ -269,6 +313,8 @@ void window_destroy(nebula_window_t *window)
     ui_panel_release_window(entry);
     ui_image_release_window(entry);
     ui_choice_release_window(entry);
+    ui_textarea_release_window(entry);
+    ui_menu_release_window(entry);
     window_manager_close(entry->id);
     entry->active = 0;
     entry->id = 0u;

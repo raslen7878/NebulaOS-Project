@@ -6796,6 +6796,8 @@ static void desktop_open_clock_window(void)
     }
 }
 
+static void desktop_open_settings_window(void);
+
 /* ---------- Nebula Search (Ctrl+K) ---------- */
 
 #define NS_W   460u
@@ -6808,7 +6810,7 @@ static void desktop_launch_app(uint32_t app);
 static void desktop_animate_open(uint32_t id);
 static void desktop_wallpaper_picked(const char *path, void *context);
 
-enum { NS_APP, NS_FILE, NS_DIR, NS_CALC, NS_TIMER };
+enum { NS_APP, NS_FILE, NS_DIR, NS_CALC, NS_TIMER, NS_SETTINGS };
 typedef struct { int kind, value; char text[200]; } ns_item_t;
 static ns_item_t ns_item[NS_MAX];
 static char ns_query[32];
@@ -6943,6 +6945,9 @@ static void ns_update(void)
     for (i = 0u; i < SM_APPS; ++i)
         if (sm_visible(i, 1) && ns_match(sm_names[i]))
             ns_add(NS_APP, (int)i, sm_names[i]);
+    /* Settings is a page of the menu, not one of the apps above */
+    if (ns_match("Settings"))
+        ns_add(NS_SETTINGS, 0, "Settings");
     if (ns_len >= 2)
         ns_files();
 }
@@ -6958,6 +6963,9 @@ static void ns_run(void)
     mouse_clear_cursor();
     if (it.kind == NS_APP) {
         desktop_launch_app((uint32_t)it.value);
+    } else if (it.kind == NS_SETTINGS) {
+        desktop_open_settings_window();
+        desktop_redraw_windows();
     } else if (it.kind == NS_TIMER) {
         if (!g_clock.timer_set)
             g_clock.al_hour = 7;
@@ -7024,7 +7032,7 @@ static void ns_draw(void)
             gui_fill(x + 12u, ry, NS_W - 24u, 34u, C_SELECT);
         gui_text(x + 22u, ry + 9u, ns_item[i].text, NS_W - 120u, 0, C_TEXT);
         gui_text(x + NS_W - 70u, ry + 9u,
-                 ns_item[i].kind == NS_APP ? "App" : ns_item[i].kind == NS_FILE ? "File" :
+                 ns_item[i].kind == NS_APP || ns_item[i].kind == NS_SETTINGS ? "App" : ns_item[i].kind == NS_FILE ? "File" :
                  ns_item[i].kind == NS_DIR ? "Folder" : ns_item[i].kind == NS_CALC ? "Calc" : "Clock",
                  60u, 0, C_MUTED);
     }
@@ -7038,6 +7046,12 @@ static void ns_draw(void)
 static uint32_t g_anim_hidden_id;
 
 /* ---------- SDK windows ---------- */
+
+void ui_notify(const char *title, const char *message)
+{
+    desktop_notify("window", title, message);
+    desktop_compose(0u, 0u, framebuffer_get_width(), framebuffer_get_height());
+}
 
 void desktop_sdk_text(unsigned x, unsigned y, const char *text, int bold, unsigned color)
 {
@@ -7962,6 +7976,11 @@ static void desktop_close_window(uint32_t id)
     uint32_t *image = NULL;
     if (desktop_window_rect(id, &gone) != 0)
         return;
+    if (desktop_api_id(id) && !window_may_close((nebula_u32)id)) {
+        /* the app keeps it open, probably behind a confirm dialog */
+        desktop_compose(0u, 0u, framebuffer_get_width(), framebuffer_get_height());
+        return;
+    }
     shot = gone;
     if (id == window_manager_focused_id())
         image = desktop_grab(&shot);
@@ -9799,6 +9818,7 @@ void desktop_gui_poll(void)
     desktop_update_dock_hover();
     desktop_notify_tick();
     desktop_settings_tick();
+    sysstat_disk_step();
 
     /* the clock: look once a second, repaint the top bar when the minute
      * changes (full-screen apps cover it, so leave them alone) */
@@ -9986,6 +10006,20 @@ void desktop_gui_poll(void)
         }
         if (g_menu_open) {
             desktop_menu_right_click((uint32_t)click_x, (uint32_t)click_y);
+            mouse_draw_cursor();
+            return;
+        }
+        if (desktop_api_focused()) {
+            uint32_t hit_id;
+            wm_rect_t r;
+            if (window_manager_hit_test((uint32_t)click_x, (uint32_t)click_y,
+                                        &hit_id) != WM_HIT_NONE &&
+                hit_id == window_manager_focused_id() &&
+                window_manager_get_rect(hit_id, &r) == 0 &&
+                (uint32_t)click_y >= r.y + WM_TITLE_H &&
+                window_mouse_event((nebula_u32)window_manager_focused_type(),
+                                   NB_MOUSE_RIGHT, (int)click_x, (int)click_y))
+                desktop_redraw_windows();
             mouse_draw_cursor();
             return;
         }
@@ -10715,10 +10749,11 @@ void desktop_gui_handle_key(char key)
     }
     if (desktop_api_focused()) {
         mouse_clear_cursor();
-        if (key == 27)
-            desktop_close_window(window_manager_focused_id());
-        else if (window_key_widgets((nebula_u32)window_manager_focused_type(), key))
+        /* widgets first: Esc closes an open menu before it closes the window */
+        if (window_key_widgets((nebula_u32)window_manager_focused_type(), key))
             desktop_redraw_windows();
+        else if (key == 27)
+            desktop_close_window(window_manager_focused_id());
         mouse_draw_cursor();
         return;
     }

@@ -10,4 +10,9 @@ int vsnprintf(char *out, size_t size, const char *fmt, va_list ap);
 int putchar(int c);
 int puts(const char *s);
 
+#define EOF (-1)
+int getchar(void);
+/* reads one line without the newline; returns out, or NULL at end of input */
+char *readline(char *out, int size);
+
 #endif

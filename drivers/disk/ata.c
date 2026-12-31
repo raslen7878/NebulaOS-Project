@@ -171,19 +171,24 @@ static inline void ata_outsw(uint16_t port, const void *addr, uint32_t cnt)
    ata_wait_ready - الانتظار حتى يصبح القرص جاهزاً
    (مستخرج من libata-core.c - ata_wait_ready)
    ============================================================ */
+/* A real disk may stay busy for seconds (spin-up, cache flush), so the limit
+ * has to be a time, not a few loop turns.  A read of port 0x80 takes about
+ * 1 us and works with interrupts off.  0xFF = no drive: do not wait at all. */
+#define ATA_WAIT_TURNS 5000000          /* about 10 s */
+
 static int ata_wait_ready(void)
 {
     extern void serial_write_line(const char *);
     
     /* انتظار حتى ي clears BSY bit */
-    int timeout = 100000;
+    int timeout = ATA_WAIT_TURNS;
     while (timeout-- > 0) {
         uint8_t status = inb(ATA_PRIMARY_STATUS);
+        if (status == 0xFF)
+            return -1;
         if (!(status & ATA_SR_BSY))
             break;
-        /* تأخير بسيط */
-        int i;
-        for (i = 0; i < 100; i++);
+        (void)inb(0x80);
     }
 
     if (timeout <= 0) {
@@ -277,16 +282,18 @@ int ata_read_sector(uint8_t drive, uint32_t lba, uint8_t *buffer)
  * 0 ok, -1 timeout, -2 drive error */
 static int ata_wait_data(int need_drq)
 {
-    int timeout = 100000;
+    int timeout = ATA_WAIT_TURNS;
     while (timeout-- > 0) {
         uint8_t st = inb(ATA_PRIMARY_STATUS);
+        if (st == 0xFF)
+            return -1;
         if (!(st & ATA_SR_BSY)) {
             if (st & (ATA_SR_ERR | ATA_SR_DF))
                 return -2;
             if (!need_drq || (st & ATA_SR_DRQ))
                 return 0;
         }
-        { int i; for (i = 0; i < 100; i++); }
+        (void)inb(0x80);
     }
     return -1;
 }

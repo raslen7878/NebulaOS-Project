@@ -704,3 +704,10 @@ iso: $(ELF_TARGET)
 $(BUILD_DIR)/sdk/%.o: sdk/%.c | $(BUILD_DIR)
 	@mkdir -p $(dir $@)
 	gcc -Wall -Wextra -m32 -ffreestanding -fno-stack-protector -fno-builtin -nostdlib -Os -fno-pie -no-pie -fno-omit-frame-pointer -Iinclude -Isdk/include -c $< -o $@
+
+# Boot the OS in QEMU and check it
+test: $(ELF_TARGET)
+	bash tools/make_boot_disk.sh
+	python3 tools/test.py
+
+.PHONY: test

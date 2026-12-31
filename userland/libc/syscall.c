@@ -24,6 +24,8 @@ int  readdir(const char *p, unsigned i, struct dirent *o) { return sc(203, (int)
 int  close(int fd)                     { return sc(6, fd, 0, 0); }
 int  execve(const char *p, char *const a[], char *const e[]) { return sc(11, (int)p, (int)a, (int)e); }
 int  lseek(int fd, int off, int wh)    { return sc(19, fd, off, wh); }
+int  chdir(const char *p)              { return sc(12, (int)p, 0, 0); }
+char *getcwd(char *o, size_t n)        { return sc(183, (int)o, (int)n, 0) < 0 ? 0 : o; }
 int  getpid(void)                      { return sc(20, 0, 0, 0); }
 int  getppid(void)                     { return sc(64, 0, 0, 0); }
 int  waitpid(int pid, int *st, int op) { return sc(114, pid, (int)st, op); }

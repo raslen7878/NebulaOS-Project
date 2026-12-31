@@ -33,6 +33,8 @@ int  fork(void);
 int  wait(int *status);
 int  waitpid(int pid, int *status, int options);
 int  execve(const char *path, char *const argv[], char *const envp[]);
+int  chdir(const char *path);                     /* below /home and /tmp */
+char *getcwd(char *out, size_t size);             /* NULL on failure */
 int  getpid(void);
 int  getppid(void);
 void *sbrk(int increment);                        /* (void *)-1 on failure */

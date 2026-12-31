@@ -36,3 +36,4 @@ iso/boot/nebula.elf
 *.rej
 *.orig
 *.bin
+*.img

@@ -394,12 +394,35 @@ static void term_job_finished(int status)
     term_append(text);
 }
 
+/* Kills every program started (directly or not) by the running one.
+ * Returns how many there were. */
+static int term_stop_children(void)
+{
+    int i, depth, killed = 0, pids[MAX_PROCESSES];
+    int count = 0;
+
+    for (i = 0; i < MAX_PROCESSES; i++) {
+        process_t *p = &g_processes[i], *up;
+        if (p->state == PROCESS_UNUSED || p->state == PROCESS_ZOMBIE)
+            continue;
+        for (up = p->parent, depth = 0; up && depth < MAX_PROCESSES; up = up->parent, depth++)
+            if (up->pid == g_job_pid) {
+                pids[count++] = p->pid;
+                break;
+            }
+    }
+    for (i = 0; i < count; i++)
+        killed += process_kill(pids[i], 9) >= 0;
+    return killed;
+}
+
 static void term_stop_job(void)
 {
     int status = 0;
 
     if (!g_job_pid)
         return;
+    (void)term_stop_children();
     process_kill(g_job_pid, 9);
     (void)process_wait_status(g_job_pid, &status, 0);
     g_job_pid = 0;
@@ -586,6 +609,10 @@ void terminal_app_handle_key(char key)
     if (!g_open)
         return;
     g_dirty = 2;
+    if (g_job_pid && key == 0x03 && term_stop_children()) {
+        term_append("^C\n");             /* a shell keeps running */
+        return;
+    }
     if (g_job_pid && key == 0x03) {     /* Ctrl+C stops the running program */
         term_stop_job();
         term_append("^C\n");

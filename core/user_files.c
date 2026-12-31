@@ -19,6 +19,7 @@ typedef struct {
 } ufile_t;
 
 static ufile_t g_ufiles[MAX_PROCESSES][UFILE_MAX];
+static char g_cwd[MAX_PROCESSES][UFILE_PATH_MAX];   /* "" means "/" */
 
 static ufile_t *ufile_get(int slot, int fd)
 {
@@ -33,6 +34,8 @@ void ufile_clear(int slot)
 {
     if (slot >= 0 && slot < MAX_PROCESSES)
         memset(g_ufiles[slot], 0, sizeof(g_ufiles[slot]));
+    if (slot >= 0 && slot < MAX_PROCESSES)
+        g_cwd[slot][0] = '\0';
     uconsole_clear(slot);          /* per-process state is reset together */
 }
 
@@ -42,6 +45,7 @@ void ufile_clone(int from_slot, int to_slot)
         to_slot < 0 || to_slot >= MAX_PROCESSES)
         return;
     memcpy(g_ufiles[to_slot], g_ufiles[from_slot], sizeof(g_ufiles[to_slot]));
+    memcpy(g_cwd[to_slot], g_cwd[from_slot], sizeof(g_cwd[to_slot]));
     uconsole_clone(from_slot, to_slot);
 }
 
@@ -268,5 +272,66 @@ int ufile_close(int slot, int fd)
     if (!f)
         return -1;
     memset(f, 0, sizeof(*f));
+    return 0;
+}
+
+const char *ufile_cwd(int slot)
+{
+    return slot >= 0 && slot < MAX_PROCESSES && g_cwd[slot][0] ? g_cwd[slot] : "/";
+}
+
+void ufile_set_cwd(int slot, const char *path)
+{
+    if (slot >= 0 && slot < MAX_PROCESSES && path && path[0] == '/' &&
+        strlen(path) < UFILE_PATH_MAX)
+        memcpy(g_cwd[slot], path, strlen(path) + 1);
+}
+
+int ufile_resolve(int slot, const char *path, char *out)
+{
+    const char *cwd = ufile_cwd(slot);
+    uint32_t len, n;
+
+    if (!path || !path[0])
+        return -1;
+    if (path[0] == '/') {
+        n = strlen(path);
+        if (n >= UFILE_PATH_MAX)
+            return -1;
+        memcpy(out, path, n + 1);
+        return 0;
+    }
+    len = strlen(cwd);
+    memcpy(out, cwd, len);
+    if (len == 1)
+        len = 0;                               /* "/": components add the slash */
+    while (*path) {
+        for (n = 0; path[n] && path[n] != '/'; n++)
+            ;
+        if (n == 2 && path[0] == '.' && path[1] == '.') {
+            while (len && out[--len] != '/')
+                ;
+        } else if (n && !(n == 1 && path[0] == '.')) {
+            if (len + 1 + n >= UFILE_PATH_MAX)
+                return -1;
+            out[len++] = '/';
+            memcpy(out + len, path, n);
+            len += n;
+        }
+        path += n;
+        if (*path == '/')
+            path++;
+    }
+    if (!len)
+        out[len++] = '/';
+    out[len] = '\0';
+    return 0;
+}
+
+int ufile_chdir(int slot, const char *path)
+{
+    if (slot < 0 || slot >= MAX_PROCESSES || !look_ok(path) || kind_of(path) != 1)
+        return -1;
+    ufile_set_cwd(slot, path);
     return 0;
 }

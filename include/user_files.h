@@ -42,6 +42,14 @@ int ufile_read(int slot, int fd, void *buf, uint32_t count);
 int ufile_lseek(int slot, int fd, int offset, int whence);
 int ufile_close(int slot, int fd);
 
+/* Working directory of each program. ufile_resolve turns a relative path into
+ * an absolute one ("." and ".." are applied here); absolute paths are copied
+ * unchanged. The access rules are still checked on the result. 0 or -1. */
+int ufile_resolve(int slot, const char *path, char *out);
+void ufile_set_cwd(int slot, const char *path);     /* absolute; used at spawn */
+const char *ufile_cwd(int slot);
+int ufile_chdir(int slot, const char *path);        /* below /home and /tmp */
+
 /* process lifetime hooks (core/process.c) */
 void ufile_clear(int slot);
 void ufile_clone(int from_slot, int to_slot);

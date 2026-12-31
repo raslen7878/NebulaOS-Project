@@ -18,6 +18,10 @@
 #include "../include/user_files.h"
 #include "../include/user_console.h"
 #include "../include/user_exec.h"
+#ifndef SYS_chdir
+#define SYS_chdir  12
+#define SYS_getcwd 183
+#endif
 #include "../include/uaccess.h"
 #include "../include/vmm.h"
 #include "../include/string.h"
@@ -187,6 +191,37 @@ static int sys_read(uint32_t fd, uint32_t buf, uint32_t count, uint32_t a3, uint
     }
 }
 
+/* copy a path argument of a user program into the kernel, made absolute */
+static int user_path(char *out, uint32_t path)
+{
+    char raw[UFILE_PATH_MAX];
+    return caller_is_user() &&
+           user_copy_string(raw, sizeof(raw), path) > 0 &&
+           ufile_resolve(g_current_process, raw, out) == 0;
+}
+
+static int sys_chdir(uint32_t path, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4)
+{
+    char p[UFILE_PATH_MAX];
+    (void)a1; (void)a2; (void)a3; (void)a4;
+    return user_path(p, path) ? ufile_chdir(g_current_process, p) : -1;
+}
+
+/* returns the length of the path, or -1 if the buffer is too small */
+static int sys_getcwd(uint32_t out, uint32_t size, uint32_t a2, uint32_t a3, uint32_t a4)
+{
+    const char *cwd;
+    uint32_t n;
+    (void)a2; (void)a3; (void)a4;
+    if (!caller_is_user())
+        return -1;
+    cwd = ufile_cwd(g_current_process);
+    n = strlen(cwd) + 1u;
+    if (n > size || !user_buf_ok(out, n, 1) || copy_to_user(out, cwd, n) < 0)
+        return -1;
+    return (int)(n - 1u);
+}
+
 /* SYS_open - open(path, flags, mode): read-only for now (O_RDONLY = 0), absolute paths */
 static int sys_open(uint32_t path, uint32_t flags, uint32_t mode, uint32_t a3, uint32_t a4)
 {
@@ -195,17 +230,11 @@ static int sys_open(uint32_t path, uint32_t flags, uint32_t mode, uint32_t a3, u
     (void)mode; (void)a3; (void)a4;
     if (!caller_is_user())
         return -1;
-    if (user_copy_string(kpath, sizeof(kpath), path) <= 0)
+    if (!user_path(kpath, path))
         return -1;
     return ufile_open(g_current_process, kpath, flags);
 }
 
-/* copy a path argument of a user program into the kernel */
-static int user_path(char *out, uint32_t path)
-{
-    return caller_is_user() &&
-           user_copy_string(out, UFILE_PATH_MAX, path) > 0;
-}
 
 #define PATH_CALL(name, op)                                                   \
 static int name(uint32_t path, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4) \
@@ -545,6 +574,8 @@ void syscall_init(void)
     syscall_table[SYS_rename]     = sys_rename;
     syscall_table[SYS_stat]       = sys_stat;
     syscall_table[SYS_readdir]    = sys_readdir;
+    syscall_table[SYS_chdir]      = sys_chdir;
+    syscall_table[SYS_getcwd]     = sys_getcwd;
     syscall_table[SYS_lseek]      = sys_lseek;
     syscall_table[SYS_write]      = sys_write;
     syscall_table[SYS_getpid]     = sys_getpid;

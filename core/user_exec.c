@@ -445,6 +445,9 @@ static int spawn_elf(const char *path, char *const argv[], char *const envp[], i
     proc->regs.eflags = USER_EFLAGS;
 
     uconsole_set(slot, console);             /* before it can run its first write */
+    for (int i = 0; envp && envp[i]; i++)    /* start where the caller is */
+        if (!strncmp(envp[i], "PWD=", 4))
+            ufile_set_cwd(slot, envp[i] + 4);
     proc->is_kernel_process = 0;
     proc->is_user_process = 1;               /* last: the scheduler may now run it */
     irq_back(flags);

@@ -5,7 +5,7 @@
  *  Each descriptor remembers the path and the read position. A read re-opens
  *  the file for the duration of the call, so a descriptor never depends on the
  *  global slot table inside fs.c (which recycles its slots).
- *  Files are read-only for now. The table is indexed by process slot.
+ *  Programs can write, only below /home and /tmp. The table is indexed by process slot.
  */
 #ifndef NEBULA_USER_FILES_H
 #define NEBULA_USER_FILES_H
@@ -17,7 +17,25 @@
 #define UFILE_PATH_MAX   112
 
 /* path must be absolute. Returns the descriptor (>= 3) or -1. */
-int ufile_open(int slot, const char *path);
+#define UFILE_O_ACCMODE 0x003u
+#define UFILE_O_CREAT   0x040u
+#define UFILE_O_TRUNC   0x200u
+#define UFILE_O_APPEND  0x400u
+
+typedef struct { uint32_t size, is_dir; } ufile_stat_t;
+typedef struct { char name[64]; uint32_t size, is_dir; } ufile_dirent_t;
+
+int ufile_open(int slot, const char *path, uint32_t flags);
+/* Returns the number of bytes written or -1. */
+int ufile_write(int slot, int fd, const void *buf, uint32_t count);
+/* 0 on success, -1 on any error */
+int ufile_unlink(const char *path);
+int ufile_rmdir(const char *path);
+int ufile_mkdir(const char *path);
+int ufile_rename(const char *from, const char *to);
+int ufile_stat(const char *path, ufile_stat_t *out);
+/* entry number `index` of a folder: 1 = filled, 0 = no more, -1 = error */
+int ufile_readdir(const char *path, uint32_t index, ufile_dirent_t *out);
 /* Returns the number of bytes read (0 = end of file) or -1. */
 int ufile_read(int slot, int fd, void *buf, uint32_t count);
 /* whence: 0 = SET, 1 = CUR, 2 = END. Returns the new position or -1. */

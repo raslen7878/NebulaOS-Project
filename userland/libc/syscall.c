@@ -14,6 +14,13 @@ int  fork(void)                        { return sc(2, 0, 0, 0); }
 int  read(int fd, void *b, size_t n)   { return sc(3, fd, (int)b, (int)n); }
 int  write(int fd, const void *b, size_t n) { return sc(4, fd, (int)b, (int)n); }
 int  open(const char *path)            { return sc(5, (int)path, 0, 0); }
+int  open_flags(const char *path, int fl) { return sc(5, (int)path, fl, 0); }
+int  unlink(const char *p)             { return sc(10, (int)p, 0, 0); }
+int  rmdir(const char *p)              { return sc(40, (int)p, 0, 0); }
+int  mkdir(const char *p)              { return sc(200, (int)p, 0, 0); }
+int  rename(const char *a, const char *b) { return sc(201, (int)a, (int)b, 0); }
+int  stat(const char *p, struct stat *o)  { return sc(202, (int)p, (int)o, 0); }
+int  readdir(const char *p, unsigned i, struct dirent *o) { return sc(203, (int)p, (int)i, (int)o); }
 int  close(int fd)                     { return sc(6, fd, 0, 0); }
 int  execve(const char *p, char *const a[], char *const e[]) { return sc(11, (int)p, (int)a, (int)e); }
 int  lseek(int fd, int off, int wh)    { return sc(19, fd, off, wh); }

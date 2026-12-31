@@ -35,6 +35,13 @@
 #define SYS_write       4
 #define SYS_open        5
 #define SYS_close       6
+#define SYS_unlink      10
+#define SYS_rmdir       40
+/* NebulaOS numbers: Linux's 38 and 39 are taken by semop and semctl here */
+#define SYS_mkdir       200
+#define SYS_rename      201
+#define SYS_stat        202
+#define SYS_readdir     203
 #define SYS_getpid      20
 #define SYS_lseek       19
 #define SYS_getppid     64
@@ -94,6 +101,16 @@ static int sys_write(uint32_t fd, uint32_t buf, uint32_t count, uint32_t a3, uin
 {
     (void)a3; (void)a4;
 
+    if (fd >= UFILE_FIRST_FD) {             /* a file opened for writing */
+        static char fbuf[USER_WRITE_MAX];
+        if (!caller_is_user())
+            return -1;
+        if (count > USER_WRITE_MAX)
+            count = USER_WRITE_MAX;
+        if (!user_buf_ok(buf, count, 0) || copy_from_user(fbuf, buf, count) < 0)
+            return -1;
+        return ufile_write(g_current_process, (int)fd, fbuf, count);
+    }
     if (fd != 1 && fd != 2)
         return -1;  /* fd غير معروف */
 
@@ -176,11 +193,61 @@ static int sys_open(uint32_t path, uint32_t flags, uint32_t mode, uint32_t a3, u
     char kpath[UFILE_PATH_MAX];
 
     (void)mode; (void)a3; (void)a4;
-    if (!caller_is_user() || (flags & 3u) != 0u)
+    if (!caller_is_user())
         return -1;
     if (user_copy_string(kpath, sizeof(kpath), path) <= 0)
         return -1;
-    return ufile_open(g_current_process, kpath);
+    return ufile_open(g_current_process, kpath, flags);
+}
+
+/* copy a path argument of a user program into the kernel */
+static int user_path(char *out, uint32_t path)
+{
+    return caller_is_user() &&
+           user_copy_string(out, UFILE_PATH_MAX, path) > 0;
+}
+
+#define PATH_CALL(name, op)                                                   \
+static int name(uint32_t path, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4) \
+{                                                                             \
+    char p[UFILE_PATH_MAX];                                                   \
+    (void)a1; (void)a2; (void)a3; (void)a4;                                   \
+    return user_path(p, path) ? op(p) : -1;                                   \
+}
+PATH_CALL(sys_unlink, ufile_unlink)
+PATH_CALL(sys_rmdir, ufile_rmdir)
+PATH_CALL(sys_mkdir, ufile_mkdir)
+
+static int sys_rename(uint32_t from, uint32_t to, uint32_t a2, uint32_t a3, uint32_t a4)
+{
+    char a[UFILE_PATH_MAX], b[UFILE_PATH_MAX];
+    (void)a2; (void)a3; (void)a4;
+    return user_path(a, from) && user_path(b, to) ? ufile_rename(a, b) : -1;
+}
+
+static int sys_stat(uint32_t path, uint32_t out, uint32_t a2, uint32_t a3, uint32_t a4)
+{
+    char p[UFILE_PATH_MAX];
+    ufile_stat_t st;
+    (void)a2; (void)a3; (void)a4;
+    if (!user_path(p, path) || !user_buf_ok(out, sizeof(st), 1) ||
+        ufile_stat(p, &st) < 0)
+        return -1;
+    return copy_to_user(out, &st, sizeof(st)) < 0 ? -1 : 0;
+}
+
+static int sys_readdir(uint32_t path, uint32_t index, uint32_t out, uint32_t a3, uint32_t a4)
+{
+    char p[UFILE_PATH_MAX];
+    ufile_dirent_t e;
+    int n;
+    (void)a3; (void)a4;
+    if (!user_path(p, path) || !user_buf_ok(out, sizeof(e), 1))
+        return -1;
+    n = ufile_readdir(p, index, &e);
+    if (n == 1 && copy_to_user(out, &e, sizeof(e)) < 0)
+        return -1;
+    return n;
 }
 
 /* SYS_close */
@@ -472,6 +539,12 @@ void syscall_init(void)
     syscall_table[SYS_read]       = sys_read;
     syscall_table[SYS_open]       = sys_open;
     syscall_table[SYS_close]      = sys_close;
+    syscall_table[SYS_unlink]     = sys_unlink;
+    syscall_table[SYS_rmdir]      = sys_rmdir;
+    syscall_table[SYS_mkdir]      = sys_mkdir;
+    syscall_table[SYS_rename]     = sys_rename;
+    syscall_table[SYS_stat]       = sys_stat;
+    syscall_table[SYS_readdir]    = sys_readdir;
     syscall_table[SYS_lseek]      = sys_lseek;
     syscall_table[SYS_write]      = sys_write;
     syscall_table[SYS_getpid]     = sys_getpid;

@@ -5,6 +5,7 @@
 #include "user_console.h"
 #include "process.h"
 #include "fs.h"
+#include "fatfs.h"
 #include "string.h"
 
 #define S_IFMT_MASK 0170000
@@ -13,6 +14,7 @@
 typedef struct {
     uint8_t  used;
     uint32_t pos;
+    uint32_t flags;
     char     path[UFILE_PATH_MAX];
 } ufile_t;
 
@@ -78,31 +80,123 @@ static int ufile_allowed(const char *path)
     return 0;
 }
 
-int ufile_open(int slot, const char *path)
+static int path_ok(const char *path)
+{
+    return path && path[0] == '/' && strlen(path) < UFILE_PATH_MAX &&
+           ufile_allowed(path);
+}
+
+/* /home and /tmp themselves may be looked at, but not changed */
+static int look_ok(const char *path)
+{
+    return path && (!strcmp(path, "/home") || !strcmp(path, "/tmp") ||
+                    path_ok(path));
+}
+
+/* 1 = folder, 0 = file, -1 = missing */
+static int kind_of(const char *path)
 {
     fs_stat_t st;
-    uint32_t len;
-    int i;
-
-    if (slot < 0 || slot >= MAX_PROCESSES || !path || path[0] != '/')
+    if (fs_stat(path, &st) < 0)
         return -1;
-    len = (uint32_t)strlen(path);
-    if (len == 0 || len >= UFILE_PATH_MAX)
-        return -1;
-    if (!ufile_allowed(path))
-        return -1;                 /* outside the folders programs may read */
-    if (fs_stat(path, &st) < 0 || ((uint32_t)st.st_mode & S_IFMT_MASK) != S_IFREG_VAL)
-        return -1;                 /* missing, or a folder */
+    return ((uint32_t)st.st_mode & S_IFMT_MASK) != S_IFREG_VAL;
+}
 
-    for (i = 0; i < UFILE_MAX; i++) {
-        if (!g_ufiles[slot][i].used) {
-            g_ufiles[slot][i].used = 1;
-            g_ufiles[slot][i].pos = 0;
-            memcpy(g_ufiles[slot][i].path, path, len + 1);
-            return UFILE_FIRST_FD + i;
-        }
-    }
-    return -1;                     /* table full */
+int ufile_open(int slot, const char *path, uint32_t flags)
+{
+    int i, kind;
+
+    if (slot < 0 || slot >= MAX_PROCESSES || !path_ok(path) ||
+        (flags & UFILE_O_ACCMODE) == UFILE_O_ACCMODE)
+        return -1;
+    if ((flags & (UFILE_O_CREAT | UFILE_O_TRUNC | UFILE_O_APPEND)) &&
+        !(flags & UFILE_O_ACCMODE))
+        return -1;                 /* these need write access */
+
+    for (i = 0; i < UFILE_MAX && g_ufiles[slot][i].used; i++)
+        ;
+    if (i == UFILE_MAX)
+        return -1;                 /* table full: do not touch the disk */
+
+    kind = kind_of(path);
+    if (kind == 1 || (kind < 0 && !(flags & UFILE_O_CREAT)))
+        return -1;
+    if (kind < 0 && fs_create_data(path, "", 0) < 0)
+        return -1;
+    if (kind == 0 && (flags & UFILE_O_TRUNC) && fs_write_data(path, "", 0) < 0)
+        return -1;
+
+    g_ufiles[slot][i].used = 1;
+    g_ufiles[slot][i].pos = 0;
+    g_ufiles[slot][i].flags = flags;
+    memcpy(g_ufiles[slot][i].path, path, strlen(path) + 1);
+    return UFILE_FIRST_FD + i;
+}
+
+int ufile_write(int slot, int fd, const void *buf, uint32_t count)
+{
+    ufile_t *f = ufile_get(slot, fd);
+    fatfs_file_t file;
+    int n;
+
+    if (!f || !buf || !(f->flags & UFILE_O_ACCMODE) || count > 0x7FFFFFFu)
+        return -1;
+    if (fatfs_open(f->path, &file) < 0)
+        return -1;
+    if (f->flags & UFILE_O_APPEND)
+        f->pos = file.size;
+    n = fatfs_write(&file, f->pos, buf, (int)count);   /* fails past the end */
+    if (n < 0)
+        return -1;
+    f->pos += (uint32_t)n;
+    return n;
+}
+
+int ufile_unlink(const char *path)
+{
+    return path_ok(path) && kind_of(path) == 0 ? fs_delete(path) : -1;
+}
+
+int ufile_rmdir(const char *path)
+{
+    return path_ok(path) && kind_of(path) == 1 ? fs_delete(path) : -1;
+}
+
+int ufile_mkdir(const char *path)
+{
+    return path_ok(path) ? fs_mkdir(path) : -1;
+}
+
+int ufile_rename(const char *from, const char *to)
+{
+    return path_ok(from) && path_ok(to) ? fs_rename(from, to) : -1;
+}
+
+int ufile_stat(const char *path, ufile_stat_t *out)
+{
+    fs_stat_t st;
+    if (!look_ok(path) || fs_stat(path, &st) < 0)
+        return -1;
+    out->size = st.st_size;
+    out->is_dir = ((uint32_t)st.st_mode & S_IFMT_MASK) != S_IFREG_VAL;
+    return 0;
+}
+
+int ufile_readdir(const char *path, uint32_t index, ufile_dirent_t *out)
+{
+    static fs_dirent_t entry;
+    int n, more;
+
+    if (!look_ok(path))
+        return -1;
+    n = fs_readdir_from(path, index, &entry, 1, &more);
+    if (n <= 0)
+        return n;
+    memset(out, 0, sizeof(*out));
+    memcpy(out->name, entry.name, sizeof(out->name) - 1);
+    out->size = entry.size;
+    out->is_dir = entry.type == FS_TYPE_DIR;
+    return 1;
 }
 
 int ufile_read(int slot, int fd, void *buf, uint32_t count)

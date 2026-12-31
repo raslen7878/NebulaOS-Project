@@ -362,41 +362,8 @@ int ata_write_sectors(uint8_t drive, uint32_t lba, uint32_t count,
    ============================================================ */
 int ata_write_sector(uint8_t drive, uint32_t lba, const uint8_t *buffer)
 {
-    if (drive >= 2)
-        return -1;
-    if (drive == 0 && g_ahci_sel >= 0)
-        return ahci_write(g_ahci_sel, lba, 1, buffer);
-    if (drive == 0 && g_use_img)
-        return ata_image_io(lba, 1, (uint8_t *)buffer, 1);
-
-    /* الانتظار حتى القرص جاهز */
-    if (ata_wait_ready() < 0)
-        return -2;
-
-    /* إرسال عدد القطاعات = 1 */
-    outb(1, ATA_PRIMARY_SECCOUNT);
-
-    /* اختيار القرص + LBA */
-    ata_select_drive(drive, lba);
-
-    /* إرسال أمر الكتابة */
-    outb(ATA_CMD_WRITE_SECTORS, ATA_PRIMARY_COMMAND);
-
-    /* تأخير بسيط */
-    int i;
-    for (i = 0; i < 1000; i++);
-
-    /* كتابة 512 bytes = 256 words */
-    for (i = 0; i < 256; i++) {
-        uint16_t data = buffer[i * 2] | (buffer[i * 2 + 1] << 8);
-        outw(data, ATA_PRIMARY_DATA);
-    }
-
-    /* تفريغ الكاش */
-    outb(ATA_CMD_CACHE_FLUSH, ATA_PRIMARY_COMMAND);
-
-    /* الانتظار حتى الانتهاء */
-    return ata_wait_ready();
+    /* waits for DRQ before the data and for BSY before the cache flush */
+    return ata_write_sectors(drive, lba, 1, buffer);
 }
 
 /* ============================================================

@@ -997,6 +997,16 @@ static void file_from_node(const node_t *n, fatfs_file_t *f)
     f->c_cur = n->cluster;
 }
 
+int fatfs_first_extent(const fatfs_file_t *f, uint32_t *lba, uint32_t *secs)
+{
+    if (!g_ok || g_use_ram || f->start < 2u || f->start > g_max_cluster ||
+        !fat32_is_writable())
+        return FATFS_EINVAL;
+    *lba = g_vol + cl_lba(f->start);
+    *secs = g_spc;
+    return FATFS_OK;
+}
+
 int fatfs_open(const char *path, fatfs_file_t *f)
 {
     node_t n;

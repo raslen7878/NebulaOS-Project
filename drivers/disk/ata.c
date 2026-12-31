@@ -326,6 +326,12 @@ int ata_read_sectors(uint8_t drive, uint32_t lba, uint32_t count, uint8_t *buffe
 
 /* write `count` (1..128) sectors with a single WRITE SECTORS command and one
  * cache flush at the end */
+/* 1 = drive 0 is the RAM copy loaded by GRUB: nothing written there survives */
+int ata_on_image(void)
+{
+    return g_use_img && g_ahci_sel < 0;
+}
+
 int ata_write_sectors(uint8_t drive, uint32_t lba, uint32_t count,
                       const uint8_t *buffer)
 {

@@ -52,6 +52,8 @@ int  fatfs_on_ram(void);
 int  fatfs_stat(const char *path, fatfs_info_t *info);
 int  fatfs_foreach(const char *path, fatfs_dir_cb cb, void *ctx);
 
+/* absolute sector and length of the first cluster of a file */
+int  fatfs_first_extent(const fatfs_file_t *file, uint32_t *lba, uint32_t *secs);
 int  fatfs_open(const char *path, fatfs_file_t *file);          /* existing file */
 int  fatfs_create(const char *path, fatfs_file_t *file);        /* new, empty */
 int  fatfs_read(fatfs_file_t *file, uint32_t offset, void *buf, int count);

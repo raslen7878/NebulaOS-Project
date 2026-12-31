@@ -6,6 +6,7 @@
  *  Nothing here may allocate, take locks or depend on interrupts.
  */
 
+#include "../include/crashlog.h"
 #include "../include/types.h"
 #include "../include/serial.h"
 #include "../include/vgacon.h"
@@ -345,6 +346,7 @@ void panic_exception(registers_t *regs)
     put_str("SYSTEM HALTED");
     line_flush();
     screen_render();
+    crashlog_save((const char (*)[80])g_lines, g_nlines);
     halt_forever();
 }
 
@@ -371,6 +373,7 @@ void kernel_panic(const char *msg)
     put_str("SYSTEM HALTED");
     line_flush();
     screen_render();
+    crashlog_save((const char (*)[80])g_lines, g_nlines);
     halt_forever();
 }
 
@@ -410,5 +413,6 @@ void panic_double_fault(void)
     put_str("SYSTEM HALTED");
     line_flush();
     screen_render();
+    crashlog_save((const char (*)[80])g_lines, g_nlines);
     halt_forever();
 }

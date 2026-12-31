@@ -5,6 +5,7 @@
  *  يدمج الواجهة مع VT terminal و keyboard driver
  */
 
+#include "../include/crashlog.h"
 #include "../include/pci.h"
 #include "../include/types.h"
 #include "../include/vgacon.h"
@@ -376,6 +377,7 @@ void kernel_main(void)
     dbg("S11: fs_init");
     fs_init();
     serial_write_line("[nebula] vfs ready");
+    crashlog_init();
 
     /* 9. Syscalls */
     dbg("S12: syscall_init");

@@ -40,7 +40,7 @@ DRIVER_SRCS += drivers/bios.c
 DRIVER_SRCS += drivers/mouse.c
 DRIVER_SRCS += drivers/usb_mouse.c
 LIB_SRCS = lib/fs.c lib/file_explorer.c fs/ext2.c lib/stdio.c lib/compiler_helpers.c
-CORE_SRCS = core/system_integration.c core/ai_core.c core/hw_detect.c
+CORE_SRCS = core/crashlog.c core/system_integration.c core/ai_core.c core/hw_detect.c
 CORE_SRCS += core/device_manager.c
 CORE_SRCS += core/logging.c core/timer.c core/shell.c core/user.c core/desktop.c core/disk_fs.c core/app_files.c
 CORE_SRCS += core/smart_power_manager.c core/power_monitor.c core/ai_math_coprocessor.c core/ultra_fast_data_bridge.c core/app_manager.c core/system_info.c
@@ -73,7 +73,7 @@ DRIVER_OBJS += $(BUILD_DIR)/rtl8169.o $(BUILD_DIR)/network.o $(BUILD_DIR)/ar9485
 DRIVER_OBJS += $(BUILD_DIR)/pci.o $(BUILD_DIR)/nvme.o
 LIB_OBJS = $(BUILD_DIR)/fs.o $(BUILD_DIR)/file_explorer.o $(BUILD_DIR)/ext2.o $(BUILD_DIR)/stdio.o $(BUILD_DIR)/compiler_helpers.o
 CORE_OBJS = $(BUILD_DIR)/system_integration.o $(BUILD_DIR)/ai_core.o $(BUILD_DIR)/hw_detect.o
-CORE_OBJS += $(BUILD_DIR)/device_manager.o
+CORE_OBJS += $(BUILD_DIR)/device_manager.o $(BUILD_DIR)/crashlog.o
 CORE_OBJS += $(BUILD_DIR)/logging.o $(BUILD_DIR)/timer.o $(BUILD_DIR)/shell.o $(BUILD_DIR)/user.o $(BUILD_DIR)/desktop.o $(BUILD_DIR)/disk_fs.o
 CORE_OBJS += $(BUILD_DIR)/icon_loader.o
 CORE_OBJS += $(BUILD_DIR)/terminal_app.o
@@ -279,6 +279,9 @@ $(BUILD_DIR)/compiler_helpers.o: lib/compiler_helpers.c | $(BUILD_DIR)
 $(BUILD_DIR)/system_integration.o: core/system_integration.c | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 	@echo "  [CC]    $< -> $@"
+
+$(BUILD_DIR)/crashlog.o: core/crashlog.c include/crashlog.h include/fatfs.h | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD_DIR)/device_manager.o: core/device_manager.c | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@

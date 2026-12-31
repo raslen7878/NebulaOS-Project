@@ -160,8 +160,14 @@ static const char *device_status(const pci_device_t *d, uint8_t st)
             return "ok";
         return hda_claimed_bdf() < 0 ? "failed" : "not used";
     }
-    if (d->class_code == 0x01)          /* NVMe */
-        return st == 1 ? "ok" : "failed";
+    if (d->class_code == 0x01) {        /* NVMe drives one controller only */
+        for (int i = 0; i < count; i++) {
+            const pci_device_t *p = &devices[i];
+            if (p->class_code == 0x01 && p->subclass == 0x08 && p->prog_if == 0x02)
+                return p != d ? "not used" : st == 1 ? "ok" : "failed";
+        }
+        return "not supported";
+    }
     if (d->prog_if == 0x30)             /* xHCI */
         return st == 1 ? "ok" : "failed";
     if (d->prog_if == 0x20)             /* EHCI: the driver only reads its ports */

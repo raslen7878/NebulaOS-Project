@@ -58,6 +58,8 @@ static void set_report_line(const char *a)       /* adds a second line */
     serial_write("[nvme] ");
     serial_write(a);
     serial_write("\n");
+    if (n >= 638)                   /* report full: keep it on serial only */
+        return;
     while (*a && n < 638) g_report[n++] = *a++;
     g_report[n++] = '\n';
     g_report[n] = '\0';

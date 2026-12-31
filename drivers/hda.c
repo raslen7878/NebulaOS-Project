@@ -410,6 +410,10 @@ void hda_progress(uint32_t *pos, uint32_t *len)
 void hda_set_volume(int percent)
 {
     uint32_t i, wcaps, max;
+    if (percent < 0)
+        percent = 0;
+    if (percent > 100)
+        percent = 100;
     for (i = 0; i < g_ndacs; i++) {
         wcaps = param(g_dacs[i], 0x09);
         if (!(wcaps & 4u))

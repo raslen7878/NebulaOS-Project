@@ -119,6 +119,8 @@ DRIVER_OBJS += $(BUILD_DIR)/ata.o $(BUILD_DIR)/fat32.o $(BUILD_DIR)/ahci.o $(BUI
 CORE_OBJS += $(BUILD_DIR)/image.o
 CORE_OBJS += $(BUILD_DIR)/doc_viewer.o
 CORE_OBJS += $(BUILD_DIR)/web.o
+CORE_OBJS += $(BUILD_DIR)/js.o $(BUILD_DIR)/jsmath.o $(BUILD_DIR)/setjmp.o $(BUILD_DIR)/jslibc.o
+CORE_OBJS += $(BUILD_DIR)/duktape.o $(BUILD_DIR)/duk_minimal_printf.o
 ALL_OBJS = $(BOOT_ASM_OBJS) $(BOOT_C_OBJS) $(KERNEL_OBJS) $(DRIVER_OBJS) $(LIB_OBJS) $(CORE_OBJS) $(ICON_OBJS) $(SECURITY_OBJS) $(TEST_OBJS) $(ARCH_OBJS) $(ARCH_ASM_OBJS) $(MM_OBJS) $(SYS_OBJS) $(LOADER_OBJS)
 
 # Targets
@@ -319,6 +321,24 @@ $(BUILD_DIR)/desktop.o: core/desktop.c | $(BUILD_DIR)
 $(BUILD_DIR)/terminal_app.o: apps/terminal/terminal.c apps/terminal/terminal.h | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 	@echo "  [CC]    $< -> $@"
+
+# JavaScript (Duktape): built against our own tiny libc headers, not the host's
+JS_CFLAGS = $(filter-out -Iinclude,$(CFLAGS)) -nostdinc \
+  -isystem $(shell $(CC) -print-file-name=include) -Iapps/web/jslibc -Ithird_party/duktape \
+  -U__linux__ -U__linux -Ulinux -U__unix__ -U__unix -Uunix -U__gnu_linux__
+
+$(BUILD_DIR)/js.o: apps/web/js.c apps/web/js.h third_party/duktape/duk_config.h | $(BUILD_DIR)
+	$(CC) $(JS_CFLAGS) -c $< -o $@
+$(BUILD_DIR)/jslibc.o: apps/web/jslibc.c | $(BUILD_DIR)
+	$(CC) $(JS_CFLAGS) -fno-tree-loop-distribute-patterns -c $< -o $@
+$(BUILD_DIR)/jsmath.o: apps/web/jsmath.c | $(BUILD_DIR)
+	$(CC) $(JS_CFLAGS) -c $< -o $@
+$(BUILD_DIR)/setjmp.o: apps/web/setjmp.S | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+$(BUILD_DIR)/duktape.o: third_party/duktape/duktape.c third_party/duktape/duk_config.h | $(BUILD_DIR)
+	$(CC) $(JS_CFLAGS) -w -c $< -o $@
+$(BUILD_DIR)/duk_minimal_printf.o: third_party/duktape/duk_minimal_printf.c | $(BUILD_DIR)
+	$(CC) $(JS_CFLAGS) -w -c $< -o $@
 
 $(BUILD_DIR)/web.o: apps/web/web.c apps/web/web.h | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@

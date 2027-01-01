@@ -768,7 +768,7 @@ static int cmd_http(int argc, char **argv)
 /* web [host[/path]]: shows a page; without a host, a built in test page */
 static int cmd_web(int argc, char **argv)
 {
-    static char page[262144], url[256], link[256], host[128];
+    static char page[32768], url[256], link[256], host[128];
     static const char demo[] =
         "<style>body{background:#f4f0ff} h1{color:#5b21b6} h2{color:blue}</style>"
         "<h1>NebulaOS Web</h1><p>This is the first page drawn by NebulaOS.</p>"

@@ -30,6 +30,10 @@ static duk_context *ctx;
 static char listening[LISTEN_MAX][ID_MAX];   /* ids with a click handler set from JS */
 static unsigned int next_id;
 
+#define TIMER_MAX 16
+static struct { int id; unsigned int due, every; } timers[TIMER_MAX];
+static int next_timer, dirty;                /* dirty: the page text changed */
+
 static void emit(const char *s, unsigned int n)
 {
     while (n-- && out_len < OUT_MAX - 1u)
@@ -99,16 +103,12 @@ static int attr_span(const char *s, const char *name, const char **a,
     return 0;
 }
 
-int html_attr(const char *s, const char *name, char *v, int max)
+static void decode(const char *val, int len, char *v, int max)
 {
     static const struct { const char *e; char c; } ents[] = {
         {"&amp;", '&'}, {"&lt;", '<'}, {"&gt;", '>'}, {"&quot;", '"'}, {"&#39;", '\''} };
-    const char *a, *b, *val;
-    int len, i, k, n = 0;
+    int i, k, n = 0;
 
-    v[0] = '\0';
-    if (!attr_span(s, name, &a, &b, &val, &len))
-        return 0;
     for (i = 0; i < len && n < max - 1; ++i) {
         for (k = 0; k < 5 && !tag(val + i, ents[k].e); ++k) ;
         if (k < 5) {
@@ -119,7 +119,30 @@ int html_attr(const char *s, const char *name, char *v, int max)
         }
     }
     v[n] = '\0';
+}
+
+int html_attr(const char *s, const char *name, char *v, int max)
+{
+    const char *a, *b, *val;
+    int len;
+
+    v[0] = '\0';
+    if (!attr_span(s, name, &a, &b, &val, &len))
+        return 0;
+    decode(val, len, v, max);
     return 1;
+}
+
+static unsigned int escape(const char *value, char *buf, unsigned int max)
+{
+    unsigned int n = 0;
+    for (; *value && n < max - 8u; ++value) {
+        const char *r = *value == '&' ? "&amp;" : *value == '"' ? "&quot;" :
+                        *value == '<' ? "&lt;" : *value == '>' ? "&gt;" : 0;
+        if (!r) buf[n++] = *value;
+        else while (*r) buf[n++] = *r++;
+    }
+    return n;
 }
 
 /* replaces out[from, to) by n bytes of text; 0 if the page would not fit */
@@ -131,6 +154,7 @@ static int splice(char *from, char *to, const char *text, unsigned int n)
     memmove(from + n, to, tail + 1u);
     memcpy(from, text, n);
     out_len = (unsigned int)(from - out) + n + tail;
+    dirty = 1;
     return 1;
 }
 
@@ -151,12 +175,7 @@ static int set_attr(char *t, const char *name, const char *value)
     for (e = name; *e && n < 64; ++e) buf[n++] = *e;
     buf[n++] = '=';
     buf[n++] = '"';
-    for (; *value && n < sizeof(buf) - 8u; ++value) {
-        const char *r = *value == '&' ? "&amp;" : *value == '"' ? "&quot;" :
-                        *value == '<' ? "&lt;" : *value == '>' ? "&gt;" : 0;
-        if (!r) buf[n++] = *value;
-        else while (*r) buf[n++] = *r++;
-    }
+    n += escape(value, buf + n, sizeof(buf) - n);
     buf[n++] = '"';
     return splice((char *)a, (char *)b, buf, n);
 }
@@ -195,9 +214,9 @@ static char *find_id(const char *id)
 }
 
 /* the content of the element with this id: [*from, *to) inside out[] */
-static int inner(const char *id, char **from, char **to)
+static int inner_at(char *t, char **from, char **to)
 {
-    char *t = find_id(id), *s, name[16];
+    char *s, name[16];
     int n = 0, depth = 1, implied;
 
     if (!t)
@@ -419,6 +438,64 @@ static int query(const char *sel, const char *from, const char *to,
     return n;
 }
 
+static int inner(const char *id, char **from, char **to)
+{
+    return inner_at(find_id(id), from, to);
+}
+
+static int is_element(const char *t, const char *name)
+{
+    int n = strlen(name);
+    return t[0] == '<' && tag(t + 1, name) && name_end(t[1 + n]);
+}
+
+/* the value of a form field: <textarea> keeps it as its content */
+void js_field(const char *t, char *v, int max)
+{
+    char *from, *to;
+    if (!is_element(t, "textarea")) {
+        html_attr(t, "value", v, max);
+        return;
+    }
+    v[0] = '\0';
+    if (inner_at((char *)t, &from, &to)) {
+        if (from < to && *from == '\n') ++from;
+        decode(from, (int)(to - from), v, max);
+    }
+}
+
+void js_set_field(const char *t, const char *value)
+{
+    static char buf[6144];
+    char *from, *to;
+    if (!ctx)
+        return;
+    if (!is_element(t, "textarea"))
+        set_attr((char *)t, "value", value);
+    else if (inner_at((char *)t, &from, &to))
+        splice(from, to, buf, escape(value, buf, sizeof(buf)));
+}
+
+/* the <form> around t, or 0 */
+const char *js_form_of(const char *t)
+{
+    const char *s, *form = 0;
+    for (s = out; ctx && *s && s < t; ++s) {
+        if (*s != '<')
+            continue;
+        if (tag(s, "<!--")) {
+            while (s[1] && !tag(s, "-->")) ++s;
+        } else if (is_element(s, "form")) {
+            form = s;
+        } else if (tag(s, "</form")) {
+            form = 0;
+        }
+    }
+    return form;
+}
+
+const char *js_find(const char *id) { return ctx ? find_id(id) : 0; }
+
 static int listening_to(const char *id)
 {
     int i;
@@ -579,9 +656,57 @@ static duk_ret_t js_listen(duk_context *c)
     return duk_range_error(c, "too many click handlers");
 }
 
+static duk_ret_t js_getvalue(duk_context *c)
+{
+    static char v[4096];
+    char *t = find_id(duk_require_string(c, 0));
+    if (!t)
+        return 0;
+    js_field(t, v, sizeof(v));
+    duk_push_string(c, v);
+    return 1;
+}
+static duk_ret_t js_setvalue(duk_context *c)
+{
+    char *t = find_id(duk_require_string(c, 0));
+    if (t)
+        js_set_field(t, duk_require_string(c, 1));
+    return 0;
+}
+/* timer(ms, repeats) -> id */
+static duk_ret_t js_timer(duk_context *c)
+{
+    double ms = duk_to_number(c, 0);
+    int repeats = duk_to_boolean(c, 1), i;
+    unsigned int ticks;
+
+    if (!(ms > 0)) ms = 0;
+    if (ms > 3600000) ms = 3600000;
+    ticks = ((unsigned int)ms + 9u) / 10u;       /* the PIT ticks at 100 Hz */
+    if (ticks < (repeats ? 5u : 1u)) ticks = repeats ? 5u : 1u;
+    for (i = 0; i < TIMER_MAX; ++i)
+        if (!timers[i].id) {
+            timers[i].id = ++next_timer;
+            timers[i].due = pit_get_ticks() + ticks;
+            timers[i].every = repeats ? ticks : 0;
+            duk_push_int(c, next_timer);
+            return 1;
+        }
+    return duk_range_error(c, "too many timers");
+}
+static duk_ret_t js_untimer(duk_context *c)
+{
+    int id = duk_to_int(c, 0), i;
+    for (i = 0; i < TIMER_MAX; ++i)
+        if (timers[i].id == id)
+            timers[i].id = 0;
+    return 0;
+}
+
 /* the part of the DOM that is easier to write in JavaScript */
 static const char prelude[] =
-    "(function(g, has, get, set, listen, getattr, setattr, query) {"
+    "(function(g, has, get, set, listen, getattr, setattr, query,"
+    "          getvalue, setvalue, timer, untimer) {"
     "  var handlers = Object.create(null);"
     "  function El(key) { this.key = key; }"
     "  var P = El.prototype;"
@@ -594,7 +719,8 @@ static const char prelude[] =
     "                            return v === undefined ? '' : v; },"
     "         function(v) { setattr(this.key, attr, String(v)); });"
     "  }"
-    "  attribute('value', 'value');"
+    "  prop('value', function() { return getvalue(this.key); },"
+    "       function(v) { setvalue(this.key, String(v)); });"
     "  attribute('className', 'class');"
     "  prop('id', function() { return /^_nb/.test(this.key) ? '' : this.key; });"
     "  prop('innerHTML', function() { return get(this.key); },"
@@ -612,9 +738,9 @@ static const char prelude[] =
     "           h[type] = typeof f === 'function' ? f : null;"
     "           if (type === 'click') listen(this.key, !!h[type]); });"
     "  }"
-    "  event('click'); event('input'); event('change');"
+    "  event('click'); event('input'); event('change'); event('submit');"
     "  P.addEventListener = function(type, f) {"
-    "    if (type === 'click' || type === 'input' || type === 'change')"
+    "    if (type === 'click' || type === 'input' || type === 'change' || type === 'submit')"
     "      this['on' + type] = f; };"
     "  P.getAttribute = function(n) {"
     "    var v = getattr(this.key, String(n)); return v === undefined ? null : v; };"
@@ -627,9 +753,31 @@ static const char prelude[] =
     "  document.querySelector = function(s) {"
     "    return document.querySelectorAll(s)[0] || null; };"
     "  g.__fire = function(key, type, code) {"
-    "    var self = wrap(key), h = handlers[key], e = { type: type, target: self };"
-    "    if (h && h[type]) h[type].call(self, e);"
-    "    else if (code !== null) new Function('event', code).call(self, e);"
+    "    var self = wrap(key), h = handlers[key], r;"
+    "    var e = { type: type, target: self, defaultPrevented: false,"
+    "              preventDefault: function() { this.defaultPrevented = true; } };"
+    "    if (h && h[type]) r = h[type].call(self, e);"
+    "    else if (code !== null) r = new Function('event', code).call(self, e);"
+    "    return r !== false && !e.defaultPrevented;"
+    "  };"
+    "  var tasks = Object.create(null);"
+    "  function later(repeats) {"
+    "    return function(f, ms) {"
+    "      var id = timer(ms, repeats);"
+    "      tasks[id] = { f: typeof f === 'function' ? f : new Function(String(f)),"
+    "                    args: Array.prototype.slice.call(arguments, 2),"
+    "                    repeats: repeats };"
+    "      return id;"
+    "    };"
+    "  }"
+    "  g.setTimeout = later(false); g.setInterval = later(true);"
+    "  g.clearTimeout = g.clearInterval = function(id) {"
+    "    delete tasks[id]; untimer(id); };"
+    "  g.__timer = function(id) {"
+    "    var t = tasks[id];"
+    "    if (!t) return;"
+    "    if (!t.repeats) delete tasks[id];"
+    "    t.f.apply(g, t.args);"
     "  };"
     "})";
 
@@ -673,17 +821,19 @@ static void run(const char *src, unsigned int len)
 static void boot(void)
 {
     static const duk_c_function natives[] = { js_has, js_get, js_set, js_listen,
-                                             js_getattr, js_setattr, js_query };
-    static const int nargs[] = { 1, 1, 2, 2, 2, 3, 2 };
+                                             js_getattr, js_setattr, js_query,
+                                             js_getvalue, js_setvalue,
+                                             js_timer, js_untimer };
+    static const int nargs[] = { 1, 1, 2, 2, 2, 3, 2, 1, 2, 2, 1 };
     int i;
 
     add_object(ctx, "document", "write", js_write);
     add_object(ctx, "console", "log", js_log);
     if (duk_peval_string(ctx, prelude) == 0) {
         duk_push_global_object(ctx);
-        for (i = 0; i < 7; ++i)
+        for (i = 0; i < 11; ++i)
             duk_push_c_function(ctx, natives[i], nargs[i]);
-        if (duk_pcall(ctx, 8) != 0)
+        if (duk_pcall(ctx, 12) != 0)
             report(duk_safe_to_string(ctx, -1));
     }
     duk_pop(ctx);
@@ -717,11 +867,12 @@ static void load(void *arg)
     }
 }
 
-static void fire(const char *id, const char *type, const char *attribute)
+/* runs the handler; 0 if it cancelled the default action */
+static int fire(const char *id, const char *type, const char *attribute)
 {
     static char code[1024];
     char *t = find_id(id);            /* an earlier handler may have moved it */
-    int has_code = t && html_attr(t, attribute, code, sizeof(code));
+    int has_code = t && html_attr(t, attribute, code, sizeof(code)), go = 1;
 
     duk_get_global_string(ctx, "__fire");
     duk_push_string(ctx, id);
@@ -729,22 +880,47 @@ static void fire(const char *id, const char *type, const char *attribute)
     if (has_code) duk_push_string(ctx, code); else duk_push_null(ctx);
     if (duk_pcall(ctx, 3) != 0)
         report(duk_safe_to_string(ctx, -1));
+    else
+        go = duk_to_boolean(ctx, -1);
     duk_pop(ctx);
+    return go;
 }
+
+struct event { char id[ID_MAX]; int go; };
 
 static void click(void *arg)
 {
-    char id[ID_MAX];
-    ensure_id(arg, id);
-    fire(id, "click", "onclick");
+    struct event *e = arg;
+    e->go = fire(e->id, "click", "onclick");
+}
+
+static void submit(void *arg)
+{
+    struct event *e = arg;
+    e->go = fire(e->id, "submit", "onsubmit");
 }
 
 static void change(void *arg)
 {
-    char id[ID_MAX];
-    ensure_id(arg, id);
-    fire(id, "input", "oninput");
-    fire(id, "change", "onchange");
+    struct event *e = arg;
+    fire(e->id, "input", "oninput");
+    fire(e->id, "change", "onchange");
+}
+
+static void run_timer(void *arg)
+{
+    int i, id = *(int *)arg;
+
+    duk_get_global_string(ctx, "__timer");
+    duk_push_int(ctx, id);
+    if (duk_pcall(ctx, 1) != 0) {
+        report(duk_safe_to_string(ctx, -1));
+        dirty = 1;
+        for (i = 0; i < TIMER_MAX; ++i)   /* do not repeat the error forever */
+            if (timers[i].id == id)
+                timers[i].id = 0;
+    }
+    duk_pop(ctx);
 }
 
 static void destroy(void *arg)
@@ -764,7 +940,8 @@ static void on_js_stack(void (*fn)(void *), const void *arg)
 static int uses_js(const char *s)
 {
     for (; *s; ++s)
-        if (script_open(s) || tag(s, "onclick") || tag(s, "<input"))
+        if (script_open(s) || tag(s, "onclick") || tag(s, "<input") ||
+            tag(s, "<textarea") || tag(s, "<form"))
             return 1;
     return 0;
 }
@@ -777,26 +954,117 @@ const char *js_open(const char *html)
     out_len = used = next_id = 0;
     out[0] = '\0';
     memset(listening, 0, sizeof(listening));
+    memset(timers, 0, sizeof(timers));
+    next_timer = 0;
     on_js_stack(load, html);
     return ctx ? out : html;
 }
 
-void js_click(const char *t)
+/* the id of an element (given one if needed), to find it again later */
+void js_id(const char *t, char *id)
 {
+    id[0] = '\0';
     if (ctx)
-        on_js_stack(click, t);
+        ensure_id((char *)t, id);
 }
 
-void js_set_value(const char *t, const char *value)
+static int dispatch(void (*fn)(void *), const char *t)
 {
-    if (ctx)
-        set_attr((char *)t, "value", value);
+    struct event e;
+    e.go = 1;
+    if (ctx) {
+        ensure_id((char *)t, e.id);
+        on_js_stack(fn, &e);
+    }
+    return e.go;
+}
+int js_click(const char *t) { return dispatch(click, t); }
+void js_change(const char *t) { dispatch(change, t); }
+
+/* appends s to url, percent encoded */
+static int encode(char *url, int n, int max, const char *s)
+{
+    static const char hex[] = "0123456789ABCDEF";
+    for (; *s && n < max - 4; ++s) {
+        unsigned char c = *s;
+        if ((lower(c) >= 'a' && lower(c) <= 'z') || (c >= '0' && c <= '9') ||
+            c == '-' || c == '_' || c == '.') {
+            url[n++] = c;
+        } else if (c == ' ') {
+            url[n++] = '+';
+        } else {
+            url[n++] = '%';
+            url[n++] = hex[c >> 4];
+            url[n++] = hex[c & 15];
+        }
+    }
+    return n;
 }
 
-void js_change(const char *t)
+/* Submits the form: runs onsubmit, then returns 1 with the address to open
+ * (action?name=value&...). Only GET; a form without action stays on the page. */
+int js_submit(const char *form, char *url, int max)
 {
-    if (ctx)
-        on_js_stack(change, t);
+    static char name[64], value[1024], method[8];
+    char id[ID_MAX], *f, *from, *to, *s;
+    int n, first = 1;
+
+    js_id(form, id);
+    if (!dispatch(submit, form))
+        return 0;
+    f = find_id(id);
+    if (!f || !html_attr(f, "action", url, max) || !url[0])
+        return 0;
+    html_attr(f, "method", method, sizeof(method));
+    if (lower(method[0]) == 'p') {
+        serial_write_line("[js] form: POST is not supported");
+        return 0;
+    }
+    if (!inner_at(f, &from, &to))
+        return 0;
+    for (n = 0; url[n] && url[n] != '?'; ++n) ;
+    for (s = from; s < to; ++s) {
+        char type[12];
+        if (!is_element(s, "input") && !is_element(s, "textarea"))
+            continue;
+        html_attr(s, "type", type, sizeof(type));
+        if (tag(type, "submit") || tag(type, "button") || tag(type, "reset"))
+            continue;
+        if ((tag(type, "checkbox") || tag(type, "radio")) &&
+            !html_attr(s, "checked", value, sizeof(value)))
+            continue;
+        if (!html_attr(s, "name", name, sizeof(name)) || !name[0])
+            continue;
+        js_field(s, value, sizeof(value));
+        if (n < max - 2) url[n++] = first ? '?' : '&';
+        first = 0;
+        n = encode(url, n, max, name);
+        if (n < max - 2) url[n++] = '=';
+        n = encode(url, n, max, value);
+    }
+    url[n] = '\0';
+    return 1;
+}
+
+/* runs the timers that are due; 1 if the page changed */
+int js_tick(void)
+{
+    unsigned int now = pit_get_ticks();
+    int i, changed;
+
+    if (!ctx)
+        return 0;
+    for (i = 0; i < TIMER_MAX; ++i) {
+        int id = timers[i].id;
+        if (!id || (int)(now - timers[i].due) < 0)
+            continue;
+        if (timers[i].every) timers[i].due = now + timers[i].every;
+        else timers[i].id = 0;
+        on_js_stack(run_timer, &id);
+    }
+    changed = dirty;
+    dirty = 0;
+    return changed;
 }
 
 void js_close(void)

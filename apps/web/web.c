@@ -7,16 +7,16 @@
 
 #define MARGIN 32
 #define TOP    48
+#define ITEMS  99
 enum { BODY, H1, H2, P, A, STYLES };
 static const char *const names[STYLES] = { "body", "h1", "h2", "p", "a" };
 static uint32_t color[STYLES], back;
-static char links[9][256];
-static const char *buttons[9];      /* set when entry n runs JavaScript */
+static const char *items[ITEMS];    /* the tag of each numbered element */
 static int nlinks, x, y, line_h, scroll, space;
-static char field[9];               /* set when entry n is a text field */
 static int editing = -1;            /* the field being typed in */
+static int pending;                 /* first digit of a two digit number */
 #define FIELD_W 240
-#define VALUE_MAX 200
+#define VALUE_MAX 1024
 
 static char low(char c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
 /* does s start with the lower case word w? */
@@ -123,62 +123,142 @@ static void word(const char *w, int len, int scale, uint32_t c)
     }
     space = 0;
 }
-static int number(const char *t, int is_field, uint32_t c, int scale)
+/* prints the [n] mark of the next element; returns n, or -1 when full */
+static int number(const char *t, uint32_t c, int scale)
 {
-    char mark[3] = { '[', (char)('1' + nlinks), ']' };
-    word(mark, 3, scale, c);
-    links[nlinks][0] = '\0';
-    buttons[nlinks] = t;
-    field[nlinks] = (char)is_field;
+    char mark[4];
+    int n = nlinks, len = 0;
+
+    if (n >= ITEMS)
+        return -1;
+    mark[len++] = '[';
+    if (n >= 9) mark[len++] = (char)('0' + (n + 1) / 10);
+    mark[len++] = (char)('0' + (n + 1) % 10);
+    mark[len++] = ']';
+    word(mark, len, scale, c);
+    items[n] = t;
     space = 1;
     return nlinks++;
+}
+static int type_is(const char *t, const char *w)
+{
+    char type[12];
+    html_attr(t, "type", type, sizeof(type));
+    return starts(type, w);
+}
+static int is_button_input(const char *t)
+{
+    return type_is(t, "button") || type_is(t, "submit") || type_is(t, "reset");
+}
+/* does activating this button submit the form around it? */
+static int submits(const char *t)
+{
+    if (is_tag(t + 1, "input") ? !type_is(t, "submit")
+        : !is_tag(t + 1, "button") || type_is(t, "button") || type_is(t, "reset"))
+        return 0;
+    return js_form_of(t) != 0;
+}
+static void box(int bx, int by, int w, int h, int active)
+{
+    uint32_t edge = active ? color[A] : framebuffer_rgb(150, 150, 160);
+    int top = by < TOP ? TOP : by, end = by + h;
+
+    if (end > (int)framebuffer_get_height()) end = framebuffer_get_height();
+    if (end - top < 4) return;
+    framebuffer_fill_rect(bx, top, w, end - top, edge);
+    framebuffer_fill_rect(bx + 2, top + 2, w - 4, end - top - 4,
+                          framebuffer_rgb(255, 255, 255));
+}
+static int visible(int py)
+{
+    return py >= TOP && py + (int)UI_FONT_HEIGHT < (int)framebuffer_get_height();
 }
 /* <input>: a button, or a box holding the value */
 static void input(const char *t, uint32_t text)
 {
-    char type[12], value[VALUE_MAX];
-    int i, len, first, width, n = -1, py;
+    static char value[VALUE_MAX];
+    int i, len, first, width, n, py;
     int right = (int)framebuffer_get_width() - MARGIN;
-    uint32_t edge;
+    uint32_t ink = framebuffer_rgb(20, 20, 25);
 
-    html_attr(t, "type", type, sizeof(type));
-    if (starts(type, "hidden"))
+    if (type_is(t, "hidden"))
         return;
-    html_attr(t, "value", value, sizeof(value));
+    js_field(t, value, sizeof(value));
     for (len = 0; value[len]; ++len)
         if (value[len] < 32 || value[len] >= 127) value[len] = '?';
-    if (starts(type, "button") || starts(type, "submit") || starts(type, "reset")) {
-        if (nlinks < 9 && js_clickable(t))
-            number(t, 0, color[A], 1);
+    if (is_button_input(t)) {
+        if (js_clickable(t) || submits(t))
+            number(t, color[A], 1);
         word("[", 1, 1, text);
         word(value, len, 1, text);
         word("]", 1, 1, text);
         space = 1;
         return;
     }
-    if (starts(type, "password"))
+    if (type_is(t, "password"))
         for (i = 0; i < len; ++i) value[i] = '*';
-    if (nlinks < 9)
-        n = number(t, 1, color[A], 1);
+    n = number(t, color[A], 1);
     x += ui_regular_width[0];
     if (x + FIELD_W > right) { x = MARGIN; y += line_h; }
     py = y - scroll;
-    edge = n >= 0 && n == editing ? color[A] : framebuffer_rgb(150, 150, 160);
-    if (py >= TOP + 2 && py + (int)UI_FONT_HEIGHT + 2 < (int)framebuffer_get_height()) {
-        framebuffer_fill_rect(x, py - 2, FIELD_W, UI_FONT_HEIGHT + 4, edge);
-        framebuffer_fill_rect(x + 2, py, FIELD_W - 4, UI_FONT_HEIGHT,
-                              framebuffer_rgb(255, 255, 255));
+    box(x, py - 2, FIELD_W, UI_FONT_HEIGHT + 4, n >= 0 && n == editing);
+    if (visible(py)) {
         /* show the end of a long value */
         for (first = len, width = 0; first > 0 &&
              width + ui_regular_width[value[first - 1] - 32] < FIELD_W - 24; --first)
             width += ui_regular_width[value[first - 1] - 32];
         for (i = first, width = x + 6; i < len; ++i)
-            width += glyph(width, py, value[i], 1, framebuffer_rgb(20, 20, 25));
+            width += glyph(width, py, value[i], 1, ink);
         if (n >= 0 && n == editing)
             glyph(width, py, '_', 1, color[A]);
     }
     x += FIELD_W;
     space = 1;
+}
+/* <textarea>: a box showing the last lines of its text */
+static void textarea(const char *t)
+{
+    static char value[VALUE_MAX];
+    char rows_attr[8];
+    int width = (int)framebuffer_get_width() - 2 * MARGIN, rows = 3;
+    int pass, i, n, line = 0, lines = 1, w, py;
+
+    if (html_attr(t, "rows", rows_attr, sizeof(rows_attr)) && rows_attr[0] >= '1' &&
+        rows_attr[0] <= '9')
+        rows = rows_attr[0] == '1' && rows_attr[1] == '0' ? 10 : rows_attr[0] - '0';
+    if (width > 480) width = 480;
+    js_field(t, value, sizeof(value));
+    newline(4);
+    n = number(t, color[A], 1);
+    y += line_h;
+    x = MARGIN;
+    space = 0;
+    py = y - scroll;
+    box(MARGIN, py - 4, width, rows * 18 + 8, n >= 0 && n == editing);
+    /* first pass counts the wrapped lines, second draws the last `rows` */
+    for (pass = 0; pass < 2; ++pass) {
+        line = 0;
+        w = MARGIN + 6;
+        for (i = 0; value[i]; ++i) {
+            char c = value[i] == '\n' ? '\n' :
+                     value[i] >= 32 && value[i] < 127 ? value[i] : '?';
+            if (c == '\n' || w + ui_regular_width[c - 32] > MARGIN + width - 16) {
+                ++line;
+                w = MARGIN + 6;
+                if (c == '\n') continue;
+            }
+            if (pass && line >= lines - rows && visible(py + (line - (lines > rows ? lines - rows : 0)) * 18))
+                w += glyph(w, py + (line - (lines > rows ? lines - rows : 0)) * 18, c,
+                           1, framebuffer_rgb(20, 20, 25));
+            else
+                w += ui_regular_width[c - 32];
+        }
+        lines = line + 1;
+    }
+    line = lines > rows ? rows - 1 : lines - 1;
+    if (n >= 0 && n == editing && visible(py + line * 18))
+        glyph(w, py + line * 18, '_', 1, color[A]);
+    y += rows * 18 + 10;
 }
 static void read_href(const char *t, char *out)
 {
@@ -237,16 +317,18 @@ static void render(const char *s)
                  is_tag(p, "ul") || is_tag(p, "/ul")) newline(0);
         else if (is_tag(p, "li")) { newline(2); word("-", 1, scale, color[st]); space = 1; }
         else if (is_tag(p, "input")) input(p - 1, color[st]);
-        else if (*p != '/' && nlinks < 9 && js_clickable(p - 1)) {
-            number(p - 1, 0, color[A], scale);
+        else if (is_tag(p, "textarea")) {
+            textarea(p - 1);
+            while (*p && !starts(p, "</textarea")) ++p;
+        } else if (*p != '/' && (js_clickable(p - 1) ||
+                                 (is_tag(p, "button") && submits(p - 1)))) {
+            number(p - 1, color[A], scale);
             if (is_tag(p, "a")) in_a = 1;
-        } else if (is_tag(p, "a") && nlinks < 9) {
-            read_href(p, links[nlinks]);
-            if (links[nlinks][0]) {
-                char tag[3] = { '[', (char)('1' + nlinks), ']' };
-                word(tag, 3, scale, color[A]);
-                field[nlinks] = 0;
-                buttons[nlinks++] = 0;
+        } else if (is_tag(p, "a")) {
+            static char href[256];
+            read_href(p, href);
+            if (href[0] && number(p - 1, color[A], scale) >= 0) {
+                space = 0;
                 in_a = 1;
             }
         } else if (is_tag(p, "/a")) in_a = 0;
@@ -258,51 +340,128 @@ static void render(const char *s)
 static void draw(const char *html, const char *url)
 {
     uint32_t w = framebuffer_get_width();
+    char go[] = "open number: _   Enter: ok";
     framebuffer_fill_rect(0, 0, w, framebuffer_get_height(), back);
     render(html);
     framebuffer_fill_rect(0, 0, w, TOP, framebuffer_rgb(45, 30, 80));
     label(16, url, framebuffer_rgb(255, 255, 255));
-    label((int)w - 260, editing >= 0 ? "Enter: ok   Esc: cancel"
-                                     : "j/k scroll  1-9 open  q quit",
+    if (pending) go[13] = (char)('0' + pending);
+    label((int)w - 260,
+          pending ? go :
+          editing < 0 ? "j/k scroll  1-9 open  q quit" :
+          is_tag(items[editing] + 1, "textarea") ? "Esc: done" : "Enter: ok   Esc: cancel",
           framebuffer_rgb(190, 180, 230));
 }
-/* typing into field n: keys edit the value until Enter or Esc */
-static void edit(const char *html, const char *url, int n)
+/* the next key; runs timers (and redraws) while waiting */
+static char wait_key(const char *html, const char *url, const char *field_id)
 {
-    const char *t = buttons[n];          /* the tag's start does not move */
-    char value[VALUE_MAX], old[VALUE_MAX], key;
-    int len, changed = 0;
+    char key;
+    for (;;) {
+        if (kbd_getchar_nonblock(&key))
+            return key;
+        if (js_tick()) {
+            draw(html, url);
+            /* a script removed the field being typed in */
+            if (field_id && !js_find(field_id))
+                return 0x1B;
+            continue;
+        }
+        __asm__ volatile("hlt");            /* wake on the next interrupt */
+    }
+}
+/* turns a link or form address into what the shell expects */
+static int go_to(const char *href, char *link)
+{
+    const char *c;
+    int i = 0;
+    /* a relative link stays on this host (resolved from its root) */
+    for (c = href; *c && !starts(c, "://"); ++c) ;
+    if (!*c && href[0] != '/') link[i++] = '/';
+    while (*href && i < 255) link[i++] = *href++;
+    link[i] = '\0';
+    js_close();
+    return 1;
+}
+static int submit_form(const char *form, char *link)
+{
+    static char url[256];
+    return form && js_submit(form, url, sizeof(url)) ? go_to(url, link) : 0;
+}
+/* typing into item n until Enter (Esc in a textarea); 1: a form was sent */
+static int edit(const char *html, const char *url, int n, char *link)
+{
+    static char value[VALUE_MAX], old[VALUE_MAX];
+    char id[64], key;
+    const char *t;
+    int len, area = is_tag(items[n] + 1, "textarea"), changed = 0, enter = 0;
 
-    html_attr(t, "value", value, sizeof(value));
-    for (len = 0; value[len]; ++len) old[len] = value[len];
-    old[len] = '\0';
+    js_id(items[n], id);
+    if (!(t = js_find(id)))
+        return 0;
+    js_field(t, old, sizeof(old));
     editing = n;
     draw(html, url);
     for (;;) {
-        if (!kbd_getchar_nonblock(&key)) {
-            __asm__ volatile("hlt");
-            continue;
+        key = wait_key(html, url, id);
+        if (!(t = js_find(id)))
+            break;
+        if (!area && (key == '\n' || key == '\r')) { enter = 1; break; }
+        if (key == 0x1B) {
+            if (!area) { js_set_field(t, old); changed = 0; }
+            break;
         }
-        if (key == '\n' || key == '\r') break;
-        if (key == 0x1B) { js_set_value(t, old); changed = 0; break; }
+        js_field(t, value, sizeof(value));   /* a timer may have changed it */
+        for (len = 0; value[len]; ++len) ;
         if (key == '\b' && len) --len;
-        else if (key >= 32 && key < 127 && len < VALUE_MAX - 1) value[len++] = key;
+        else if (((key >= 32 && key < 127) || (area && key == '\n')) &&
+                 len < (area ? VALUE_MAX - 1 : 200))
+            value[len++] = key;
         else continue;
         value[len] = '\0';
         changed = 1;
-        js_set_value(t, value);
+        js_set_field(t, value);
         draw(html, url);
     }
     editing = -1;
-    if (changed)
+    if (changed && (t = js_find(id)))
         js_change(t);
+    if (enter && (t = js_find(id)) && submit_form(js_form_of(t), link))
+        return 1;
     draw(html, url);
+    return 0;
+}
+/* the user chose item n: 1 if the viewer must open `link` */
+static int activate(const char *html, const char *url, int n, char *link)
+{
+    static char href[256];
+    const char *t = items[n], *name = t + 1;
+    char id[64];
+    int send;
+
+    if (is_tag(name, "textarea") || (is_tag(name, "input") && !is_button_input(t)))
+        return edit(html, url, n, link);
+    href[0] = '\0';
+    if (is_tag(name, "a"))
+        read_href(name, href);
+    if (js_clickable(t) || submits(t)) {
+        send = submits(t);
+        js_id(t, id);
+        if (js_click(t)) {                   /* not cancelled: default action */
+            if (send && (t = js_find(id)) && submit_form(js_form_of(t), link))
+                return 1;
+            if (href[0] && href[0] != '#' && !starts(href, "javascript:"))
+                return go_to(href, link);
+        }
+        draw(html, url);
+        return 0;
+    }
+    return href[0] ? go_to(href, link) : 0;
 }
 int web_view(const char *html, const char *url, char *link)
 {
     const char *p;
     char key;
-    int i;
+    int i, n;
 
     html = js_open(html);                       /* run the scripts first */
     back = framebuffer_rgb(250, 250, 252);
@@ -315,34 +474,31 @@ int web_view(const char *html, const char *url, char *link)
             parse_css(p + 1);
         }
     scroll = 0;
+    pending = 0;
     draw(html, url);
     for (;;) {
-        if (!kbd_getchar_nonblock(&key)) {
-            __asm__ volatile("hlt");            /* wake on the next interrupt */
-            continue;
-        }
-        if (key == 'q' || key == 0x1B) { js_close(); return 0; }
-        if (key >= '1' && key < '1' + nlinks) {
-            int n = key - '1';
-            const char *href = links[n], *c;
-            if (field[n]) {
-                edit(html, url, n);
-                continue;
-            }
-            if (buttons[n]) {                   /* run it, then show the result */
-                js_click(buttons[n]);
+        key = wait_key(html, url, 0);
+        n = 0;
+        if (pending) {                          /* second digit, or Enter */
+            if (key >= '0' && key <= '9') n = pending * 10 + key - '0';
+            else if (key == '\n' || key == '\r') n = pending;
+            pending = 0;
+            if (n < 1 || n > nlinks) { draw(html, url); continue; }
+        } else if (key >= '1' && key <= '9' && key - '0' <= nlinks) {
+            n = key - '0';
+            if (n * 10 <= nlinks) {             /* could be the start of 12 */
+                pending = n;
                 draw(html, url);
                 continue;
             }
-            /* a relative link stays on this host (resolved from its root) */
-            for (c = href; *c && !starts(c, "://"); ++c) ;
-            i = 0;
-            if (!*c && href[0] != '/') link[i++] = '/';
-            while (*href && i < 255) link[i++] = *href++;
-            link[i] = '\0';
-            js_close();
-            return 1;
         }
+        if (n) {
+            if (activate(html, url, n - 1, link))
+                return 1;
+            draw(html, url);
+            continue;
+        }
+        if (key == 'q' || key == 0x1B) { js_close(); return 0; }
         if (key == 'j' || key == 'k' || key == ' ') {
             scroll += key == 'j' ? 48 : key == 'k' ? -48 : 400;
             if (scroll > y - 200) scroll = y - 200;

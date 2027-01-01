@@ -765,6 +765,45 @@ static int cmd_http(int argc, char **argv)
     return n;
 }
 
+static char web_host[128], web_path[256];   /* the page on screen */
+
+/* <img src> of the page on screen: http only, up to 1 MB, no redirects */
+int web_load_image(const char *src, image_t *img)
+{
+    static char buf[1024 * 1024];
+    char host[128], path[256];
+    int i, n = 0, len, cut = 0;
+
+    if (!web_host[0] || strncmp(src, "https:", 6) == 0 ||
+        strncmp(src, "data:", 5) == 0)
+        return -1;
+    strncpy(host, web_host, sizeof(host) - 1u);
+    host[sizeof(host) - 1u] = '\0';
+    if (strncmp(src, "http://", 7) == 0) src += 5;      /* leaves //host/x */
+    if (src[0] == '/' && src[1] == '/') {               /* another host */
+        src += 2;
+        for (i = 0; *src && *src != '/' && i < 127; ++i) host[i] = *src++;
+        host[i] = '\0';
+        if (!*src) return -1;
+    } else if (src[0] != '/') {                         /* relative */
+        for (i = 0; web_path[i] && web_path[i] != '?'; ++i)
+            if (web_path[i] == '/') cut = i + 1;
+        for (; n < cut; ++n) path[n] = web_path[n];
+        if (!n) path[n++] = '/';
+    }
+    while (*src && n < 255) path[n++] = *src++;
+    path[n] = '\0';
+
+    len = http_fetch(host, path, buf, sizeof(buf));
+    if (len < 12 || len == (int)sizeof(buf) ||          /* failed or cut off */
+        strncmp(buf + 9, "200", 3) != 0)
+        return -1;
+    for (i = 0; i + 4 <= len && strncmp(buf + i, "\r\n\r\n", 4) != 0; ++i) ;
+    if (i + 4 > len) return -1;
+    i += 4;
+    return image_load_memory((const uint8_t *)buf + i, (uint32_t)(len - i), img);
+}
+
 /* web [host[/path]]: shows a page; without a host, a built in test page */
 static int cmd_web(int argc, char **argv)
 {
@@ -780,6 +819,7 @@ static int cmd_web(int argc, char **argv)
     int i, n, len, jumps = 0;
 
     if (argc < 2) {
+        web_host[0] = '\0';
         if (web_view(demo, "test page", link) == 0) { desktop_repaint(); return 0; }
     } else {
         strncpy(link, argv[1], sizeof(link) - 1u);
@@ -814,6 +854,8 @@ static int cmd_web(int argc, char **argv)
             }
         }
         jumps = 0;
+        strncpy(web_host, host, sizeof(web_host) - 1u);
+        strncpy(web_path, url, sizeof(web_path) - 1u);
         if (web_view(body, host, link) == 0) break;
     }
     desktop_repaint();

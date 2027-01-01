@@ -18,6 +18,11 @@ static int pending;                 /* first digit of a two digit number */
 #define FIELD_W 240
 #define VALUE_MAX 1024
 
+/* pictures of the current page, kept so that scrolling does not reload them */
+#define IMAGES 8
+static struct { char src[256]; image_t img; int ok; } images[IMAGES];
+static int nimages;
+
 static char low(char c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
 /* does s start with the lower case word w? */
 static int starts(const char *s, const char *w)
@@ -273,6 +278,70 @@ static void read_href(const char *t, char *out)
         out[n++] = *t++;
     out[n] = '\0';
 }
+/* value of src="..." of the tag at t */
+static void read_src(const char *t, char *out)
+{
+    int n = 0;
+    char quote = 0;
+    const char *end = html_tag_end(t);
+
+    while (t < end && !((*t == ' ' || *t == '\n' || *t == '\r' || *t == '\t') &&
+                        starts(t + 1, "src="))) ++t;
+    if (t < end) {
+        t += 5;
+        if (*t == '"' || *t == '\'') quote = *t++;
+        while (*t && n < 255 &&
+               (quote ? *t != quote : *t != ' ' && *t != '>'))
+            out[n++] = *t++;
+    }
+    out[n] = '\0';
+}
+static image_t *get_image(const char *src)
+{
+    int i, n;
+    for (i = 0; i < nimages; ++i) {
+        for (n = 0; src[n] && src[n] == images[i].src[n]; ++n) ;
+        if (src[n] == images[i].src[n])
+            return images[i].ok ? &images[i].img : 0;
+    }
+    if (nimages == IMAGES) return 0;
+    for (n = 0; src[n] && n < 255; ++n) images[nimages].src[n] = src[n];
+    images[nimages].src[n] = '\0';
+    images[nimages].ok = web_load_image(src, &images[nimages].img) == 0;
+    ++nimages;
+    return images[i].ok ? &images[i].img : 0;
+}
+static void free_images(void)
+{
+    while (nimages > 0)
+        if (images[--nimages].ok)
+            image_free(&images[nimages].img);
+}
+/* draws on its own line, shrunk to fit the width, blended over the background */
+static void picture(const image_t *im)
+{
+    uint32_t maxw = framebuffer_get_width() - 2 * MARGIN;
+    uint32_t dw = im->w < maxw ? im->w : maxw;
+    uint32_t dh = im->h * dw / im->w, dx, dy;
+    int sh = (int)framebuffer_get_height();
+
+    newline(4);
+    for (dy = 0; dy < dh; ++dy) {
+        int py = y - scroll + (int)dy;
+        if (py < TOP || py >= sh) continue;
+        for (dx = 0; dx < dw; ++dx) {
+            const uint8_t *s = im->rgba +
+                ((dy * im->h / dh) * im->w + dx * im->w / dw) * 4;
+            uint32_t a = s[3];
+            /* back is a packed colour: assumes 8 bits per channel, XRGB */
+            uint32_t r = (s[0] * a + ((back >> 16) & 255) * (255 - a)) / 255;
+            uint32_t g = (s[1] * a + ((back >> 8) & 255) * (255 - a)) / 255;
+            uint32_t b = (s[2] * a + (back & 255) * (255 - a)) / 255;
+            framebuffer_put_pixel(MARGIN + dx, py, framebuffer_rgb(r, g, b));
+        }
+    }
+    y += (int)dh + 4;
+}
 static void render(const char *s)
 {
     int st = BODY, in_a = 0, scale = 1, len = 0;
@@ -306,6 +375,13 @@ static void render(const char *s)
             const char *end = is_tag(p, "script") ? "</script" :
                               is_tag(p, "style") ? "</style" : "</title";
             while (*p && !starts(p, end)) ++p;
+        } else if (is_tag(p, "img")) {
+            char src[256];
+            image_t *im;
+            read_src(p, src);
+            im = src[0] ? get_image(src) : 0;
+            if (im) picture(im);
+            else { word("[img]", 5, scale, color[st]); space = 1; }
         } else if (is_tag(p, "h1")) { newline(16); st = H1; scale = 2; line_h = 42; }
         else if (is_tag(p, "h2") || is_tag(p, "h3")) { newline(12); st = H2; line_h = 28; }
         else if (is_tag(p, "/h1") || is_tag(p, "/h2") || is_tag(p, "/h3")) {
@@ -493,12 +569,14 @@ int web_view(const char *html, const char *url, char *link)
             }
         }
         if (n) {
-            if (activate(html, url, n - 1, link))
+            if (activate(html, url, n - 1, link)) {
+                free_images();
                 return 1;
+            }
             draw(html, url);
             continue;
         }
-        if (key == 'q' || key == 0x1B) { js_close(); return 0; }
+        if (key == 'q' || key == 0x1B) { js_close(); free_images(); return 0; }
         if (key == 'j' || key == 'k' || key == ' ') {
             scroll += key == 'j' ? 48 : key == 'k' ? -48 : 400;
             if (scroll > y - 200) scroll = y - 200;

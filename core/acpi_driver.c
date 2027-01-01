@@ -47,17 +47,17 @@ typedef struct __attribute__((packed)) {
 static struct {
     int      parsed;            /* acpi_find_tables() ran */
     int      ok;                /* and found everything needed to power off */
-    uint32_t rsdp, fadt, dsdt;
+    uintptr_t rsdp, fadt, dsdt;
     uint32_t smi_cmd;
     uint8_t  acpi_enable;
     uint16_t pm1a_cnt, pm1b_cnt;
     uint16_t slp_typa, slp_typb;    /* already shifted to bits 10..12 */
 } g_hw;
 
-static uint8_t  rd8(uint32_t a)  { return *(volatile const uint8_t  *)a; }
-static uint32_t rd32(uint32_t a) { return *(volatile const uint32_t *)a; }
+static uint8_t  rd8(uintptr_t a)  { return *(volatile const uint8_t  *)a; }
+static uint32_t rd32(uintptr_t a) { return *(volatile const uint32_t *)a; }
 
-static int sig_is(uint32_t a, const char *sig, int n)
+static int sig_is(uintptr_t a, const char *sig, int n)
 {
     int i;
     for (i = 0; i < n; i++)
@@ -66,7 +66,7 @@ static int sig_is(uint32_t a, const char *sig, int n)
     return 1;
 }
 
-static int sum_ok(uint32_t a, uint32_t len)
+static int sum_ok(uintptr_t a, uint32_t len)
 {
     uint8_t sum = 0;
     uint32_t i;
@@ -76,23 +76,24 @@ static int sum_ok(uint32_t a, uint32_t len)
 }
 
 /* RSDP: 16-byte aligned, in the first KB of the EBDA or in 0xE0000..0xFFFFF */
-static uint32_t acpi_find_rsdp_in(uint32_t start, uint32_t end)
+static uintptr_t acpi_find_rsdp_in(uintptr_t start, uintptr_t end)
 {
-    uint32_t a;
+    uintptr_t a;
     for (a = start & ~15u; a + 20u <= end; a += 16u)
         if (sig_is(a, "RSD PTR ", 8) && sum_ok(a, 20u))
             return a;
     return 0;
 }
 
-static uint32_t acpi_find_rsdp(void)
+static uintptr_t acpi_find_rsdp(void)
 {
     /* BIOS data area word 0x40E = EBDA segment.  The address is passed through an
        asm statement so the compiler does not treat it as a NULL-page access. */
-    uint32_t bda = 0x40Eu, ebda, r = 0;
+    uintptr_t bda = 0x40Eu, ebda;
+    uintptr_t r = 0;
 
     __asm__ volatile("" : "+r"(bda));
-    ebda = (uint32_t)(*(volatile const uint16_t *)bda) << 4;
+    ebda = (uintptr_t)(*(volatile const uint16_t *)bda) << 4;
     if (ebda >= 0x80000u && ebda < 0xA0000u)
         r = acpi_find_rsdp_in(ebda, ebda + 1024u);
     if (!r)
@@ -152,7 +153,8 @@ int acpi_find_s5(const uint8_t *aml, uint32_t len, uint16_t *typa, uint16_t *typ
 /* Parses the tables once.  0 = everything needed for a power off was found. */
 int acpi_find_tables(void)
 {
-    uint32_t rsdt, n, i, len;
+    uintptr_t rsdt;
+    uint32_t n, i, len;
 
     if (g_hw.parsed)
         return g_hw.ok ? 0 : -1;

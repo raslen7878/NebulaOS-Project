@@ -25,7 +25,7 @@ void hw_capture_boot_info(void)
     if (!mb)
         return;
     if (mb->flags & MULTIBOOT_INFO_FLAG_MMAP) {
-        uint32_t p = mb->mmap_addr, end = p + mb->mmap_length;
+        uintptr_t p = mb->mmap_addr, end = p + mb->mmap_length;
         while (p < end) {
             const uint32_t *e = (const uint32_t *)p;   /* size, base, length, type */
             if (e[5] == 1)                             /* usable RAM */

@@ -1,4 +1,5 @@
 /* NVMe: identify and read. There is no write command in this driver. */
+#include "dma.h"
 #include "../include/types.h"
 #include "../include/io.h"
 #include "../include/serial.h"
@@ -108,7 +109,7 @@ static int submit(queue_t *q, uint8_t op, uint32_t nsid, uint32_t prp,
 
 static int identify(uint32_t nsid, uint32_t cns)
 {
-    return submit(&g_admin, 0x06, nsid, (uint32_t)g_data, cns, 0, 0);
+    return submit(&g_admin, 0x06, nsid, dma32(g_data), cns, 0, 0);
 }
 
 /* One block into g_data */
@@ -116,7 +117,7 @@ static int nvme_read_block(uint64_t lba)
 {
     if (!g_block || lba >= g_blocks)
         return -1;
-    return submit(&g_io, 0x02, 1, (uint32_t)g_data,
+    return submit(&g_io, 0x02, 1, dma32(g_data),
                   (uint32_t)lba, (uint32_t)(lba >> 32), 0);
 }
 
@@ -124,8 +125,8 @@ static int io_queue_create(void)
 {
     /* one I/O queue pair: set count, then CQ before SQ */
     if (submit(&g_admin, 0x09, 0, 0, 0x07, 0, 0) ||
-        submit(&g_admin, 0x05, 0, (uint32_t)g_icq, ((DEPTH - 1) << 16) | 1, 1, 0) ||
-        submit(&g_admin, 0x01, 0, (uint32_t)g_isq, ((DEPTH - 1) << 16) | 1, (1u << 16) | 1, 0))
+        submit(&g_admin, 0x05, 0, dma32(g_icq), ((DEPTH - 1) << 16) | 1, 1, 0) ||
+        submit(&g_admin, 0x01, 0, dma32(g_isq), ((DEPTH - 1) << 16) | 1, (1u << 16) | 1, 0))
         return -1;
     return 0;
 }
@@ -259,7 +260,7 @@ int nvme_init(void)
     if (((d->bar[0] & 0x6u) == 0x4u && d->bar[1]) || !base ||
         (base >= 0x40000000u && base < 0x80000000u))
         return fail("BAR0 not reachable from this 32-bit kernel");
-    g_regs = (volatile uint8_t *)base;
+    g_regs = (volatile uint8_t *)(uintptr_t)base;
     pci_write(d->bus, d->dev, d->fn, 0x04,
               (pci_read(d->bus, d->dev, d->fn, 0x04) & 0xFFFFu) | 0x6u);
 
@@ -276,8 +277,8 @@ int nvme_init(void)
     g_admin.tail = g_admin.head = g_io.tail = g_io.head = 0;
     g_admin.phase = g_io.phase = 1;
     wr(REG_AQA, ((DEPTH - 1) << 16) | (DEPTH - 1));
-    wr(REG_ASQ, (uint32_t)g_asq); wr(REG_ASQ + 4, 0);
-    wr(REG_ACQ, (uint32_t)g_acq); wr(REG_ACQ + 4, 0);
+    wr(REG_ASQ, dma32(g_asq)); wr(REG_ASQ + 4, 0);
+    wr(REG_ACQ, dma32(g_acq)); wr(REG_ACQ + 4, 0);
     wr(REG_CC, (4u << 20) | (6u << 16) | 1u);    /* entry sizes 16 B / 64 B, enable */
     if (wait_ready(1, timeout))
         return fail("enable timeout");

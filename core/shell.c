@@ -643,15 +643,23 @@ int cmd_ping(int argc, char **argv)
     uint32_t ip, ms, i, start;
     int got = 0, result;
 
-    ip = argc < 2 ? 0u : net_aton(argv[1]);
-    if (!ip) {
-        vgacon_print("Usage: ping <a.b.c.d>\n");
+    if (argc < 2) {
+        vgacon_print("Usage: ping <address or name>\n");
         return -1;
     }
     if (net_ready() < 0)
         return -1;
     if (!net_state()->ip && cmd_dhcp() < 0)
         return -1;
+    ip = net_aton(argv[1]);
+    if (!ip) {
+        ip = net_resolve(argv[1]);
+        if (!ip) {
+            vgacon_print("ping: name not found\n");
+            return -1;
+        }
+        net_print_address("address  ", ip);
+    }
     for (i = 0u; i < 4u; ++i) {
         result = net_ping(ip, &ms);
         if (result == 0) {

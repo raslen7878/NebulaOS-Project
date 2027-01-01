@@ -8,6 +8,7 @@
  *  reach the rest of the disk.
  */
 
+#include "dma.h"
 #include "../../include/disk/ahci.h"
 #include "../../include/io.h"
 #include "../../include/serial.h"
@@ -168,9 +169,9 @@ static int port_setup(int idx, uint32_t p)
     memset(g_clb[idx], 0, sizeof(g_clb[idx]));
     memset(g_fis[idx], 0, sizeof(g_fis[idx]));
     memset(g_ctba[idx], 0, sizeof(g_ctba[idx]));
-    WR(p + PX_CLB,  (uint32_t)(uintptr_t)g_clb[idx]);
+    WR(p + PX_CLB,  dma32(g_clb[idx]));
     WR(p + PX_CLBU, 0);
-    WR(p + PX_FB,   (uint32_t)(uintptr_t)g_fis[idx]);
+    WR(p + PX_FB,   dma32(g_fis[idx]));
     WR(p + PX_FBU,  0);
     WR(p + PX_IE, 0);                         /* polling only */
     WR(p + PX_CMD, RD(p + PX_CMD) | CMD_POD | CMD_SUD);
@@ -204,7 +205,7 @@ static int port_cmd(int idx, uint32_t p, uint8_t cmd, uint32_t lba, uint32_t cou
     t[13] = (uint8_t)(count >> 8);
 
     prd = 0x80;
-    *(uint32_t *)(void *)(t + prd + 0)  = (uint32_t)(uintptr_t)g_bounce;
+    *(uint32_t *)(void *)(t + prd + 0)  = dma32(g_bounce);
     *(uint32_t *)(void *)(t + prd + 4)  = 0;
     *(uint32_t *)(void *)(t + prd + 8)  = 0;
     *(uint32_t *)(void *)(t + prd + 12) = bytes - 1u;
@@ -212,7 +213,7 @@ static int port_cmd(int idx, uint32_t p, uint8_t cmd, uint32_t lba, uint32_t cou
     /* 5 dwords of FIS, a PRD entry when there is data, bit 6 = write */
     hdr[0] = 5u | (is_write ? (1u << 6) : 0u) | (bytes ? (1u << 16) : 0u);
     hdr[1] = 0;
-    hdr[2] = (uint32_t)(uintptr_t)t;
+    hdr[2] = dma32(t);
     hdr[3] = 0;
 
     if (!is_write && bytes)

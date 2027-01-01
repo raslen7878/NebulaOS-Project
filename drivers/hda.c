@@ -1,4 +1,5 @@
 /* Intel HD Audio: step 1 (find the PCI function) and step 2 (reset, list codecs). */
+#include "dma.h"
 #include "../include/types.h"
 #include "../include/io.h"
 #include "../include/serial.h"
@@ -83,8 +84,8 @@ static void rings_start(void)
     REG8(0x4C) = 0; REG8(0x5C) = 0;             /* stop both DMA engines */
     for (i = 0; i < 1000u && ((REG8(0x4C) | REG8(0x5C)) & 2u); i++)
         delay_us(1);
-    wr32(0x40, (uint32_t)g_corb); wr32(0x44, 0);
-    wr32(0x50, (uint32_t)g_rirb); wr32(0x54, 0);
+    wr32(0x40, dma32(g_corb)); wr32(0x44, 0);
+    wr32(0x50, dma32(g_rirb)); wr32(0x54, 0);
     REG8(0x4E) = 2; REG8(0x5E) = 2;             /* 256 entries */
 
     REG16(0x4A) = 0x8000;                       /* reset CORB read pointer */
@@ -292,7 +293,7 @@ int hda_init(void)
         serial_write_line("[hda] unusable BAR0");
         return -1;
     }
-    g_regs = (volatile uint8_t *)(bar & ~0xFu);
+    g_regs = (volatile uint8_t *)(uintptr_t)(bar & ~0xFu);
 
     /* memory space + bus master; status bits are write-1-to-clear, so write 0 there */
     cfg_write(bdf, 0x04, (cfg_read(bdf, 0x04) & 0xFFFFu) | 0x6u);
@@ -383,7 +384,8 @@ static int stream_reset(uint32_t sd)
 static volatile int g_state;               /* HDA_IDLE / PLAYING / PAUSED */
 static uint32_t g_sd, g_data_bytes, g_rate;
 
-static uint32_t g_base, g_total, g_pcm_addr, g_tail;   /* for seeking */
+static uint32_t g_base, g_total, g_tail;
+static uintptr_t g_pcm_addr;   /* for seeking */
 
 static void hda_tick(uint32_t ticks)
 {
@@ -470,15 +472,15 @@ int hda_start(uint32_t rate, const void *pcm, uint32_t data_bytes, uint32_t tail
     sd = 0x80u + ((gcap >> 8) & 0xFu) * 0x20u;   /* first one follows the inputs */
     hda_stop();
 
-    g_bdl[0].addr = (uint32_t)pcm;
+    g_bdl[0].addr = dma32(pcm);
     g_bdl[0].len = data_bytes;
-    g_bdl[1].addr = (uint32_t)pcm + data_bytes;
+    g_bdl[1].addr = dma32(pcm) + data_bytes;
     g_bdl[1].len = tail_bytes;
     g_bdl[0].addr_hi = g_bdl[1].addr_hi = 0;
     g_bdl[0].ioc = g_bdl[1].ioc = 0;
     if (stream_reset(sd) != 0)
         return -1;
-    wr32(sd + SD_BDPL, (uint32_t)g_bdl);
+    wr32(sd + SD_BDPL, dma32(g_bdl));
     wr32(sd + SD_BDPU, 0);
     wr32(sd + SD_CBL, data_bytes + tail_bytes);
     wr16(sd + SD_LVI, 1);
@@ -492,7 +494,7 @@ int hda_start(uint32_t rate, const void *pcm, uint32_t data_bytes, uint32_t tail
     g_sd = sd;
     g_data_bytes = data_bytes;
     if (!g_seeking) {
-        g_pcm_addr = (uint32_t)pcm;
+        g_pcm_addr = (uintptr_t)pcm;
         g_total = data_bytes;
         g_tail = tail_bytes;
         g_base = 0;

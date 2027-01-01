@@ -12,6 +12,7 @@
 #define PROTO_ICMP  1u
 #define PROTO_UDP   17u
 #define ARP_CACHE   8u
+#define DNS_PORT    49152u              /* our side of a DNS query */
 #define DHCP_XID    0x4E45424Cu         /* "NEBL" */
 
 static net_interface_t g_net;
@@ -25,6 +26,13 @@ static struct {                         /* the last DHCP answer */
     int type;                           /* 2 offer, 5 ack, 6 nak */
     uint32_t ip, mask, router, dns, server;
 } g_dhcp;
+static struct {                         /* the DNS query in flight */
+    uint16_t id;
+    uint32_t len;                       /* length of the question */
+    uint8_t question[260];
+    uint32_t ip;
+    int done;
+} g_dns;
 
 static void copy(uint8_t *to, const uint8_t *from, uint32_t n)
 {
@@ -184,6 +192,51 @@ static void dhcp_receive(const uint8_t *d, uint32_t len)
     }
 }
 
+/* bytes taken by the name at d[i], 0 when it runs past the end */
+static uint32_t dns_name_size(const uint8_t *d, uint32_t len, uint32_t i)
+{
+    uint32_t start = i;
+    while (i < len) {
+        if (!d[i])
+            return i + 1u - start;
+        if ((d[i] & 0xC0u) == 0xC0u)    /* pointer: always ends a name */
+            return i + 2u <= len ? i + 2u - start : 0u;
+        i += 1u + d[i];
+    }
+    return 0u;
+}
+
+static void dns_receive(const uint8_t *d, uint32_t len)
+{
+    uint32_t i, k, n, count, size;
+
+    if (len < 12u + g_dns.len || get16(d) != g_dns.id ||
+        !(d[2] & 0x80u) || get16(d + 4) != 1u)
+        return;
+    for (k = 0u; k < g_dns.len; ++k)    /* it must answer our question */
+        if (d[12u + k] != g_dns.question[k])
+            return;
+    g_dns.done = 1;
+    if (d[3] & 0x0Fu)                   /* the server reports an error */
+        return;
+    count = get16(d + 6);
+    i = 12u + g_dns.len;
+    while (count--) {
+        n = dns_name_size(d, len, i);
+        if (!n || i + n + 10u > len)
+            return;
+        i += n;
+        size = get16(d + i + 8);
+        if (i + 10u + size > len)
+            return;
+        if (get16(d + i) == 1u && get16(d + i + 2) == 1u && size == 4u) {
+            g_dns.ip = get32(d + i + 10);
+            return;
+        }
+        i += 10u + size;                /* a CNAME or other record */
+    }
+}
+
 static void ip_receive(const uint8_t *frame, const uint8_t *ip, uint32_t len)
 {
     uint32_t header, total;
@@ -200,6 +253,10 @@ static void ip_receive(const uint8_t *frame, const uint8_t *ip, uint32_t len)
     total -= header;
     if (ip[9] == PROTO_UDP && total >= 8u && get16(body + 2) == 68u)
         dhcp_receive(body + 8, total - 8u);
+    else if (ip[9] == PROTO_UDP && total >= 8u &&
+             get16(body) == 53u && get16(body + 2) == DNS_PORT &&
+             get32(ip + 12) == g_net.dns && get32(ip + 16) == g_net.ip)
+        dns_receive(body + 8, total - 8u);
     else if (ip[9] == PROTO_ICMP && g_net.ip && get32(ip + 16) == g_net.ip)
         icmp_receive(frame, get32(ip + 12), body, total);
 }
@@ -319,25 +376,35 @@ int net_dhcp(void)
     return 0;
 }
 
-int net_ping(uint32_t to, uint32_t *ms)
+/* MAC of the next hop towards `to`, asking by ARP when needed */
+static const uint8_t *next_hop(uint32_t to)
 {
-    uint8_t *icmp;
     const uint8_t *mac;
-    uint32_t hop, attempt, start, i;
+    uint32_t hop, attempt, start;
 
-    if (!g_net.up || !g_net.ip)
-        return -1;
     /* outside our network everything goes through the gateway */
     hop = (to & g_net.netmask) == (g_net.ip & g_net.netmask) ? to
                                                              : g_net.gateway;
     if (!hop)
-        return -1;
+        return NULL;
     for (attempt = 0u; !(mac = arp_find(hop)) && attempt < 3u; ++attempt) {
         arp_send(1u, NULL, hop);
         start = pit_get_ticks();
         while (!arp_find(hop) && pit_get_ticks() - start < 50u)
             net_poll();
     }
+    return arp_find(hop);
+}
+
+int net_ping(uint32_t to, uint32_t *ms)
+{
+    uint8_t *icmp;
+    const uint8_t *mac;
+    uint32_t start, i;
+
+    if (!g_net.up || !g_net.ip)
+        return -1;
+    mac = next_hop(to);
     if (!mac)
         return -1;
 
@@ -358,6 +425,71 @@ int net_ping(uint32_t to, uint32_t *ms)
     if (ms)
         *ms = (pit_get_ticks() - start) * 10u;
     return 0;
+}
+
+/* writes "www.example.com" as labels, returns the length or 0 if invalid */
+static uint32_t dns_encode(const char *name, uint8_t *out)
+{
+    uint32_t n = 0u, label;
+
+    while (*name) {
+        for (label = 0u; name[label] && name[label] != '.'; ++label)
+            ;
+        if (!label || label > 63u || n + label + 2u > 255u)
+            return 0u;
+        out[n++] = (uint8_t)label;
+        copy(out + n, (const uint8_t *)name, label);
+        n += label;
+        name += label;
+        if (*name == '.')
+            ++name;
+    }
+    if (!n)
+        return 0u;
+    out[n++] = 0u;
+    return n;
+}
+
+uint32_t net_resolve(const char *name)
+{
+    uint8_t *udp = g_frame_out + 34, *d = udp + 8;
+    const uint8_t *mac;
+    uint32_t n, attempt;
+
+    if (!g_net.up || !g_net.ip || !g_net.dns)
+        return 0u;
+    n = dns_encode(name, g_dns.question);
+    if (!n)
+        return 0u;
+    put16(g_dns.question + n, 1u);      /* type A */
+    put16(g_dns.question + n + 2u, 1u); /* class IN */
+    g_dns.len = n + 4u;
+    g_dns.id = (uint16_t)(g_dns.id + 1u + pit_get_ticks());
+    g_dns.ip = 0u;
+
+    for (attempt = 0u; attempt < 3u; ++attempt) {
+        mac = next_hop(g_net.dns);
+        if (!mac)
+            return 0u;
+        put16(d, g_dns.id);
+        put16(d + 2, 0x0100u);          /* please recurse */
+        put16(d + 4, 1u);               /* one question */
+        put16(d + 6, 0u);
+        put16(d + 8, 0u);
+        put16(d + 10, 0u);
+        copy(d + 12, g_dns.question, g_dns.len);
+        put16(udp, DNS_PORT);
+        put16(udp + 2, 53u);
+        put16(udp + 4, 20u + g_dns.len);
+        put16(udp + 6, 0u);             /* no checksum */
+        g_dns.done = 0;
+        ip_send(mac, g_net.dns, PROTO_UDP, 20u + g_dns.len);
+        if (wait_for(&g_dns.done, 200u))
+            break;
+    }
+    g_dns.len = 0u;                     /* ignore late answers */
+    g_dns.id++;
+    return g_dns.ip;
 }
 
 uint32_t net_aton(const char *text)

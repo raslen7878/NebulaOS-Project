@@ -283,7 +283,7 @@ void vmm_destroy_page_directory(page_directory_t *dir)
             vmm_free_pages(pt_phys, 1);
         }
     }
-    vmm_free_pages((uint32_t)(uintptr_t)dir, 1);
+    vmm_free_pages((uintptr_t)dir, 1);
 }
 
 static page_directory_t *g_current_dir = NULL;
@@ -305,7 +305,7 @@ void vmm_switch_page_directory(page_directory_t *dir)
     }
 #if defined(__i386__)
     if (dir) {
-        uint32_t cr3 = (uint32_t)(uintptr_t)dir;
+        uintptr_t cr3 = (uintptr_t)dir;
         __asm__ volatile ("mov %0, %%cr3" :: "r"(cr3));
     }
 #endif

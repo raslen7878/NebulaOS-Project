@@ -115,8 +115,8 @@ int ultra_fast_bridge_init(void)
     /* Initialize data buffers */
     for (int i = 0; i < 8; i++) {
         g_data_bridge.buffers[i].buffer_size = 64 * 1024; /* 64KB per buffer */
-        g_data_bridge.buffers[i].cpu_buffer = (void*)(0x10000000 + i * 65536);
-        g_data_bridge.buffers[i].disk_buffer = (void*)(0x20000000 + i * 65536);
+        g_data_bridge.buffers[i].cpu_buffer = (void*)(uintptr_t)(0x10000000 + i * 65536);
+        g_data_bridge.buffers[i].disk_buffer = (void*)(uintptr_t)(0x20000000 + i * 65536);
         g_data_bridge.buffers[i].data_ready = 0;
         g_data_bridge.buffers[i].transfer_active = 0;
     }

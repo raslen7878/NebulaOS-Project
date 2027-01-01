@@ -68,10 +68,11 @@ static int wav_header(wav_t *w, uint32_t *rate)
 #define TAIL_BYTES 192000u                 /* 1 s of silence: margin to stop */
 #define MAX_DATA   (64u * 1024u * 1024u)   /* about 6 minutes of stereo */
 
-extern uint32_t vmm_alloc_pages(uint32_t num_pages);
-extern void vmm_free_pages(uint32_t addr, uint32_t num_pages);
+extern uintptr_t vmm_alloc_pages(uint32_t num_pages);
+extern void vmm_free_pages(uintptr_t addr, uint32_t num_pages);
 
-static uint32_t g_buf, g_pages;            /* the loaded song */
+static uintptr_t g_buf;
+static uint32_t g_pages;            /* the loaded song */
 
 void wav_stop(void)
 {

@@ -28,5 +28,5 @@ const multiboot_info_t *multiboot_info(void)
         return 0;
     }
 
-    return (const multiboot_info_t *)multiboot_info_ptr;
+    return (const multiboot_info_t *)(uintptr_t)multiboot_info_ptr;
 }

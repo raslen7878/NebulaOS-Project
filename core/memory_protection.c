@@ -65,8 +65,8 @@ int memory_protect_process(int pid)
 int memory_validate_access(void *addr, size_t size, int write)
 {
     process_t *proc = &g_processes[g_current_process];
-    uint32_t start_addr = (uint32_t)addr;
-    uint32_t end_addr = start_addr + size;
+    uintptr_t start_addr = (uintptr_t)addr;
+    uintptr_t end_addr = start_addr + size;
 
     /* التحقق من حدود العناوين */
     if (start_addr >= KERNEL_SPACE_START && !proc->is_kernel_process) {
@@ -74,7 +74,7 @@ int memory_validate_access(void *addr, size_t size, int write)
     }
 
     /* التحقق من وجود الصفحات */
-    for (uint32_t addr_check = start_addr; addr_check < end_addr; addr_check += PAGE_SIZE) {
+    for (uintptr_t addr_check = start_addr; addr_check < end_addr; addr_check += PAGE_SIZE) {
         if (!vmm_is_page_mapped_for_process(proc, addr_check)) {
             return 0; /* Page not mapped */
         }
@@ -186,8 +186,8 @@ int memory_isolate_processes(int pid1, int pid2)
 int memory_share_region(int pid1, int pid2, void *addr, size_t size)
 {
     process_t *proc1, *proc2;
-    uint32_t start_addr = (uint32_t)addr;
-    uint32_t end_addr = start_addr + size;
+    uintptr_t start_addr = (uintptr_t)addr;
+    uintptr_t end_addr = start_addr + size;
 
     if (pid1 < 0 || pid1 >= MAX_PROCESSES ||
         pid2 < 0 || pid2 >= MAX_PROCESSES) return -1;
@@ -199,7 +199,7 @@ int memory_share_region(int pid1, int pid2, void *addr, size_t size)
         proc2->state == PROCESS_UNUSED) return -1;
 
     /* مشاركة الصفحات بين العمليتين */
-    for (uint32_t addr_check = start_addr; addr_check < end_addr; addr_check += PAGE_SIZE) {
+    for (uintptr_t addr_check = start_addr; addr_check < end_addr; addr_check += PAGE_SIZE) {
         if (!vmm_share_page(proc1, proc2, addr_check)) {
             return -1; /* Failed to share page */
         }
@@ -214,11 +214,11 @@ int memory_share_region(int pid1, int pid2, void *addr, size_t size)
 int memory_protect_region(void *addr, size_t size, int protection)
 {
     process_t *proc = &g_processes[g_current_process];
-    uint32_t start_addr = (uint32_t)addr;
-    uint32_t end_addr = start_addr + size;
+    uintptr_t start_addr = (uintptr_t)addr;
+    uintptr_t end_addr = start_addr + size;
 
     /* تطبيق الحماية على المنطقة */
-    for (uint32_t addr_check = start_addr; addr_check < end_addr; addr_check += PAGE_SIZE) {
+    for (uintptr_t addr_check = start_addr; addr_check < end_addr; addr_check += PAGE_SIZE) {
         if (!vmm_set_page_protection(proc, addr_check, protection)) {
             return -1; /* Failed to set protection */
         }

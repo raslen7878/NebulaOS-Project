@@ -21,6 +21,9 @@ int net_dhcp(void);
 /* 0 answered (round trip in ms), -1 cannot reach it, -2 no reply. */
 int net_ping(uint32_t ip, uint32_t *ms);
 
+/* IPv4 address of a host name through the DNS server, 0 when not found */
+uint32_t net_resolve(const char *name);
+
 /* "a.b.c.d" to a number, 0 when it is not an address */
 uint32_t net_aton(const char *text);
 /* out must hold 16 characters */

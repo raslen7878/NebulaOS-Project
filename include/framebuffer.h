@@ -10,7 +10,7 @@
 int framebuffer_init(void);
 int framebuffer_is_available(void);
 
-uint32_t framebuffer_get_address(void);
+uintptr_t framebuffer_get_address(void);
 uint32_t framebuffer_get_width(void);
 uint32_t framebuffer_get_height(void);
 uint32_t framebuffer_get_pitch(void);

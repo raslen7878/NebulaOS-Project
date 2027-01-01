@@ -32,7 +32,7 @@ typedef enum {
 
 /* Memory Block Structure */
 typedef struct memory_block {
-    uint32_t start_addr;
+    uintptr_t start_addr;
     uint32_t size;
     memory_block_type_t type;
     uint32_t ref_count;
@@ -222,7 +222,7 @@ static void* intelligent_malloc(uint32_t size)
     
     /* Standard allocation */
     memory_block_t *block = (memory_block_t*)0x1030000;  /* Simple allocation */
-    block->start_addr = (uint32_t)0x1040000;  /* Simple allocation */
+    block->start_addr = (uintptr_t)0x1040000;  /* Simple allocation */
     block->size = size;
     block->type = MEM_BLOCK_USED;
     block->ref_count = 1;

@@ -1,5 +1,6 @@
 /* Read-only PCI and xHCI capability discovery for the first USB host stage. */
 
+#include "dma.h"
 #include "../../include/xhci.h"
 #include "../../include/io.h"
 #include "../../include/serial.h"
@@ -58,7 +59,7 @@ typedef struct {
     uint8_t function;
     uint16_t vendor;
     uint16_t product;
-    uint32_t bar;
+    uintptr_t bar;
     uint16_t version;
     uint8_t max_ports;
     uint8_t max_slots;
@@ -66,7 +67,7 @@ typedef struct {
 
 static xhci_info_t g_xhci;
 static int g_xhci_found;
-static int xhci_start(uint32_t base);
+static int xhci_start(uintptr_t base);
 
 static uint32_t pci_read32(uint8_t bus, uint8_t device, uint8_t function,
                            uint8_t offset)
@@ -116,7 +117,8 @@ static int pci_mmio_bar(uint8_t bus, uint8_t device, uint8_t function,
 static void ehci_read_ports(uint8_t bus, uint8_t device, uint8_t function,
                             uint32_t pci_id)
 {
-    uint32_t base, cap0, hcs, operational, status, port_count, port;
+    uintptr_t base;
+    uint32_t cap0, hcs, operational, status, port_count, port;
     volatile uint32_t *regs;
 
     serial_write("[usb] EHCI controller");
@@ -167,7 +169,8 @@ static int xhci_read_capabilities(uint8_t bus, uint8_t device,
                                  uint8_t function)
 {
     uint16_t command;
-    uint32_t bar_low, bar_high = 0u, base, cap0, hcs1;
+    uint32_t bar_low, bar_high = 0u, cap0, hcs1;
+    uintptr_t base;
     uint32_t cap_length;
     volatile uint32_t *cap;
     uint32_t id;
@@ -285,10 +288,10 @@ static void delay_us(uint32_t us)   /* الـ interrupts مازالت مسكرة
         (void)inb(0x80);
 }
 
-static void wr(uint32_t addr, uint32_t v) { *(volatile uint32_t *)addr = v; }
-static uint32_t rd(uint32_t addr) { return *(volatile uint32_t *)addr; }
+static void wr(uintptr_t addr, uint32_t v) { *(volatile uint32_t *)addr = v; }
+static uint32_t rd(uintptr_t addr) { return *(volatile uint32_t *)addr; }
 
-static int wait_bits(uint32_t addr, uint32_t mask, uint32_t want)
+static int wait_bits(uintptr_t addr, uint32_t mask, uint32_t want)
 {
     uint32_t i;
     for (i = 0; i < 10000u; ++i) {
@@ -326,7 +329,8 @@ static uint32_t g_ndev;
 static uint32_t g_stage;       /* bit لكل مرحلة نجحت */
 static uint32_t g_draw_tick;
 static uint32_t g_last_err, g_err_count;
-static uint32_t g_n_ev, g_n_ign, g_n_ok, g_op, g_ctxsz;
+static uint32_t g_n_ev, g_n_ign, g_n_ok, g_ctxsz;
+static uintptr_t g_op;
 static void draw_status(void);
 #define IDX ((uint32_t)(d - g_dev))
 static uint8_t g_out_ctx[MAX_DEV][4096] __attribute__((aligned(4096)));
@@ -334,7 +338,8 @@ static trb_t g_ep0_ring[MAX_DEV][RING_TRBS] __attribute__((aligned(4096)));
 static trb_t g_int_ring[MAX_DEV][RING_TRBS] __attribute__((aligned(4096)));
 #define INT_DEPTH 4u     /* قداش TRB جاهز في نفس الوقت لكل جهاز */
 static uint8_t g_report[MAX_DEV][RING_TRBS][64] __attribute__((aligned(4096)));
-static uint32_t g_cmd_idx, g_evt_idx, g_db, g_rt;
+static uint32_t g_cmd_idx, g_evt_idx;
+static uintptr_t g_db, g_rt;
 
 /* يستنى event من نوع معين، ويتعدى على الباقي (port change...) */
 static uint32_t g_ev_ptr;   /* عنوان الـ TRB متاع آخر event */
@@ -352,7 +357,7 @@ static int next_event(uint32_t *d2, uint32_t *d3)
         g_evt_idx = 0u;
         g_evt_cycle ^= 1u;
     }
-    wr(g_rt + 0x38u, (uint32_t)&g_evt_ring[g_evt_idx] | 8u);
+    wr(g_rt + 0x38u, dma32(&g_evt_ring[g_evt_idx]) | 8u);
     wr(g_rt + 0x3Cu, 0u);                 /* 64-bit كيما Linux */
     return 1;
 }
@@ -464,7 +469,7 @@ static int control_xfer(uint32_t setup, uint32_t len)   /* len>0: قراية */
     ep0_push(setup, (len << 16) | g_ctl_idx, 8u,
              ((len ? 3u : 0u) << 16) | (2u << 10) | (1u << 6));
     if (len)
-        ep0_push((uint32_t)g_desc, 0u, len, (1u << 16) | (3u << 10));
+        ep0_push(dma32(g_desc), 0u, len, (1u << 16) | (3u << 10));
     ep0_push(0u, 0u, 0u, (len ? 0u : 1u << 16) | (4u << 10) | (1u << 5));
     wr(g_db + d->slot * 4u, 1u);
     g_ctl_idx = 0u;
@@ -474,13 +479,13 @@ static int control_xfer(uint32_t setup, uint32_t len)   /* len>0: قراية */
 static void int_queue(void)    /* نطلبو report جديد من الماوس */
 {
     trb_t *t = &g_int_ring[IDX][d->int_idx];
-    t->d[0] = (uint32_t)g_report[IDX][d->int_idx];
+    t->d[0] = dma32(g_report[IDX][d->int_idx]);
     t->d[1] = 0u;
     t->d[2] = d->mps;
     t->d[3] = (1u << 10) | (1u << 5) | (1u << 2) | d->int_cycle;
     if (++d->int_idx == RING_TRBS - 1u) {     /* Link TRB: نرجعو للأول */
         t = &g_int_ring[IDX][d->int_idx];
-        t->d[0] = (uint32_t)g_int_ring[IDX];
+        t->d[0] = dma32(g_int_ring[IDX]);
         t->d[3] = (6u << 10) | 2u | d->int_cycle;
         d->int_idx = 0u;
         d->int_cycle ^= 1u;
@@ -552,9 +557,9 @@ static int mouse_setup(uint32_t speed, uint32_t ctx)
     c = (uint32_t *)(g_in_ctx + (dci + 1u) * ctx);
     c[0] = interval << 16;
     c[1] = (3u << 1) | (7u << 3) | (mps << 16);
-    c[2] = (uint32_t)g_int_ring[IDX] | 1u;
+    c[2] = dma32(g_int_ring[IDX]) | 1u;
     c[4] = mps | (mps << 16);
-    if (command(12u, (uint32_t)g_in_ctx, d->slot, 0) != 1) { /* configure EP */
+    if (command(12u, dma32(g_in_ctx), d->slot, 0) != 1) { /* configure EP */
         serial_write_line("[xhci]  configure endpoint failed");
         return -1;
     }
@@ -656,7 +661,7 @@ int xhci_poll(void)
             continue;
         /* Intel يبعث event ثاني "spurious" لنفس الـ TRB: نتجاهلوه */
         ++g_n_ev;
-        d->pending = (uint32_t)&g_int_ring[IDX][d->deq];
+        d->pending = dma32(&g_int_ring[IDX][d->deq]);
         if (g_ev_ptr != d->pending) {
             ++g_n_ign;
             continue;
@@ -668,7 +673,7 @@ int xhci_poll(void)
             ++g_err_count;
             if (g_cmd_idx + 3u < RING_TRBS) {
                 (void)cmd_ep(14u, 0u, d->dci);
-                (void)cmd_ep(16u, (uint32_t)&g_int_ring[IDX][d->int_idx] |
+                (void)cmd_ep(16u, dma32(&g_int_ring[IDX][d->int_idx]) |
                                   d->int_cycle, d->dci);
             }
             d->deq = d->int_idx;
@@ -733,11 +738,11 @@ static int xhci_enumerate(uint32_t port, uint32_t speed, uint32_t ctx)
     c[1] = port << 16;
     c = (uint32_t *)(g_in_ctx + 2u * ctx);          /* EP0 context */
     c[1] = (3u << 1) | (4u << 3) | (mps << 16);
-    c[2] = (uint32_t)g_ep0_ring[IDX] | 1u;
+    c[2] = dma32(g_ep0_ring[IDX]) | 1u;
     c[4] = 8u;
-    g_dcbaa[slot] = (uint32_t)g_out_ctx[IDX];
+    g_dcbaa[slot] = dma32(g_out_ctx[IDX]);
 
-    code = command(11u, (uint32_t)g_in_ctx, slot, 0);   /* Address Device */
+    code = command(11u, dma32(g_in_ctx), slot, 0);   /* Address Device */
     if (code != 1) {
         serial_write("[xhci] address device failed, code ");
         serial_write_dec((uint32_t)code);
@@ -752,7 +757,7 @@ static int xhci_enumerate(uint32_t port, uint32_t speed, uint32_t ctx)
     g_ep0_ring[IDX][0].d[1] = 18u << 16;
     g_ep0_ring[IDX][0].d[2] = 8u;
     g_ep0_ring[IDX][0].d[3] = (3u << 16) | (2u << 10) | (1u << 6) | 1u;
-    g_ep0_ring[IDX][1].d[0] = (uint32_t)g_desc;
+    g_ep0_ring[IDX][1].d[0] = dma32(g_desc);
     g_ep0_ring[IDX][1].d[2] = 18u;
     g_ep0_ring[IDX][1].d[3] = (1u << 16) | (3u << 10) | 1u;
     g_ep0_ring[IDX][2].d[3] = (4u << 10) | (1u << 5) | 1u;
@@ -783,7 +788,7 @@ static uint64_t g_scratch_ptrs[32] __attribute__((aligned(64)));
 static uint8_t g_scratch_pages[32][4096] __attribute__((aligned(4096)));
 
 /* ناخذو الـ controller من الـ BIOS (USB Legacy Support capability) */
-static int bios_handoff(uint32_t base)
+static int bios_handoff(uintptr_t base)
 {
     uint32_t off = ((rd(base + 0x10u) >> 16) & 0xFFFFu) << 2;
     uint32_t guard;
@@ -897,15 +902,15 @@ static void draw_status(void)
 static uint32_t g_enum_failed;    /* an enumeration failed in this attempt */
 static uint32_t g_bad_ports;      /* bit per port that failed */
 
-static int xhci_start_once(uint32_t base, int last)
+static int xhci_start_once(uintptr_t base, int last)
 {
-    uint32_t op = base + (rd(base) & 0xFFu);
+    uintptr_t op = base + (rd(base) & 0xFFu);
     g_op = op;
     g_ctxsz = (rd(base + 0x10u) & 4u) ? 64u : 32u;
     g_stage = 0u;
     g_enum_failed = 0u;
-    uint32_t db = base + (rd(base + 0x14u) & ~3u);
-    uint32_t rt = base + (rd(base + 0x18u) & ~0x1Fu);
+    uintptr_t db = base + (rd(base + 0x14u) & ~3u);
+    uintptr_t rt = base + (rd(base + 0x18u) & ~0x1Fu);
     uint32_t port, i;
 
     if (bios_handoff(base) == 0)
@@ -927,26 +932,26 @@ static int xhci_start_once(uint32_t base, int last)
             return -1;
         }
         for (i = 0; i < n; ++i)
-            g_scratch_ptrs[i] = (uint32_t)g_scratch_pages[i];
+            g_scratch_ptrs[i] = dma32(g_scratch_pages[i]);
         if (n)
-            g_dcbaa[0] = (uint32_t)g_scratch_ptrs;
+            g_dcbaa[0] = dma32(g_scratch_ptrs);
     }
     if (g_xhci.vendor == 0x8086u && g_xhci.product == 0x1E31u)
         intel_route_ports();
     wr(op + 0x38u, g_xhci.max_slots);
-    wr(op + 0x30u, (uint32_t)g_dcbaa);
+    wr(op + 0x30u, dma32(g_dcbaa));
     wr(op + 0x34u, 0u);
-    wr(op + 0x18u, (uint32_t)g_cmd_ring | 1u);
+    wr(op + 0x18u, dma32(g_cmd_ring) | 1u);
     wr(op + 0x1Cu, 0u);
 
-    g_erst[0] = (uint32_t)g_evt_ring;
+    g_erst[0] = dma32(g_evt_ring);
     g_erst[1] = 0u;
     g_erst[2] = RING_TRBS;
     g_erst[3] = 0u;
     wr(rt + 0x28u, 1u);
-    wr(rt + 0x38u, (uint32_t)g_evt_ring);
+    wr(rt + 0x38u, dma32(g_evt_ring));
     wr(rt + 0x3Cu, 0u);
-    wr(rt + 0x30u, (uint32_t)g_erst);
+    wr(rt + 0x30u, dma32(g_erst));
     wr(rt + 0x34u, 0u);
 
     wr(op, 1u);                                 /* run */
@@ -980,7 +985,7 @@ static int xhci_start_once(uint32_t base, int last)
                 delay_us(800000u);
             }
             for (port = 0; port < g_xhci.max_ports; ++port) {
-                uint32_t reg = op + 0x400u + port * 0x10u;
+                uintptr_t reg = op + 0x400u + port * 0x10u;
                 uint32_t k, owned = 0;
                 for (k = 0; k < g_ndev; ++k)
                     if (g_dev[k].port == port + 1u)
@@ -1024,7 +1029,7 @@ static int xhci_start_once(uint32_t base, int last)
     return 0;
 }
 
-static int xhci_start(uint32_t base)
+static int xhci_start(uintptr_t base)
 {
     int attempt, rc = -1;
 

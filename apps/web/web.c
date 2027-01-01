@@ -22,6 +22,9 @@ static int pending;                 /* first digit of a two digit number */
 #define IMAGES 8
 static struct { char src[256]; image_t img; int ok; } images[IMAGES];
 static int nimages;
+static int bold, under, strike, mark, indent;
+#define LEFT   (MARGIN + indent)
+#define INDENT 32
 
 static char low(char c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
 /* does s start with the lower case word w? */
@@ -89,9 +92,9 @@ static void parse_css(const char *s)
 }
 static void newline(int gap)
 {
-    if (x > MARGIN) y += line_h;
+    if (x > LEFT) y += line_h;
     y += gap;
-    x = MARGIN;
+    x = LEFT;
     space = 0;
 }
 /* one glyph of the UI font; returns its width */
@@ -116,14 +119,30 @@ static void word(const char *w, int len, int scale, uint32_t c)
     int i, width = 0, py;
     int right = (int)framebuffer_get_width() - MARGIN;
     for (i = 0; i < len; ++i) width += ui_regular_width[w[i] - 32] * scale;
-    if (space && x > MARGIN) x += ui_regular_width[0] * scale;
-    if (x + width > right && x > MARGIN) { x = MARGIN; y += line_h; }
+    int gap = space && x > LEFT ? ui_regular_width[0] * scale : 0;
+    int h = (int)UI_FONT_HEIGHT * scale;
+
+    if (x + gap + width > right && x > LEFT) { x = LEFT; y += line_h; gap = 0; }
     py = y - scroll;
+    if (mark && py >= TOP && py + h < (int)framebuffer_get_height() &&
+        x + gap + width <= right)
+        framebuffer_fill_rect(x, py, gap + width, h,
+                              framebuffer_rgb(255, 230, 90));
+    /* underline and strike also cover the space before the word */
+    if (py >= TOP && py + h < (int)framebuffer_get_height() &&
+        x + gap + width <= right) {
+        if (under) framebuffer_fill_rect(x, py + h - 2 * scale, gap + width, scale, c);
+        if (strike) framebuffer_fill_rect(x, py + h / 2, gap + width, scale, c);
+    }
+    x += gap;
     for (i = 0; i < len; ++i) {
         int gw = ui_regular_width[w[i] - 32] * scale;
         if (x + gw <= right && py >= TOP &&
             py + (int)UI_FONT_HEIGHT * scale < (int)framebuffer_get_height())
+        {
             glyph(x, py, w[i], scale, c);
+            if (bold) glyph(x + 1, py, w[i], scale, c);
+        }
         x += gw;
     }
     space = 0;
@@ -204,7 +223,7 @@ static void input(const char *t, uint32_t text)
         for (i = 0; i < len; ++i) value[i] = '*';
     n = number(t, color[A], 1);
     x += ui_regular_width[0];
-    if (x + FIELD_W > right) { x = MARGIN; y += line_h; }
+    if (x + FIELD_W > right) { x = LEFT; y += line_h; }
     py = y - scroll;
     box(x, py - 2, FIELD_W, UI_FONT_HEIGHT + 4, n >= 0 && n == editing);
     if (visible(py)) {
@@ -225,7 +244,7 @@ static void textarea(const char *t)
 {
     static char value[VALUE_MAX];
     char rows_attr[8];
-    int width = (int)framebuffer_get_width() - 2 * MARGIN, rows = 3;
+    int width = (int)framebuffer_get_width() - MARGIN - LEFT, rows = 3;
     int pass, i, n, line = 0, lines = 1, w, py;
 
     if (html_attr(t, "rows", rows_attr, sizeof(rows_attr)) && rows_attr[0] >= '1' &&
@@ -236,20 +255,20 @@ static void textarea(const char *t)
     newline(4);
     n = number(t, color[A], 1);
     y += line_h;
-    x = MARGIN;
+    x = LEFT;
     space = 0;
     py = y - scroll;
-    box(MARGIN, py - 4, width, rows * 18 + 8, n >= 0 && n == editing);
+    box(LEFT, py - 4, width, rows * 18 + 8, n >= 0 && n == editing);
     /* first pass counts the wrapped lines, second draws the last `rows` */
     for (pass = 0; pass < 2; ++pass) {
         line = 0;
-        w = MARGIN + 6;
+        w = LEFT + 6;
         for (i = 0; value[i]; ++i) {
             char c = value[i] == '\n' ? '\n' :
                      value[i] >= 32 && value[i] < 127 ? value[i] : '?';
-            if (c == '\n' || w + ui_regular_width[c - 32] > MARGIN + width - 16) {
+            if (c == '\n' || w + ui_regular_width[c - 32] > LEFT + width - 16) {
                 ++line;
-                w = MARGIN + 6;
+                w = LEFT + 6;
                 if (c == '\n') continue;
             }
             if (pass && line >= lines - rows && visible(py + (line - (lines > rows ? lines - rows : 0)) * 18))
@@ -320,7 +339,7 @@ static void free_images(void)
 /* draws on its own line, shrunk to fit the width, blended over the background */
 static void picture(const image_t *im)
 {
-    uint32_t maxw = framebuffer_get_width() - 2 * MARGIN;
+    uint32_t maxw = framebuffer_get_width() - MARGIN - LEFT;
     uint32_t dw = im->w < maxw ? im->w : maxw;
     uint32_t dh = im->h * dw / im->w, dx, dy;
     int sh = (int)framebuffer_get_height();
@@ -337,7 +356,7 @@ static void picture(const image_t *im)
             uint32_t r = (s[0] * a + ((back >> 16) & 255) * (255 - a)) / 255;
             uint32_t g = (s[1] * a + ((back >> 8) & 255) * (255 - a)) / 255;
             uint32_t b = (s[2] * a + (back & 255) * (255 - a)) / 255;
-            framebuffer_put_pixel(MARGIN + dx, py, framebuffer_rgb(r, g, b));
+            framebuffer_put_pixel(LEFT + dx, py, framebuffer_rgb(r, g, b));
         }
     }
     y += (int)dh + 4;
@@ -348,6 +367,7 @@ static void render(const char *s)
     char w[96];
     const char *p;
 
+    bold = under = strike = mark = indent = 0;
     x = MARGIN; y = TOP + 12; line_h = 24; nlinks = 0; space = 0;
     for (p = s; *p; ++p) {
         unsigned char c = *p;
@@ -388,7 +408,7 @@ static void render(const char *s)
             newline(8); st = BODY; scale = 1; line_h = 24;
         } else if (is_tag(p, "p")) { newline(10); st = P; }
         else if (is_tag(p, "/p")) { newline(6); st = BODY; }
-        else if (is_tag(p, "br")) { if (x == MARGIN) y += line_h; else newline(0); }
+        else if (is_tag(p, "br")) { if (x == LEFT) y += line_h; else newline(0); }
         else if (is_tag(p, "div") || is_tag(p, "/div") || is_tag(p, "tr") ||
                  is_tag(p, "ul") || is_tag(p, "/ul")) newline(0);
         else if (is_tag(p, "li")) { newline(2); word("-", 1, scale, color[st]); space = 1; }
@@ -408,6 +428,37 @@ static void render(const char *s)
                 in_a = 1;
             }
         } else if (is_tag(p, "/a")) in_a = 0;
+        else if (is_tag(p, "b") || is_tag(p, "strong")) bold++;
+        else if (is_tag(p, "/b") || is_tag(p, "/strong")) { if (bold) bold--; }
+        else if (is_tag(p, "u")) under = 1;
+        else if (is_tag(p, "/u")) under = 0;
+        else if (is_tag(p, "s")) strike = 1;
+        else if (is_tag(p, "/s")) strike = 0;
+        else if (is_tag(p, "mark")) mark = 1;
+        else if (is_tag(p, "/mark")) mark = 0;
+        else if (is_tag(p, "h4") || is_tag(p, "h5") || is_tag(p, "h6")) {
+            newline(8); st = BODY; bold++;
+        } else if (is_tag(p, "/h4") || is_tag(p, "/h5") || is_tag(p, "/h6")) {
+            newline(6); if (bold) bold--;
+        } else if (is_tag(p, "hr")) {
+            int hy;
+            newline(8);
+            hy = y - scroll;
+            if (hy >= TOP && hy + 2 < (int)framebuffer_get_height())
+                framebuffer_fill_rect(LEFT, hy,
+                    (int)framebuffer_get_width() - MARGIN - LEFT, 2, color[BODY]);
+            y += 10;
+        } else if (is_tag(p, "blockquote")) {
+            newline(6); indent += INDENT; x = LEFT;
+        } else if (is_tag(p, "/blockquote")) {
+            newline(6); if (indent) indent -= INDENT; x = LEFT;
+        } else if (is_tag(p, "header") || is_tag(p, "/header") ||
+                   is_tag(p, "footer") || is_tag(p, "/footer") ||
+                   is_tag(p, "nav") || is_tag(p, "/nav") ||
+                   is_tag(p, "section") || is_tag(p, "/section") ||
+                   is_tag(p, "article") || is_tag(p, "/article") ||
+                   is_tag(p, "main") || is_tag(p, "/main"))
+            newline(4);
         p = html_tag_end(p);
         if (!*p) break;
     }

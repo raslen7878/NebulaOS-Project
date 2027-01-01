@@ -9,6 +9,7 @@ OBJCOPY = $(CROSS_COMPILE)objcopy
 
 # Flags
 CFLAGS  = -Wall -Wextra -m32 -ffreestanding -fstack-protector-strong -mstack-protector-guard=global
+CFLAGS += -MMD -MP
 CFLAGS += -fno-builtin -nostdlib -Os
 CFLAGS += -fno-pie -no-pie
 CFLAGS += -fno-omit-frame-pointer
@@ -50,7 +51,7 @@ CORE_SRCS += core/ram_monitor.c core/access_predictor.c core/ai_model_bridge.c c
 CORE_SRCS += core/process_energy_tracker.c core/hibernation_manager.c core/acpi_driver.c
 CORE_SRCS += core/power_predictor_lstm.c core/thermal_monitor.c core/security_attestation.c
 CORE_SRCS += core/user_space.c core/memory_protection.c
-CORE_SRCS += core/user_files.c core/user_exec.c
+CORE_SRCS += core/user_files.c core/user_exec.c core/user_gui.c
 CORE_SRCS += core/stack_protect.c
 CORE_SRCS += core/user_console.c
 ARCH_SRCS = arch/gdt.c arch/idt.c arch/pic.c arch/irq.c arch/panic.c
@@ -104,7 +105,7 @@ CORE_OBJS += $(BUILD_DIR)/ram_monitor.o $(BUILD_DIR)/access_predictor.o $(BUILD_
 CORE_OBJS += $(BUILD_DIR)/process_energy_tracker.o $(BUILD_DIR)/hibernation_manager.o $(BUILD_DIR)/acpi_driver.o
 CORE_OBJS += $(BUILD_DIR)/power_predictor_lstm.o $(BUILD_DIR)/thermal_monitor.o $(BUILD_DIR)/security_attestation.o
 CORE_OBJS += $(BUILD_DIR)/user_space.o $(BUILD_DIR)/memory_protection.o
-CORE_OBJS += $(BUILD_DIR)/user_files.o $(BUILD_DIR)/user_exec.o
+CORE_OBJS += $(BUILD_DIR)/user_files.o $(BUILD_DIR)/user_exec.o $(BUILD_DIR)/user_gui.o
 CORE_OBJS += $(BUILD_DIR)/user_console.o
 ARCH_OBJS = $(BUILD_DIR)/gdt.o $(BUILD_DIR)/idt.o $(BUILD_DIR)/pic.o $(BUILD_DIR)/irq.o $(BUILD_DIR)/panic.o $(BUILD_DIR)/timer.o
 ARCH_ASM_OBJS = $(BUILD_DIR)/gdt_idt.o $(BUILD_DIR)/context_switch.o
@@ -474,6 +475,10 @@ $(BUILD_DIR)/user_files.o: core/user_files.c | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 	@echo "  [CC]    $< -> $@"
 
+$(BUILD_DIR)/user_gui.o: core/user_gui.c | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+	@echo "  [CC]    $< -> $@"
+
 $(BUILD_DIR)/user_exec.o: core/user_exec.c | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 	@echo "  [CC]    $< -> $@"
@@ -707,7 +712,7 @@ iso: $(ELF_TARGET)
 
 $(BUILD_DIR)/sdk/%.o: sdk/%.c | $(BUILD_DIR)
 	@mkdir -p $(dir $@)
-	gcc -Wall -Wextra -m32 -ffreestanding -fno-stack-protector -fno-builtin -nostdlib -Os -fno-pie -no-pie -fno-omit-frame-pointer -Iinclude -Isdk/include -c $< -o $@
+	gcc -Wall -Wextra -m32 -ffreestanding -fno-stack-protector -fno-builtin -nostdlib -Os -fno-pie -no-pie -fno-omit-frame-pointer -Iinclude -Isdk/include -MMD -MP -c $< -o $@
 
 # Boot the OS in QEMU and check it
 test: $(ELF_TARGET)
@@ -715,3 +720,6 @@ test: $(ELF_TARGET)
 	python3 tools/test.py
 
 .PHONY: test
+
+# rebuild objects when a header they include changes
+-include $(shell find $(BUILD_DIR) -name "*.d" 2>/dev/null)

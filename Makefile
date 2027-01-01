@@ -9,6 +9,7 @@ OBJCOPY = $(CROSS_COMPILE)objcopy
 
 # Flags
 CFLAGS  = -Wall -Wextra -m32 -ffreestanding -fstack-protector-strong -mstack-protector-guard=global
+CFLAGS += -MMD -MP
 CFLAGS += -fno-builtin -nostdlib -Os
 CFLAGS += -fno-pie -no-pie
 CFLAGS += -fno-omit-frame-pointer
@@ -707,7 +708,7 @@ iso: $(ELF_TARGET)
 
 $(BUILD_DIR)/sdk/%.o: sdk/%.c | $(BUILD_DIR)
 	@mkdir -p $(dir $@)
-	gcc -Wall -Wextra -m32 -ffreestanding -fno-stack-protector -fno-builtin -nostdlib -Os -fno-pie -no-pie -fno-omit-frame-pointer -Iinclude -Isdk/include -c $< -o $@
+	gcc -Wall -Wextra -m32 -ffreestanding -fno-stack-protector -fno-builtin -nostdlib -Os -fno-pie -no-pie -fno-omit-frame-pointer -Iinclude -Isdk/include -MMD -MP -c $< -o $@
 
 # Boot the OS in QEMU and check it
 test: $(ELF_TARGET)
@@ -715,3 +716,6 @@ test: $(ELF_TARGET)
 	python3 tools/test.py
 
 .PHONY: test
+
+# rebuild objects when a header they include changes
+-include $(shell find $(BUILD_DIR) -name "*.d" 2>/dev/null)

@@ -70,21 +70,23 @@ int gui_checkbox(int win, const char *t, int x, int y) { return gui_add(win, 4, 
 
 int gui_get_text(int win, int id, char *out, int size)
 {
-    char t[GUI_TEXT_MAX];
+    static char t[GUI_AREA_MAX];
     int i;
     if (size <= 0 || sc(209, win, id, (int)t) < 0)
         return -1;
-    for (i = 0; i < size - 1 && i < GUI_TEXT_MAX - 1 && t[i]; i++)
+    for (i = 0; i < size - 1 && t[i]; i++)
         out[i] = t[i];
     out[i] = 0;
     return i;
 }
 
-int gui_checked(int win, int id)
-{
-    char t[GUI_TEXT_MAX];
-    return sc(209, win, id, (int)t);
-}
+int gui_checked(int win, int id)            { return sc(209, win, id, 0); }
+int gui_value(int win, int id)              { return sc(209, win, id, 0); }
+int gui_set_value(int win, int id, int v)   { return sc(210, win, id, v); }
+int gui_slider(int win, int x, int y, int w, int h)   { return gui_add(win, 5, "", x, y, w, h); }
+int gui_progress(int win, int x, int y, int w, int h) { return gui_add(win, 6, "", x, y, w, h); }
+int gui_textarea(int win, int x, int y, int w, int h) { return gui_add(win, 7, "", x, y, w, h); }
+int gui_menu(int win, const char *spec)     { return gui_add(win, 8, spec, 0, 0, 0, 0); }
 
 int gui_open(const char *title, const char *button)
 {

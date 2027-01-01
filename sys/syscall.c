@@ -56,6 +56,7 @@
 #define SYS_gui_add     207
 #define SYS_gui_set     208
 #define SYS_gui_get     209
+#define SYS_gui_value   210
 #define SYS_getpid      20
 #define SYS_lseek       19
 #define SYS_getppid     64
@@ -307,7 +308,7 @@ static int sys_gui_add(uint32_t handle, uint32_t spec, uint32_t a2, uint32_t a3,
 
 static int sys_gui_set(uint32_t handle, uint32_t id, uint32_t text, uint32_t a3, uint32_t a4)
 {
-    char t[UGUI_TEXT_MAX];
+    static char t[UGUI_AREA_MAX];       /* syscalls run with interrupts off */
     (void)a3; (void)a4;
     /* an empty string is a valid text */
     if (!caller_is_user() || user_copy_string(t, sizeof(t), text) < 0)
@@ -317,15 +318,26 @@ static int sys_gui_set(uint32_t handle, uint32_t id, uint32_t text, uint32_t a3,
 
 static int sys_gui_get(uint32_t handle, uint32_t id, uint32_t out, uint32_t a3, uint32_t a4)
 {
-    char t[UGUI_TEXT_MAX];
+    const char *t;
+    uint32_t len;
     int n;
     (void)a3; (void)a4;
-    if (!caller_is_user() || !user_buf_ok(out, sizeof(t), 1))
+    if (!caller_is_user())
         return -1;
-    n = ugui_get(g_current_process, (int)handle, (int)id, t);
-    if (n >= 0 && copy_to_user(out, t, sizeof(t)) < 0)
+    n = ugui_get(g_current_process, (int)handle, (int)id, &t);
+    if (n < 0 || !out)                  /* out = 0: only the value */
+        return n;
+    len = (uint32_t)strlen(t) + 1u;
+    if (!user_buf_ok(out, len, 1) || copy_to_user(out, t, len) < 0)
         return -1;
     return n;
+}
+
+static int sys_gui_value(uint32_t handle, uint32_t id, uint32_t value, uint32_t a3, uint32_t a4)
+{
+    (void)a3; (void)a4;
+    return caller_is_user()
+        ? ugui_set_value(g_current_process, (int)handle, (int)id, (int)value) : -1;
 }
 
 static int sys_gui_wait(uint32_t handle, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4)
@@ -698,6 +710,7 @@ void syscall_init(void)
     syscall_table[SYS_gui_add]    = sys_gui_add;
     syscall_table[SYS_gui_set]    = sys_gui_set;
     syscall_table[SYS_gui_get]    = sys_gui_get;
+    syscall_table[SYS_gui_value]  = sys_gui_value;
     syscall_table[SYS_lseek]      = sys_lseek;
     syscall_table[SYS_write]      = sys_write;
     syscall_table[SYS_getpid]     = sys_getpid;

@@ -46,6 +46,52 @@ void *sbrk(int inc)
     return (void *)old;
 }
 
-int gui_open(const char *t, const char *b) { return sc(204, (int)t, (int)b, 0); }
+int gui_window(const char *t, int w, int h) { return sc(204, (int)t, w, h); }
 int gui_wait(int win)                      { return sc(205, win, 0, 0); }
 int gui_close(int win)                     { return sc(206, win, 0, 0); }
+int gui_set_text(int win, int id, const char *t) { return sc(208, win, id, (int)t); }
+
+/* same layout as ugui_spec_t in the kernel */
+struct gui_spec { int type, x, y, w, h; char text[GUI_TEXT_MAX]; };
+
+static int gui_add(int win, int type, const char *text, int x, int y, int w, int h)
+{
+    struct gui_spec s = { type, x, y, w, h, { 0 } };
+    int i;
+    for (i = 0; text[i] && i < GUI_TEXT_MAX - 1; i++)
+        s.text[i] = text[i];
+    return sc(207, win, (int)&s, 0);
+}
+
+int gui_label(int win, const char *t, int x, int y)  { return gui_add(win, 1, t, x, y, 0, 0); }
+int gui_button(int win, const char *t, int x, int y, int w, int h) { return gui_add(win, 2, t, x, y, w, h); }
+int gui_input(int win, int x, int y, int w, int h)   { return gui_add(win, 3, "", x, y, w, h); }
+int gui_checkbox(int win, const char *t, int x, int y) { return gui_add(win, 4, t, x, y, 0, 0); }
+
+int gui_get_text(int win, int id, char *out, int size)
+{
+    char t[GUI_TEXT_MAX];
+    int i;
+    if (size <= 0 || sc(209, win, id, (int)t) < 0)
+        return -1;
+    for (i = 0; i < size - 1 && i < GUI_TEXT_MAX - 1 && t[i]; i++)
+        out[i] = t[i];
+    out[i] = 0;
+    return i;
+}
+
+int gui_checked(int win, int id)
+{
+    char t[GUI_TEXT_MAX];
+    return sc(209, win, id, (int)t);
+}
+
+int gui_open(const char *title, const char *button)
+{
+    int win = gui_window(title, 300, 160);
+    if (win >= 0 && gui_button(win, button, 80, 80, 140, 36) < 0) {
+        gui_close(win);
+        return -1;
+    }
+    return win;
+}

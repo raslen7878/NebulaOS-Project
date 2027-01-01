@@ -9914,9 +9914,9 @@ void desktop_gui_poll(void)
             {
                 uint32_t before = window_manager_count();
                 int fired = ui_timers_run(now);
-                ugui_poll();       /* windows of user programs */
+                int gui_changed = ugui_poll();   /* windows of user programs */
                 window_poll_closed();
-                redraw = window_animate_widgets() | fired;
+                redraw = window_animate_widgets() | fired | gui_changed;
                 if (window_manager_count() != before)
                     desktop_compose(0u, 0u, framebuffer_get_width(),
                                     framebuffer_get_height());

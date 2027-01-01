@@ -53,6 +53,9 @@
 #define SYS_gui_open    204
 #define SYS_gui_wait    205
 #define SYS_gui_close   206
+#define SYS_gui_add     207
+#define SYS_gui_set     208
+#define SYS_gui_get     209
 #define SYS_getpid      20
 #define SYS_lseek       19
 #define SYS_getppid     64
@@ -283,14 +286,46 @@ static int sys_open(uint32_t path, uint32_t flags, uint32_t mode, uint32_t a3, u
     return ufile_open(g_current_process, kpath, flags);
 }
 
-static int sys_gui_open(uint32_t title, uint32_t button, uint32_t a2, uint32_t a3, uint32_t a4)
+static int sys_gui_open(uint32_t title, uint32_t w, uint32_t h, uint32_t a3, uint32_t a4)
 {
-    char t[UGUI_TEXT_MAX], b[UGUI_TEXT_MAX];
-    (void)a2; (void)a3; (void)a4;
-    if (!caller_is_user() || user_copy_string(t, sizeof(t), title) <= 0 ||
-        user_copy_string(b, sizeof(b), button) <= 0)
+    char t[UGUI_TEXT_MAX];
+    (void)a3; (void)a4;
+    if (!caller_is_user() || user_copy_string(t, sizeof(t), title) <= 0)
         return -1;
-    return ugui_open(g_current_process, t, b);
+    return ugui_open(g_current_process, t, (int)w, (int)h);
+}
+
+static int sys_gui_add(uint32_t handle, uint32_t spec, uint32_t a2, uint32_t a3, uint32_t a4)
+{
+    ugui_spec_t s;
+    (void)a2; (void)a3; (void)a4;
+    if (!caller_is_user() || !user_buf_ok(spec, sizeof(s), 0) ||
+        copy_from_user(&s, spec, sizeof(s)) < 0)
+        return -1;
+    return ugui_add(g_current_process, (int)handle, &s);
+}
+
+static int sys_gui_set(uint32_t handle, uint32_t id, uint32_t text, uint32_t a3, uint32_t a4)
+{
+    char t[UGUI_TEXT_MAX];
+    (void)a3; (void)a4;
+    /* an empty string is a valid text */
+    if (!caller_is_user() || user_copy_string(t, sizeof(t), text) < 0)
+        return -1;
+    return ugui_set(g_current_process, (int)handle, (int)id, t);
+}
+
+static int sys_gui_get(uint32_t handle, uint32_t id, uint32_t out, uint32_t a3, uint32_t a4)
+{
+    char t[UGUI_TEXT_MAX];
+    int n;
+    (void)a3; (void)a4;
+    if (!caller_is_user() || !user_buf_ok(out, sizeof(t), 1))
+        return -1;
+    n = ugui_get(g_current_process, (int)handle, (int)id, t);
+    if (n >= 0 && copy_to_user(out, t, sizeof(t)) < 0)
+        return -1;
+    return n;
 }
 
 static int sys_gui_wait(uint32_t handle, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4)
@@ -660,6 +695,9 @@ void syscall_init(void)
     syscall_table[SYS_gui_open]   = sys_gui_open;
     syscall_table[SYS_gui_wait]   = sys_gui_wait;
     syscall_table[SYS_gui_close]  = sys_gui_close;
+    syscall_table[SYS_gui_add]    = sys_gui_add;
+    syscall_table[SYS_gui_set]    = sys_gui_set;
+    syscall_table[SYS_gui_get]    = sys_gui_get;
     syscall_table[SYS_lseek]      = sys_lseek;
     syscall_table[SYS_write]      = sys_write;
     syscall_table[SYS_getpid]     = sys_getpid;

@@ -1,4 +1,5 @@
 #include <unistd.h>
+#include <gui.h>
 
 /* int 0x80: eax = number, ebx/ecx/edx/esi = arguments */
 static int sc(int n, int a, int b, int c)
@@ -44,3 +45,7 @@ void *sbrk(int inc)
         return (void *)-1;
     return (void *)old;
 }
+
+int gui_open(const char *t, const char *b) { return sc(204, (int)t, (int)b, 0); }
+int gui_wait(int win)                      { return sc(205, win, 0, 0); }
+int gui_close(int win)                     { return sc(206, win, 0, 0); }

@@ -11,6 +11,14 @@
 #define TYPE_ARP    0x0806u
 #define PROTO_ICMP  1u
 #define PROTO_UDP   17u
+#define PROTO_TCP   6u
+#define TCP_BUF     8192u               /* receive buffer */
+#define TCP_MSS     1460u
+#define T_FIN       0x01u
+#define T_SYN       0x02u
+#define T_RST       0x04u
+#define T_PSH       0x08u
+#define T_ACK       0x10u
 #define ARP_CACHE   8u
 #define DNS_PORT    49152u              /* our side of a DNS query */
 #define DHCP_XID    0x4E45424Cu         /* "NEBL" */
@@ -33,6 +41,17 @@ static struct {                         /* the DNS query in flight */
     uint32_t ip;
     int done;
 } g_dns;
+static struct {                         /* the one TCP connection */
+    int open, connected, peer_closed, failed;
+    uint32_t ip;
+    uint16_t port, local;
+    uint32_t seq;                       /* next byte we send */
+    uint32_t una;                       /* oldest byte not acknowledged */
+    uint32_t ack;                       /* next byte we expect */
+    uint8_t mac[6];
+    uint8_t buf[TCP_BUF];
+    uint32_t head, used;
+} g_tcp;
 
 static void copy(uint8_t *to, const uint8_t *from, uint32_t n)
 {
@@ -237,6 +256,103 @@ static void dns_receive(const uint8_t *d, uint32_t len)
     }
 }
 
+/* one's complement sum over the pseudo header and the segment */
+static uint32_t tcp_checksum(uint32_t from, uint32_t to,
+                             const uint8_t *seg, uint32_t len)
+{
+    uint32_t sum = (from >> 16) + (from & 0xFFFFu) + (to >> 16) +
+                   (to & 0xFFFFu) + PROTO_TCP + len;
+    uint32_t i;
+
+    for (i = 0u; i + 1u < len; i += 2u)
+        sum += get16(seg + i);
+    if (len & 1u)
+        sum += (uint32_t)seg[len - 1u] << 8;
+    while (sum >> 16)
+        sum = (sum & 0xFFFFu) + (sum >> 16);
+    return ~sum & 0xFFFFu;
+}
+
+static void tcp_segment(uint32_t flags, uint32_t seq,
+                        const uint8_t *data, uint32_t len)
+{
+    uint8_t *t = g_frame_out + 34;
+    uint32_t header = (flags & T_SYN) ? 24u : 20u;
+
+    put16(t, g_tcp.local);
+    put16(t + 2, g_tcp.port);
+    put32(t + 4, seq);
+    put32(t + 8, (flags & T_ACK) ? g_tcp.ack : 0u);
+    t[12] = (uint8_t)((header / 4u) << 4);
+    t[13] = (uint8_t)flags;
+    put16(t + 14, TCP_BUF - g_tcp.used);        /* window */
+    put16(t + 16, 0u);
+    put16(t + 18, 0u);
+    if (flags & T_SYN) {                        /* our maximum segment */
+        t[20] = 2u;
+        t[21] = 4u;
+        put16(t + 22, TCP_MSS);
+    }
+    if (len)
+        copy(t + header, data, len);
+    put16(t + 16, tcp_checksum(g_net.ip, g_tcp.ip, t, header + len));
+    ip_send(g_tcp.mac, g_tcp.ip, PROTO_TCP, header + len);
+}
+
+static void tcp_receive(uint32_t from, const uint8_t *t, uint32_t len)
+{
+    uint32_t header, flags, seq, ack, n, i;
+
+    if (!g_tcp.open || len < 20u || from != g_tcp.ip ||
+        get16(t) != g_tcp.port || get16(t + 2) != g_tcp.local ||
+        tcp_checksum(from, g_net.ip, t, len))
+        return;
+    header = (uint32_t)(t[12] >> 4) * 4u;
+    if (header < 20u || header > len)
+        return;
+    flags = t[13];
+    seq = get32(t + 4);
+    ack = get32(t + 8);
+
+    if (!g_tcp.connected) {                     /* waiting for SYN+ACK */
+        if (!(flags & T_ACK) || ack != g_tcp.seq)
+            return;
+        if (flags & T_RST) {
+            g_tcp.failed = 1;
+        } else if (flags & T_SYN) {
+            g_tcp.ack = seq + 1u;
+            g_tcp.una = ack;
+            g_tcp.connected = 1;
+            tcp_segment(T_ACK, g_tcp.seq, NULL, 0u);
+        }
+        return;
+    }
+    if (flags & T_RST) {
+        if (seq == g_tcp.ack)
+            g_tcp.failed = 1;
+        return;
+    }
+    if ((flags & T_ACK) && ack - g_tcp.una <= g_tcp.seq - g_tcp.una)
+        g_tcp.una = ack;
+
+    n = len - header;
+    if (!n && !(flags & (T_FIN | T_SYN)))
+        return;                                 /* a bare ACK */
+    if (seq == g_tcp.ack && !g_tcp.peer_closed) {   /* only in order */
+        uint32_t room = TCP_BUF - g_tcp.used;
+        uint32_t take = n < room ? n : room;
+        for (i = 0u; i < take; ++i)
+            g_tcp.buf[(g_tcp.head + g_tcp.used + i) % TCP_BUF] = t[header + i];
+        g_tcp.used += take;
+        g_tcp.ack += take;
+        if ((flags & T_FIN) && take == n) {
+            g_tcp.ack++;
+            g_tcp.peer_closed = 1;
+        }
+    }
+    tcp_segment(T_ACK, g_tcp.seq, NULL, 0u);    /* also asks for a resend */
+}
+
 static void ip_receive(const uint8_t *frame, const uint8_t *ip, uint32_t len)
 {
     uint32_t header, total;
@@ -257,6 +373,8 @@ static void ip_receive(const uint8_t *frame, const uint8_t *ip, uint32_t len)
              get16(body) == 53u && get16(body + 2) == DNS_PORT &&
              get32(ip + 12) == g_net.dns && get32(ip + 16) == g_net.ip)
         dns_receive(body + 8, total - 8u);
+    else if (ip[9] == PROTO_TCP && g_net.ip && get32(ip + 16) == g_net.ip)
+        tcp_receive(get32(ip + 12), body, total);
     else if (ip[9] == PROTO_ICMP && g_net.ip && get32(ip + 16) == g_net.ip)
         icmp_receive(frame, get32(ip + 12), body, total);
 }
@@ -490,6 +608,101 @@ uint32_t net_resolve(const char *name)
     g_dns.len = 0u;                     /* ignore late answers */
     g_dns.id++;
     return g_dns.ip;
+}
+
+int net_tcp_connect(uint32_t to, uint16_t port)
+{
+    const uint8_t *mac;
+    uint32_t attempt, start;
+    static uint16_t next_port;
+
+    if (!g_net.up || !g_net.ip || !(mac = next_hop(to)))
+        return -1;
+    copy(g_tcp.mac, mac, 6u);
+    g_tcp.ip = to;
+    g_tcp.port = port;
+    g_tcp.local = (uint16_t)(50000u + (pit_get_ticks() + next_port++) % 10000u);
+    g_tcp.connected = g_tcp.peer_closed = g_tcp.failed = 0;
+    g_tcp.head = g_tcp.used = g_tcp.ack = 0u;
+    g_tcp.seq = pit_get_ticks() * 2654435761u;
+    g_tcp.open = 1;
+    g_tcp.seq++;                                /* the SYN takes a number */
+
+    for (attempt = 0u; attempt < 4u && !g_tcp.failed; ++attempt) {
+        tcp_segment(T_SYN, g_tcp.seq - 1u, NULL, 0u);
+        start = pit_get_ticks();
+        while (pit_get_ticks() - start < 150u) {
+            net_poll();
+            if (g_tcp.connected)
+                return 0;
+            if (g_tcp.failed)
+                break;
+        }
+    }
+    g_tcp.open = 0;
+    return -1;
+}
+
+/* one segment at a time, sent again until it is acknowledged */
+int net_tcp_send(const void *data, uint32_t len)
+{
+    const uint8_t *p = data;
+    uint32_t n, seq, attempt, start;
+
+    while (len) {
+        if (!g_tcp.open || g_tcp.failed)
+            return -1;
+        n = len < TCP_MSS ? len : TCP_MSS;
+        seq = g_tcp.seq;
+        g_tcp.seq += n;
+        for (attempt = 0u; g_tcp.una != g_tcp.seq; ++attempt) {
+            if (attempt == 5u || g_tcp.failed)
+                return -1;
+            tcp_segment(T_ACK | T_PSH, seq, p, n);
+            start = pit_get_ticks();
+            while (g_tcp.una != g_tcp.seq && pit_get_ticks() - start < 100u)
+                net_poll();
+        }
+        p += n;
+        len -= n;
+    }
+    return 0;
+}
+
+/* bytes read, 0 when the other side has finished, -1 on error or timeout */
+int net_tcp_recv(void *buf, uint32_t max)
+{
+    uint8_t *out = buf;
+    uint32_t n = 0u, start, was_low;
+
+    if (!g_tcp.open)
+        return -1;
+    start = pit_get_ticks();
+    while (!g_tcp.used) {
+        if (g_tcp.peer_closed)
+            return 0;
+        if (g_tcp.failed || pit_get_ticks() - start > 1000u)
+            return -1;
+        net_poll();
+    }
+    was_low = TCP_BUF - g_tcp.used < TCP_MSS;
+    while (n < max && g_tcp.used) {
+        out[n++] = g_tcp.buf[g_tcp.head];
+        g_tcp.head = (g_tcp.head + 1u) % TCP_BUF;
+        g_tcp.used--;
+    }
+    if (was_low)                                /* tell it there is room */
+        tcp_segment(T_ACK, g_tcp.seq, NULL, 0u);
+    return (int)n;
+}
+
+void net_tcp_close(void)
+{
+    if (g_tcp.open && g_tcp.connected && !g_tcp.failed) {
+        tcp_segment(T_FIN | T_ACK, g_tcp.seq, NULL, 0u);
+        g_tcp.seq++;
+    }
+    g_tcp.open = 0;
 }
 
 uint32_t net_aton(const char *text)

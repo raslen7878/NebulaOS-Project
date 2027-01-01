@@ -7831,6 +7831,12 @@ static void desktop_refresh_taskbar(void)
                     framebuffer_top_bar_height());
 }
 
+void desktop_repaint(void);
+void desktop_repaint(void)
+{
+    desktop_redraw_windows();
+}
+
 static void desktop_redraw_windows(void)
 {
     if (image_viewer_is_open()) {

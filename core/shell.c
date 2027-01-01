@@ -1,5 +1,6 @@
 /* NebulaOS interactive shell: serial and keyboard console. */
 
+#include "../apps/web/web.h"
 #include "../include/sysstat.h"
 #include "../include/shell.h"
 #include "../include/vgacon.h"
@@ -679,6 +680,146 @@ int cmd_ping(int argc, char **argv)
     return got ? 0 : -1;
 }
 
+static int http_send(const char *text)
+{
+    return net_tcp_send(text, (uint32_t)strlen(text));
+}
+
+/* the whole reply (headers and body) into buf; its length, or -1 */
+static int http_fetch(const char *host, const char *path, char *buf, int max)
+{
+    uint32_t ip;
+    int n, len = 0;
+
+    if (net_ready() < 0 || (!net_state()->ip && cmd_dhcp() < 0))
+        return -1;
+    ip = net_aton(host);
+    if (!ip && !(ip = net_resolve(host))) {
+        vgacon_print("web: name not found\n");
+        return -1;
+    }
+    if (net_tcp_connect(ip, 80u) < 0) {
+        vgacon_print("web: cannot connect\n");
+        return -1;
+    }
+    if (http_send("GET ") < 0 || http_send(path) < 0 ||
+        http_send(" HTTP/1.0\r\nHost: ") < 0 || http_send(host) < 0 ||
+        http_send("\r\nConnection: close\r\n\r\n") < 0) {
+        net_tcp_close();
+        return -1;
+    }
+    while (len < max && (n = net_tcp_recv(buf + len, (uint32_t)(max - len))) > 0)
+        len += n;
+    net_tcp_close();
+    return len;
+}
+
+/* http <host> [path] [port]: fetches a page and prints it as it comes */
+static int cmd_http(int argc, char **argv)
+{
+    static char buf[513];
+    const char *path = argc > 2 ? argv[2] : "/";
+    const char *p;
+    uint32_t ip, port = 80u, total = 0u;
+    int n, i;
+
+    if (argc < 2) {
+        vgacon_print("Usage: http <host> [path] [port]\n");
+        return -1;
+    }
+    if (argc > 3)
+        for (port = 0u, p = argv[3]; *p >= '0' && *p <= '9' && port < 65536u; ++p)
+            port = port * 10u + (uint32_t)(*p - '0');
+    if (net_ready() < 0)
+        return -1;
+    if (!net_state()->ip && cmd_dhcp() < 0)
+        return -1;
+    ip = net_aton(argv[1]);
+    if (!ip && !(ip = net_resolve(argv[1]))) {
+        vgacon_print("http: name not found\n");
+        return -1;
+    }
+    if (net_tcp_connect(ip, (uint16_t)port) < 0) {
+        vgacon_print("http: cannot connect\n");
+        return -1;
+    }
+    if (http_send("GET ") < 0 || http_send(path) < 0 ||
+        http_send(" HTTP/1.0\r\nHost: ") < 0 || http_send(argv[1]) < 0 ||
+        http_send("\r\nConnection: close\r\n\r\n") < 0) {
+        vgacon_print("http: send failed\n");
+        net_tcp_close();
+        return -1;
+    }
+    while ((n = net_tcp_recv(buf, sizeof(buf) - 1u)) > 0) {
+        total += (uint32_t)n;
+        for (i = 0; i < n; ++i)
+            if (buf[i] != '\n' && (buf[i] < ' ' || buf[i] > '~'))
+                buf[i] = ' ';
+        buf[n] = '\0';
+        vgacon_print(buf);
+    }
+    net_tcp_close();
+    vgacon_print("\n");
+    vgacon_print_int((int)total);
+    vgacon_print(" bytes\n");
+    return n;
+}
+
+/* web [host[/path]]: shows a page; without a host, a built in test page */
+static int cmd_web(int argc, char **argv)
+{
+    static char page[262144], url[256], link[256], host[128];
+    static const char demo[] =
+        "<style>body{background:#f4f0ff} h1{color:#5b21b6} h2{color:blue}</style>"
+        "<h1>NebulaOS Web</h1><p>This is the first page drawn by NebulaOS.</p>"
+        "<h2>A list</h2><ul><li>Headings</li><li>Paragraphs</li><li>Colors</li></ul>"
+        "<p>Open <a href=\"http://example.com/\">example.com</a></p>";
+    extern void desktop_repaint(void);
+    const char *s, *path;
+    char *body;
+    int i, n, len, jumps = 0;
+
+    if (argc < 2) {
+        if (web_view(demo, "test page", link) == 0) { desktop_repaint(); return 0; }
+    } else {
+        strncpy(link, argv[1], sizeof(link) - 1u);
+    }
+    for (;;) {
+        s = strncmp(link, "http://", 7) == 0 ? link + 7 : link;
+        if (*s == '/') {                        /* same host */
+            path = s;
+        } else {
+            for (i = 0; s[i] && s[i] != '/' && i < 127; ++i) host[i] = s[i];
+            host[i] = '\0';
+            path = s[i] ? s + i : "/";
+        }
+        if (strncmp(link, "https:", 6) == 0) {
+            vgacon_print("web: this page needs HTTPS, not supported yet\n");
+            break;
+        }
+        strncpy(url, path, sizeof(url) - 1u);
+        len = http_fetch(host, url, page, sizeof(page) - 1u);
+        if (len < 0) break;
+        page[len] = '\0';
+        for (body = page; *body && strncmp(body, "\r\n\r\n", 4) != 0; ++body) ;
+        if (*body) body += 4;
+        /* follow a redirect (status 30x) */
+        if (len > 12 && page[9] == '3' && jumps++ < 5) {
+            for (s = page; s < body && strncmp(s, "\nLocation: ", 11) != 0; ++s) ;
+            if (s < body) {
+                s += 11;
+                for (n = 0; s[n] && s[n] != '\r' && n < 255; ++n) link[n] = s[n];
+                link[n] = '\0';
+                continue;
+            }
+        }
+        jumps = 0;
+        if (web_view(body, host, link) == 0) break;
+    }
+    desktop_repaint();
+    return 0;
+}
+
 /* --- redirection support: begin --- */
 static char g_capture_buf[1024];
 static char g_file_buf[2048];
@@ -942,6 +1083,8 @@ static int shell_dispatch(shell_cmd_t *cmd)
     if (strcmp(cmd->cmd, "ping") == 0) return cmd_ping(cmd->argc, cmd->args);
     if (strcmp(cmd->cmd, "ifconfig") == 0) return cmd_ifconfig();
     if (strcmp(cmd->cmd, "dhcp") == 0) return cmd_dhcp();
+    if (strcmp(cmd->cmd, "web") == 0) return cmd_web(cmd->argc, cmd->args);
+    if (strcmp(cmd->cmd, "http") == 0) return cmd_http(cmd->argc, cmd->args);
     if (strcmp(cmd->cmd, "diskinfo") == 0) return cmd_diskinfo(cmd->argc, cmd->args);
     if (strcmp(cmd->cmd, "diskls") == 0) return cmd_diskls(cmd->argc, cmd->args);
     if (strcmp(cmd->cmd, "uptime") == 0) return cmd_uptime(cmd->argc, cmd->args);

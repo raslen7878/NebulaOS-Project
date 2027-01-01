@@ -24,6 +24,13 @@ int net_ping(uint32_t ip, uint32_t *ms);
 /* IPv4 address of a host name through the DNS server, 0 when not found */
 uint32_t net_resolve(const char *name);
 
+/* One TCP connection at a time. */
+int net_tcp_connect(uint32_t ip, uint16_t port);    /* 0 connected, -1 not */
+int net_tcp_send(const void *data, uint32_t len);   /* 0 delivered, -1 not */
+/* bytes read, 0 at the end of the data, -1 on error or timeout */
+int net_tcp_recv(void *buf, uint32_t max);
+void net_tcp_close(void);
+
 /* "a.b.c.d" to a number, 0 when it is not an address */
 uint32_t net_aton(const char *text);
 /* out must hold 16 characters */

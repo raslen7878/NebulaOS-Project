@@ -118,6 +118,7 @@ LOADER_OBJS = $(BUILD_DIR)/elf.o
 DRIVER_OBJS += $(BUILD_DIR)/ata.o $(BUILD_DIR)/fat32.o $(BUILD_DIR)/ahci.o $(BUILD_DIR)/fatfs.o
 CORE_OBJS += $(BUILD_DIR)/image.o
 CORE_OBJS += $(BUILD_DIR)/doc_viewer.o
+CORE_OBJS += $(BUILD_DIR)/web.o
 ALL_OBJS = $(BOOT_ASM_OBJS) $(BOOT_C_OBJS) $(KERNEL_OBJS) $(DRIVER_OBJS) $(LIB_OBJS) $(CORE_OBJS) $(ICON_OBJS) $(SECURITY_OBJS) $(TEST_OBJS) $(ARCH_OBJS) $(ARCH_ASM_OBJS) $(MM_OBJS) $(SYS_OBJS) $(LOADER_OBJS)
 
 # Targets
@@ -318,6 +319,9 @@ $(BUILD_DIR)/desktop.o: core/desktop.c | $(BUILD_DIR)
 $(BUILD_DIR)/terminal_app.o: apps/terminal/terminal.c apps/terminal/terminal.h | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 	@echo "  [CC]    $< -> $@"
+
+$(BUILD_DIR)/web.o: apps/web/web.c apps/web/web.h | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD_DIR)/image_viewer.o: apps/image_viewer/image_viewer.c apps/image_viewer/image_viewer.h | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@

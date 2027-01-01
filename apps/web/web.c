@@ -25,6 +25,9 @@ static int nimages;
 static int bold, under, strike, mark, indent;
 #define LEFT   (MARGIN + indent)
 #define INDENT 32
+#define LISTS  8
+static int pre, code;               /* inside <pre> / <code> */
+static int depth, count[LISTS];     /* open lists; count 0 means <ul> */
 
 static char low(char c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
 /* does s start with the lower case word w? */
@@ -124,6 +127,10 @@ static void word(const char *w, int len, int scale, uint32_t c)
 
     if (x + gap + width > right && x > LEFT) { x = LEFT; y += line_h; gap = 0; }
     py = y - scroll;
+    if ((pre || code) && py >= TOP && py + h < (int)framebuffer_get_height() &&
+        x + gap + width <= right)
+        framebuffer_fill_rect(x, py, gap + width, h,
+                              framebuffer_rgb(228, 228, 234));
     if (mark && py >= TOP && py + h < (int)framebuffer_get_height() &&
         x + gap + width <= right)
         framebuffer_fill_rect(x, py, gap + width, h,
@@ -368,19 +375,36 @@ static void render(const char *s)
     const char *p;
 
     bold = under = strike = mark = indent = 0;
+    pre = code = depth = 0;
     x = MARGIN; y = TOP + 12; line_h = 24; nlinks = 0; space = 0;
     for (p = s; *p; ++p) {
         unsigned char c = *p;
         if (c == '<' || c == ' ' || c == '\n' || c == '\r' || c == '\t') {
             if (len) word(w, len, scale, color[in_a ? A : st]);
             len = 0;
-            if (c != '<') { space = 1; continue; }
+            if (c != '<') {
+                if (!pre) space = 1;
+                else if (c == '\n') { x = LEFT; y += line_h; }
+                else if (c == ' ') word(" ", 1, scale, color[st]);
+                else if (c == '\t') word("    ", 4, scale, color[st]);
+                continue;
+            }
         } else {
             if (c == '&') {
                 if (starts(p, "&amp;"))       { c = '&'; p += 4; }
                 else if (starts(p, "&lt;"))   { c = '<'; p += 3; }
                 else if (starts(p, "&gt;"))   { c = '>'; p += 3; }
                 else if (starts(p, "&nbsp;")) { c = ' '; p += 5; }
+                else if (starts(p, "&quot;")) { c = '"'; p += 5; }
+                else if (starts(p, "&apos;")) { c = '\''; p += 5; }
+                else if (starts(p, "&#39;"))  { c = '\''; p += 4; }
+                else if (starts(p, "&copy;")) {
+                    if (len + 3 > (int)sizeof(w)) {
+                        word(w, len, scale, color[in_a ? A : st]);
+                        len = 0;
+                    }
+                    w[len++] = '('; w[len++] = 'c'; c = ')'; p += 5;
+                }
             }
             if (c >= 0x80 && c < 0xC0) continue;     /* rest of a UTF-8 char */
             w[len++] = c >= 32 && c < 127 ? c : '?';
@@ -409,9 +433,31 @@ static void render(const char *s)
         } else if (is_tag(p, "p")) { newline(10); st = P; }
         else if (is_tag(p, "/p")) { newline(6); st = BODY; }
         else if (is_tag(p, "br")) { if (x == LEFT) y += line_h; else newline(0); }
-        else if (is_tag(p, "div") || is_tag(p, "/div") || is_tag(p, "tr") ||
-                 is_tag(p, "ul") || is_tag(p, "/ul")) newline(0);
-        else if (is_tag(p, "li")) { newline(2); word("-", 1, scale, color[st]); space = 1; }
+        else if (is_tag(p, "div") || is_tag(p, "/div") || is_tag(p, "tr")) newline(0);
+        else if (is_tag(p, "ul") || is_tag(p, "ol")) {
+            newline(2);
+            if (depth < LISTS) {
+                count[depth++] = is_tag(p, "ol");
+                indent += INDENT; x = LEFT;
+            }
+        } else if (is_tag(p, "/ul") || is_tag(p, "/ol")) {
+            newline(2);
+            if (depth) { --depth; indent -= INDENT; x = LEFT; }
+        } else if (is_tag(p, "li")) {
+            int n = depth ? count[depth - 1] : 0;
+            newline(2);
+            if (n) {
+                char num[4];
+                int k = 0;
+                if (n >= 10) num[k++] = (char)('0' + n / 10 % 10);
+                num[k++] = (char)('0' + n % 10);
+                num[k++] = '.';
+                word(num, k, scale, color[st]);
+                count[depth - 1]++;
+            } else
+                word("-", 1, scale, color[st]);
+            space = 1;
+        }
         else if (is_tag(p, "input")) input(p - 1, color[st]);
         else if (is_tag(p, "textarea")) {
             textarea(p - 1);
@@ -428,6 +474,18 @@ static void render(const char *s)
                 in_a = 1;
             }
         } else if (is_tag(p, "/a")) in_a = 0;
+        else if (is_tag(p, "pre")) {
+            newline(8); pre = 1;
+            /* the newline right after <pre> is not part of the text */
+            p = html_tag_end(p);
+            if (p[0] && p[1] == '\r') ++p;
+            if (p[0] && p[1] == '\n') ++p;
+            if (!*p) break;
+            continue;
+        }
+        else if (is_tag(p, "/pre")) { pre = 0; newline(8); }
+        else if (is_tag(p, "code")) code = 1;
+        else if (is_tag(p, "/code")) code = 0;
         else if (is_tag(p, "b") || is_tag(p, "strong")) bold++;
         else if (is_tag(p, "/b") || is_tag(p, "/strong")) { if (bold) bold--; }
         else if (is_tag(p, "u")) under = 1;

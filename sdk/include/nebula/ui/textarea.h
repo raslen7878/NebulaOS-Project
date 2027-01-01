@@ -3,7 +3,7 @@
 
 #include "../window.h"
 
-#define UI_TEXTAREA_CAP 4096        /* bytes, including the final NUL */
+#define UI_TEXTAREA_CAP 32768       /* bytes, including the final NUL */
 
 typedef struct nebula_textarea nebula_textarea_t;
 

@@ -148,7 +148,7 @@ static int sys_write(uint32_t fd, uint32_t buf, uint32_t count, uint32_t a3, uin
         return -1;  /* fd غير معروف */
 
     if (!caller_is_user())
-        return vgacon_write((const char *)buf, count);
+        return vgacon_write((const char *)(uintptr_t)buf, count);
 
     if (count > USER_WRITE_MAX)
         count = USER_WRITE_MAX;
@@ -411,7 +411,7 @@ static int sys_execve(uint32_t filename, uint32_t argv, uint32_t envp, uint32_t 
     (void)a3; (void)a4;
     if (caller_is_user())
         return user_exec(filename, argv, envp);     /* ELF file, ring 3 */
-    return process_execve((const char *)filename, (char *const *)argv, (char *const *)envp);
+    return process_execve((const char *)(uintptr_t)filename, (char *const *)(uintptr_t)argv, (char *const *)(uintptr_t)envp);
 }
 
 /* SYS_pipe - إنشاء pipe */
@@ -427,7 +427,7 @@ static int sys_pipe(uint32_t pipefd_ptr, uint32_t a1, uint32_t a2, uint32_t a3, 
     }
     if (!user_buf_ok(pipefd_ptr, 2 * sizeof(int), 1))
         return -1;
-    return ipc_pipe((int *)pipefd_ptr);
+    return ipc_pipe((int *)(uintptr_t)pipefd_ptr);
 }
 
 /* SYS_shmget - إنشاء أو الحصول على shared memory segment */
@@ -445,7 +445,7 @@ static int sys_shmat(uint32_t shmid, uint32_t shmaddr, uint32_t shmflg, uint32_t
     if (caller_is_user())
         return -1;     /* pointer arguments not validated yet */
     (void)a3; (void)a4;
-    return (int)ipc_shmat(shmid, (const void *)shmaddr, shmflg);
+    return (int)(intptr_t)ipc_shmat(shmid, (const void *)(uintptr_t)shmaddr, shmflg);
 }
 
 /* SYS_shmdt - إلغاء ربط shared memory segment */
@@ -454,7 +454,7 @@ static int sys_shmdt(uint32_t shmaddr, uint32_t a1, uint32_t a2, uint32_t a3, ui
     if (caller_is_user())
         return -1;     /* pointer arguments not validated yet */
     (void)a1; (void)a2; (void)a3; (void)a4;
-    return ipc_shmdt((const void *)shmaddr);
+    return ipc_shmdt((const void *)(uintptr_t)shmaddr);
 }
 
 /* SYS_shmctl - التحكم في shared memory segment */
@@ -463,7 +463,7 @@ static int sys_shmctl(uint32_t shmid, uint32_t cmd, uint32_t buf, uint32_t a3, u
     if (caller_is_user())
         return -1;     /* pointer arguments not validated yet */
     (void)a3; (void)a4;
-    return ipc_shmctl(shmid, cmd, (void *)buf);
+    return ipc_shmctl(shmid, cmd, (void *)(uintptr_t)buf);
 }
 
 /* SYS_msgget - إنشاء أو الحصول على message queue */
@@ -481,7 +481,7 @@ static int sys_msgsnd(uint32_t msqid, uint32_t msgp, uint32_t msgsz, uint32_t ms
     if (caller_is_user())
         return -1;     /* pointer arguments not validated yet */
     (void)a4;
-    return ipc_msgsnd(msqid, (const void *)msgp, msgsz, msgflg);
+    return ipc_msgsnd(msqid, (const void *)(uintptr_t)msgp, msgsz, msgflg);
 }
 
 /* SYS_msgrcv - استقبال رسالة */
@@ -489,7 +489,7 @@ static int sys_msgrcv(uint32_t msqid, uint32_t msgp, uint32_t msgsz, uint32_t ms
 {
     if (caller_is_user())
         return -1;     /* pointer arguments not validated yet */
-    return ipc_msgrcv(msqid, (void *)msgp, msgsz, (long)msgtyp, msgflg);
+    return ipc_msgrcv(msqid, (void *)(uintptr_t)msgp, msgsz, (long)msgtyp, msgflg);
 }
 
 /* SYS_msgctl - التحكم في message queue */
@@ -498,7 +498,7 @@ static int sys_msgctl(uint32_t msqid, uint32_t cmd, uint32_t buf, uint32_t a3, u
     if (caller_is_user())
         return -1;     /* pointer arguments not validated yet */
     (void)a3; (void)a4;
-    return ipc_msgctl(msqid, cmd, (void *)buf);
+    return ipc_msgctl(msqid, cmd, (void *)(uintptr_t)buf);
 }
 
 /* SYS_semget - إنشاء أو الحصول على semaphore */
@@ -516,7 +516,7 @@ static int sys_semop(uint32_t semid, uint32_t sops, uint32_t nsops, uint32_t a3,
     if (caller_is_user())
         return -1;     /* pointer arguments not validated yet */
     (void)a3; (void)a4;
-    return ipc_semop(semid, (void *)sops, nsops);
+    return ipc_semop(semid, (void *)(uintptr_t)sops, nsops);
 }
 
 /* SYS_semctl - التحكم في semaphore */
@@ -525,7 +525,7 @@ static int sys_semctl(uint32_t semid, uint32_t semnum, uint32_t cmd, uint32_t ar
     if (caller_is_user())
         return -1;     /* pointer arguments not validated yet */
     (void)a4;
-    return ipc_semctl(semid, semnum, cmd, (void *)arg);
+    return ipc_semctl(semid, semnum, cmd, (void *)(uintptr_t)arg);
 }
 
 /* SYS_time - الوقت الحالي */
@@ -537,9 +537,9 @@ static int sys_time(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t
 
 #define USER_BRK_MAX (16u * 1024u * 1024u)   /* heap limit per process */
 
-static void brk_release_page(page_directory_t *dir, uint32_t page)
+static void brk_release_page(page_directory_t *dir, uintptr_t page)
 {
-    uint32_t phys = paging_translate(dir, page) & ~(PAGE_SIZE - 1u);
+    uintptr_t phys = paging_translate(dir, page) & ~(PAGE_SIZE - 1u);
     if (phys && paging_unmap(dir, page) == 0)
         vmm_free_pages(phys, 1);
 }
@@ -549,7 +549,7 @@ static int sys_brk(uint32_t new_brk, uint32_t a1, uint32_t a2, uint32_t a3, uint
 {
     process_t *proc;
     page_directory_t *dir;
-    uint32_t cur, page, old_top, new_top;
+    uintptr_t cur, page, old_top, new_top;
 
     (void)a1; (void)a2; (void)a3; (void)a4;
     if (!caller_is_user())
@@ -567,9 +567,9 @@ static int sys_brk(uint32_t new_brk, uint32_t a1, uint32_t a2, uint32_t a3, uint
     new_top = (new_brk + PAGE_SIZE - 1u) & ~(PAGE_SIZE - 1u);
 
     for (page = old_top; page < new_top; page += PAGE_SIZE) {
-        uint32_t frame = vmm_alloc_pages(1);
+        uintptr_t frame = vmm_alloc_pages(1);
         if (frame) {
-            memset((void *)frame, 0, PAGE_SIZE);
+            memset((void *)(uintptr_t)frame, 0, PAGE_SIZE);
             if (paging_map(dir, page, frame, PAGING_USER | PAGING_RW) == 0)
                 continue;
             vmm_free_pages(frame, 1);

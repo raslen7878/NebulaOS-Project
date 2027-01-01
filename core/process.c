@@ -173,15 +173,15 @@ static void process_bootstrap(void)
     for (;;) __asm__ volatile("cli; hlt");
 }
 
-static uint32_t process_setup_stack(uint32_t stack_base, uint32_t stack_size,
+static uintptr_t process_setup_stack(uintptr_t stack_base, uint32_t stack_size,
                                    void (*entry)(void))
 {
-    uint32_t *sp = (uint32_t *)(stack_base + stack_size);
+    uint32_t *sp = (uint32_t *)(uintptr_t)(stack_base + stack_size);
     (void)entry;
 
     /* Layout expected by context_switch(): ebp, edi..eax, eflags,
        caller ebp, return address. The first run returns into bootstrap. */
-    *--sp = (uint32_t)process_bootstrap;
+    *--sp = (uintptr_t)process_bootstrap;
     *--sp = 0;       /* caller ebp */
     *--sp = 0x2;     /* start with interrupts disabled; bootstrap enables them */
     *--sp = 0;       /* eax */
@@ -192,7 +192,7 @@ static uint32_t process_setup_stack(uint32_t stack_base, uint32_t stack_size,
     *--sp = 0;       /* edi */
     *--sp = 0;       /* saved ebp */
 
-    return (uint32_t)sp;
+    return (uintptr_t)sp;
 }
 
 /* ============================================================
@@ -241,10 +241,10 @@ int process_create(void (*entry)(void), uint32_t stack_size)
     proc->start_time = timer_get_ticks();
 
     /* إعداد الذاكرة */
-    proc->stack_base = (uint32_t)stack_mem;
+    proc->stack_base = (uintptr_t)stack_mem;
     proc->stack_size = stack_size;
     proc->esp = process_setup_stack(proc->stack_base, proc->stack_size, entry);
-    proc->eip = (uint32_t)(entry ? entry : process_idle_entry);
+    proc->eip = (uintptr_t)(entry ? entry : process_idle_entry);
     proc->ebp = proc->esp;
     proc->page_directory = NULL;
     proc->is_user_process = false;
@@ -368,9 +368,9 @@ static void process_reap_slot(process_t *child)
     process_unlink_child(child);
     process_free_address_space(child);
     if (child->stack_base)
-        kfree((void *)child->stack_base);
+        kfree((void *)(uintptr_t)child->stack_base);
     if (child->heap_start)
-        kfree((void *)child->heap_start);
+        kfree((void *)(uintptr_t)child->heap_start);
     memset(child, 0, sizeof(process_t));
     child->state = PROCESS_UNUSED;
     g_has_start_frame[slot] = 0;
@@ -722,7 +722,7 @@ int process_fork(void)
     child->ebp = parent->ebp;
 
     if (parent->stack_base && child->stack_base && parent->stack_size == child->stack_size) {
-        memcpy((void *)child->stack_base, (const void *)parent->stack_base, parent->stack_size);
+        memcpy((void *)(uintptr_t)child->stack_base, (const void *)(uintptr_t)parent->stack_base, parent->stack_size);
         child->esp = child->stack_base + (parent->esp - parent->stack_base);
         child->ebp = child->stack_base + (parent->ebp - parent->stack_base);
     }
@@ -730,8 +730,8 @@ int process_fork(void)
     if (parent->heap_start && parent->heap_size) {
         void *heap_copy = kmalloc(parent->heap_size);
         if (heap_copy) {
-            memcpy(heap_copy, (const void *)parent->heap_start, parent->heap_size);
-            child->heap_start = (uint32_t)heap_copy;
+            memcpy(heap_copy, (const void *)(uintptr_t)parent->heap_start, parent->heap_size);
+            child->heap_start = (uintptr_t)heap_copy;
         } else {
             child->heap_start = 0;
             child->heap_size = 0;
@@ -798,10 +798,10 @@ int process_execve(const char *filename, char *const argv[], char *const envp[])
     }
 
     if (proc->stack_base) {
-        kfree((void *)proc->stack_base);
+        kfree((void *)(uintptr_t)proc->stack_base);
     }
 
-    proc->stack_base = (uint32_t)new_stack;
+    proc->stack_base = (uintptr_t)new_stack;
     proc->stack_size = proc->stack_size ? proc->stack_size : DEFAULT_STACK_SIZE;
     proc->esp = process_setup_stack(proc->stack_base, proc->stack_size, (void (*)(void))entry_point);
     proc->ebp = proc->esp;
@@ -835,11 +835,11 @@ static void process_kill_internal(process_t *proc, int code)
     process_free_address_space(proc);
     process_orphan_children(proc);
     if (proc->stack_base) {
-        kfree((void *)proc->stack_base);
+        kfree((void *)(uintptr_t)proc->stack_base);
         proc->stack_base = 0;
     }
     if (proc->heap_start) {
-        kfree((void *)proc->heap_start);
+        kfree((void *)(uintptr_t)proc->heap_start);
         proc->heap_start = 0;
     }
     if (proc->parent && proc->parent->state == PROCESS_SLEEPING)

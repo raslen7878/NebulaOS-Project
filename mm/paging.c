@@ -30,23 +30,23 @@ static inline uint32_t read_cr3(void)
     return v;
 }
 
-static inline void invlpg(uint32_t addr)
+static inline void invlpg(uintptr_t addr)
 {
     __asm__ volatile("invlpg (%0)" :: "r"(addr) : "memory");
 }
 
-static inline int in_user_range(uint32_t va)
+static inline int in_user_range(uintptr_t va)
 {
     return va >= USER_SPACE_START && va < USER_SPACE_END;
 }
 
 static uint32_t *new_zeroed_page(void)
 {
-    uint32_t phys = vmm_alloc_pages(1);
+    uintptr_t phys = vmm_alloc_pages(1);
     if (!phys)
         return NULL;
-    memset((void *)phys, 0, PAGE_SIZE);
-    return (uint32_t *)phys;
+    memset((void *)(uintptr_t)phys, 0, PAGE_SIZE);
+    return (uint32_t *)(uintptr_t)phys;
 }
 
 #define CR0_PG 0x80000000u
@@ -96,8 +96,9 @@ extern uint8_t boot_guard[];           /* page under the boot stack */
 
 static int protect_kernel_image(void)
 {
-    uint32_t guard = (uint32_t)boot_guard;
-    uint32_t i, addr, start = (uint32_t)__ro_start, end = (uint32_t)__ro_end;
+    uintptr_t guard = (uintptr_t)boot_guard;
+    uint32_t i;
+    uintptr_t addr, start = (uintptr_t)__ro_start, end = (uintptr_t)__ro_end;
 
     if (end > KPT_COUNT * 0x400000u)
         return -1;
@@ -111,7 +112,7 @@ static int protect_kernel_image(void)
     if (guard < KPT_COUNT * 0x400000u)
         g_low_pt[guard >> 22][(guard >> 12) & 1023u] = 0;
     for (i = 0; i < KPT_COUNT; i++)
-        g_kernel_pd[i] = (uint32_t)g_low_pt[i] | PDE_P | PDE_RW;
+        g_kernel_pd[i] = (uintptr_t)g_low_pt[i] | PDE_P | PDE_RW;
     return 0;
 }
 
@@ -143,7 +144,7 @@ int paging_init(void)
     __asm__ volatile("mov %%cr4, %0" : "=r"(cr4));
     cr4 |= (1u << 4);                                   /* PSE */
     __asm__ volatile("mov %0, %%cr4" :: "r"(cr4));
-    __asm__ volatile("mov %0, %%cr3" :: "r"((uint32_t)g_kernel_pd));
+    __asm__ volatile("mov %0, %%cr3" :: "r"((uintptr_t)g_kernel_pd));
     __asm__ volatile("mov %%cr0, %0" : "=r"(cr0));
     cr0 |= (1u << 31) | (1u << 16);                     /* PG + WP */
     __asm__ volatile("mov %0, %%cr0" :: "r"(cr0));
@@ -152,7 +153,7 @@ int paging_init(void)
 
     g_cur_pd = g_kernel_pd;
     g_enabled = 1;
-    tss_set_df_cr3((uint32_t)g_kernel_pd);
+    tss_set_df_cr3((uintptr_t)g_kernel_pd);
 
     serial_write("[paging] enabled, kernel identity map 4 GB, user space 1 GB-2 GB\n");
     uaccess_init();
@@ -188,26 +189,26 @@ void uaccess_init(void)
     serial_write(g_uaccess_smap ? "[uaccess] SMAP on\n" : "[uaccess] SMAP not supported by this CPU (QEMU: use -cpu max)\n");
 }
 
-int copy_from_user(void *dst, uint32_t usrc, uint32_t n)
+int copy_from_user(void *dst, uintptr_t usrc, uint32_t n)
 {
     if (!n)
         return 0;
     if (!paging_user_range_ok(paging_current_directory(), usrc, n, 0))
         return -1;
     uaccess_begin();
-    memcpy(dst, (const void *)usrc, n);
+    memcpy(dst, (const void *)(uintptr_t)usrc, n);
     uaccess_end();
     return 0;
 }
 
-int copy_to_user(uint32_t udst, const void *src, uint32_t n)
+int copy_to_user(uintptr_t udst, const void *src, uint32_t n)
 {
     if (!n)
         return 0;
     if (!paging_user_range_ok(paging_current_directory(), udst, n, 1))
         return -1;
     uaccess_begin();
-    memcpy((void *)udst, src, n);
+    memcpy((void *)(uintptr_t)udst, src, n);
     uaccess_end();
     return 0;
 }
@@ -229,8 +230,8 @@ void paging_switch(page_directory_t *dir)
     if (!g_enabled)
         return;
     g_cur_pd = pd;
-    if (read_cr3() != (uint32_t)pd)
-        __asm__ volatile("mov %0, %%cr3" :: "r"((uint32_t)pd) : "memory");
+    if (read_cr3() != (uintptr_t)pd)
+        __asm__ volatile("mov %0, %%cr3" :: "r"((uintptr_t)pd) : "memory");
 }
 
 page_directory_t *paging_create_address_space(void)
@@ -260,13 +261,13 @@ void paging_destroy_address_space(page_directory_t *dirp)
         uint32_t *pt;
         if (!(pd[i] & PDE_P))
             continue;
-        pt = (uint32_t *)(pd[i] & PTE_MASK);
+        pt = (uint32_t *)(uintptr_t)(pd[i] & PTE_MASK);
         for (j = 0; j < 1024; j++)
             if ((pt[j] & PDE_P) && !(pt[j] & PAGING_SHARED))
                 vmm_free_pages(pt[j] & PTE_MASK, 1);
-        vmm_free_pages((uint32_t)pt, 1);
+        vmm_free_pages((uintptr_t)pt, 1);
     }
-    vmm_free_pages((uint32_t)pd, 1);
+    vmm_free_pages((uintptr_t)pd, 1);
 }
 
 page_directory_t *paging_clone_address_space(page_directory_t *srcp)
@@ -285,21 +286,21 @@ page_directory_t *paging_clone_address_space(page_directory_t *srcp)
         uint32_t *spt, *dpt;
         if (!(src[i] & PDE_P))
             continue;
-        spt = (uint32_t *)(src[i] & PTE_MASK);
+        spt = (uint32_t *)(uintptr_t)(src[i] & PTE_MASK);
         dpt = new_zeroed_page();
         if (!dpt)
             goto fail;
-        dst[i] = (uint32_t)dpt | (src[i] & 0xFFFu);     /* table is owned from now on */
+        dst[i] = (uintptr_t)dpt | (src[i] & 0xFFFu);     /* table is owned from now on */
         for (j = 0; j < 1024; j++) {
             if (!(spt[j] & PDE_P))
                 continue;
             if (spt[j] & PAGING_SHARED) {
                 dpt[j] = spt[j];
             } else {
-                uint32_t frame = vmm_alloc_pages(1);
+                uintptr_t frame = vmm_alloc_pages(1);
                 if (!frame)
                     goto fail;
-                memcpy((void *)frame, (void *)(spt[j] & PTE_MASK), PAGE_SIZE);
+                memcpy((void *)(uintptr_t)frame, (void *)(uintptr_t)(spt[j] & PTE_MASK), PAGE_SIZE);
                 dpt[j] = frame | (spt[j] & 0xFFFu);
             }
         }
@@ -311,7 +312,7 @@ fail:
     return NULL;
 }
 
-int paging_map(page_directory_t *dirp, uint32_t virt, uint32_t phys, uint32_t flags)
+int paging_map(page_directory_t *dirp, uintptr_t virt, uintptr_t phys, uint32_t flags)
 {
     uint32_t *pd = (uint32_t *)dirp;
     uint32_t pdi = virt >> 22, pti = (virt >> 12) & 0x3FFu;
@@ -324,9 +325,9 @@ int paging_map(page_directory_t *dirp, uint32_t virt, uint32_t phys, uint32_t fl
         pt = new_zeroed_page();
         if (!pt)
             return -1;
-        pd[pdi] = (uint32_t)pt | PDE_P | PDE_RW | PDE_US;
+        pd[pdi] = (uintptr_t)pt | PDE_P | PDE_RW | PDE_US;
     } else {
-        pt = (uint32_t *)(pd[pdi] & PTE_MASK);
+        pt = (uint32_t *)(uintptr_t)(pd[pdi] & PTE_MASK);
     }
     if (pt[pti] & PDE_P)
         return -1;                                  /* already mapped */
@@ -340,7 +341,7 @@ int paging_map(page_directory_t *dirp, uint32_t virt, uint32_t phys, uint32_t fl
     return 0;
 }
 
-int paging_unmap(page_directory_t *dirp, uint32_t virt)
+int paging_unmap(page_directory_t *dirp, uintptr_t virt)
 {
     uint32_t *pd = (uint32_t *)dirp;
     uint32_t *pt;
@@ -348,7 +349,7 @@ int paging_unmap(page_directory_t *dirp, uint32_t virt)
 
     if (!g_enabled || !pd || !in_user_range(virt) || !(pd[virt >> 22] & PDE_P))
         return -1;
-    pt = (uint32_t *)(pd[virt >> 22] & PTE_MASK);
+    pt = (uint32_t *)(uintptr_t)(pd[virt >> 22] & PTE_MASK);
     if (!(pt[pti] & PDE_P))
         return -1;
     pt[pti] = 0;
@@ -357,18 +358,18 @@ int paging_unmap(page_directory_t *dirp, uint32_t virt)
     return 0;
 }
 
-static uint32_t pte_of(page_directory_t *dirp, uint32_t virt)
+static uint32_t pte_of(page_directory_t *dirp, uintptr_t virt)
 {
     uint32_t *pd = (uint32_t *)dirp;
     uint32_t *pt;
 
     if (!pd || !in_user_range(virt) || !(pd[virt >> 22] & PDE_P))
         return 0;
-    pt = (uint32_t *)(pd[virt >> 22] & PTE_MASK);
+    pt = (uint32_t *)(uintptr_t)(pd[virt >> 22] & PTE_MASK);
     return pt[(virt >> 12) & 0x3FFu];
 }
 
-uint32_t paging_translate(page_directory_t *dir, uint32_t virt)
+uintptr_t paging_translate(page_directory_t *dir, uintptr_t virt)
 {
     uint32_t pte;
 
@@ -382,7 +383,7 @@ uint32_t paging_translate(page_directory_t *dir, uint32_t virt)
     return (pte & PTE_MASK) | (virt & 0xFFFu);
 }
 
-uint32_t paging_get_flags(page_directory_t *dir, uint32_t virt)
+uint32_t paging_get_flags(page_directory_t *dir, uintptr_t virt)
 {
     uint32_t pte;
 
@@ -392,9 +393,9 @@ uint32_t paging_get_flags(page_directory_t *dir, uint32_t virt)
     return (pte & PDE_P) ? (pte & (PDE_P | PDE_RW | PDE_US)) : 0;
 }
 
-int paging_user_range_ok(page_directory_t *dir, uint32_t virt, uint32_t len, int write)
+int paging_user_range_ok(page_directory_t *dir, uintptr_t virt, uint32_t len, int write)
 {
-    uint32_t end, page;
+    uintptr_t end, page;
 
     if (!paging_enabled() || !dir)      /* fail closed: also checks CR0.PG in hardware */
         return 0;
@@ -422,7 +423,7 @@ int paging_protect_null_page(void)
     for (i = 1; i < 1024; i++)
         g_null_pt[i] = (i << 12) | PDE_P | PDE_RW;
     g_null_pt[0] = 0;
-    g_kernel_pd[0] = (uint32_t)g_null_pt | PDE_P | PDE_RW;
+    g_kernel_pd[0] = (uintptr_t)g_null_pt | PDE_P | PDE_RW;
     __asm__ volatile("mov %0, %%cr3" :: "r"(read_cr3()) : "memory");
     return 0;
 }

@@ -102,15 +102,15 @@ int user_space_init(void)
 
 /* map `pages` zeroed frames at `virt` in `dir` (no CR3 switch needed:
    frames are reached through the kernel identity map) */
-static int map_zeroed_pages(page_directory_t *dir, uint32_t virt, uint32_t pages, uint32_t flags)
+static int map_zeroed_pages(page_directory_t *dir, uintptr_t virt, uint32_t pages, uint32_t flags)
 {
     uint32_t i;
 
     for (i = 0; i < pages; i++) {
-        uint32_t frame = vmm_alloc_pages(1);
+        uintptr_t frame = vmm_alloc_pages(1);
         if (!frame)
             return -1;
-        memset((void *)frame, 0, PAGE_SIZE);
+        memset((void *)(uintptr_t)frame, 0, PAGE_SIZE);
         if (paging_map(dir, virt + i * PAGE_SIZE, frame, flags) < 0) {
             vmm_free_pages(frame, 1);
             return -1;
@@ -119,14 +119,14 @@ static int map_zeroed_pages(page_directory_t *dir, uint32_t virt, uint32_t pages
     return 0;
 }
 
-static void copy_to_dir(page_directory_t *dir, uint32_t virt, const uint8_t *src, uint32_t size)
+static void copy_to_dir(page_directory_t *dir, uintptr_t virt, const uint8_t *src, uint32_t size)
 {
     while (size) {
-        uint32_t phys = paging_translate(dir, virt);
+        uintptr_t phys = paging_translate(dir, virt);
         uint32_t chunk = PAGE_SIZE - (virt & (PAGE_SIZE - 1u));
         if (chunk > size)
             chunk = size;
-        memcpy((void *)phys, src, chunk);
+        memcpy((void *)(uintptr_t)phys, src, chunk);
         virt += chunk;
         src += chunk;
         size -= chunk;
@@ -261,7 +261,7 @@ void user_switch_to_user_mode(process_t *proc)
     __asm__ volatile("cli" ::: "memory");
 #if NEBULA_TRACE
     {
-        uint32_t cr0, cr3, cr4, phys;
+        uintptr_t cr0, cr3, cr4, phys;
         __asm__ volatile("mov %%cr0, %0" : "=r"(cr0));
         __asm__ volatile("mov %%cr3, %0" : "=r"(cr3));
         __asm__ volatile("mov %%cr4, %0" : "=r"(cr4));
@@ -309,7 +309,7 @@ void user_syscall_handler(struct regs *r)
    ============================================================ */
 int user_validate_pointer(void *ptr)
 {
-    return paging_user_range_ok(paging_current_directory(), (uint32_t)ptr, 1, 0);
+    return paging_user_range_ok(paging_current_directory(), (uintptr_t)ptr, 1, 0);
 }
 
 /* ============================================================
@@ -318,7 +318,7 @@ int user_validate_pointer(void *ptr)
 void* user_allocate_heap(size_t size)
 {
     process_t *proc = current_user_process();
-    uint32_t start, end, page;
+    uintptr_t start, end, page;
 
     if (!proc || size == 0)
         return NULL;
@@ -337,7 +337,7 @@ void* user_allocate_heap(size_t size)
     }
 
     proc->user_heap_ptr = end;
-    return (void *)start;
+    return (void *)(uintptr_t)start;
 }
 
 /* ============================================================
@@ -346,7 +346,7 @@ void* user_allocate_heap(size_t size)
    ============================================================ */
 int user_copy_from_user(void *kernel_dest, const void *user_src, size_t size)
 {
-    if (!paging_user_range_ok(paging_current_directory(), (uint32_t)user_src,
+    if (!paging_user_range_ok(paging_current_directory(), (uintptr_t)user_src,
                               (uint32_t)size, 0))
         return -1; /* Invalid user pointer */
 
@@ -356,7 +356,7 @@ int user_copy_from_user(void *kernel_dest, const void *user_src, size_t size)
 
 int user_copy_to_user(void *user_dest, const void *kernel_src, size_t size)
 {
-    if (!paging_user_range_ok(paging_current_directory(), (uint32_t)user_dest,
+    if (!paging_user_range_ok(paging_current_directory(), (uintptr_t)user_dest,
                               (uint32_t)size, 1))
         return -1; /* Invalid user pointer */
 

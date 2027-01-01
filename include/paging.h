@@ -47,17 +47,17 @@ page_directory_t *paging_clone_address_space(page_directory_t *src);   /* deep c
 void paging_switch(page_directory_t *dir);                              /* NULL = kernel */
 
 /* Mappings in USER space only (-1 on error, also if already mapped). */
-int paging_map(page_directory_t *dir, uint32_t virt, uint32_t phys, uint32_t flags);
-int paging_unmap(page_directory_t *dir, uint32_t virt);   /* does not free the frame */
+int paging_map(page_directory_t *dir, uintptr_t virt, uintptr_t phys, uint32_t flags);
+int paging_unmap(page_directory_t *dir, uintptr_t virt);   /* does not free the frame */
 
 /* Queries. paging_translate returns 0 when unmapped (identity in kernel range). */
-uint32_t paging_translate(page_directory_t *dir, uint32_t virt);
-uint32_t paging_get_flags(page_directory_t *dir, uint32_t virt);   /* P/RW/US bits, 0 = unmapped */
+uintptr_t paging_translate(page_directory_t *dir, uintptr_t virt);
+uint32_t paging_get_flags(page_directory_t *dir, uintptr_t virt);   /* P/RW/US bits, 0 = unmapped */
 
 /* 1 when [virt, virt+len) is entirely user memory mapped (and writable if
    write != 0). Checks the page tables, so it is safe to call before touching
    a user pointer from a syscall. */
-int paging_user_range_ok(page_directory_t *dir, uint32_t virt, uint32_t len, int write);
+int paging_user_range_ok(page_directory_t *dir, uintptr_t virt, uint32_t len, int write);
 
 /* Optional debugging aid: make page 0 not present so NULL dereferences in
    the kernel fault instead of silently reading low memory. */

@@ -16,8 +16,10 @@ extern int g_uaccess_smap;
 extern int g_uaccess_smep;
 
 void uaccess_init(void);                                    /* called by paging_init() */
-int  copy_from_user(void *dst, unsigned int usrc, unsigned int n);   /* 0 ok, -1 bad range */
-int  copy_to_user(unsigned int udst, const void *src, unsigned int n);
+#include "types.h"
+
+int  copy_from_user(void *dst, uintptr_t usrc, unsigned int n);   /* 0 ok, -1 bad range */
+int  copy_to_user(uintptr_t udst, const void *src, unsigned int n);
 
 /* stac / clac are written as bytes so an old assembler accepts them */
 static inline void uaccess_begin(void)

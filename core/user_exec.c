@@ -76,14 +76,14 @@ int user_copy_string(char *dst, uint32_t max, uint32_t user_src)
     uint32_t i;
 
     for (i = 0; i < max; i++) {
-        uint32_t addr = user_src + i;
+        uintptr_t addr = user_src + i;
         if (addr < user_src)
             return -1;                                   /* wrapped */
         if (i == 0 || (addr & (PAGE_SIZE - 1u)) == 0)
             if (!paging_user_range_ok(dir, addr, 1, 0))
                 return -1;
         uaccess_begin();
-        dst[i] = *(const char *)addr;
+        dst[i] = *(const char *)(uintptr_t)addr;
         uaccess_end();
         if (dst[i] == '\0')
             return (int)i;
@@ -142,12 +142,12 @@ static int args_from_kernel(uexec_args_t *a, const char *path,
 /* argv/envp from user pointers (arrays of user pointers ending with 0) */
 static int user_ptr_at(uint32_t array, uint32_t index, uint32_t *out)
 {
-    uint32_t addr = array + index * 4u;
+    uintptr_t addr = array + index * 4u;
 
     if (addr < array || !paging_user_range_ok(paging_current_directory(), addr, 4, 0))
         return -1;
     uaccess_begin();
-    *out = *(const uint32_t *)addr;
+    *out = *(const uint32_t *)(uintptr_t)addr;
     uaccess_end();
     return 0;
 }
@@ -185,29 +185,29 @@ static int args_from_user(uexec_args_t *a, const char *path,
 }
 
 /* ---------------- building the new address space ---------------- */
-static void put_bytes(page_directory_t *dir, uint32_t virt, const void *src, uint32_t n)
+static void put_bytes(page_directory_t *dir, uintptr_t virt, const void *src, uint32_t n)
 {
     const uint8_t *s = (const uint8_t *)src;
 
     while (n) {
-        uint32_t phys = paging_translate(dir, virt);
+        uintptr_t phys = paging_translate(dir, virt);
         uint32_t chunk = PAGE_SIZE - (virt & (PAGE_SIZE - 1u));
         if (chunk > n)
             chunk = n;
-        memcpy((void *)phys, s, chunk);
+        memcpy((void *)(uintptr_t)phys, s, chunk);
         virt += chunk;
         s += chunk;
         n -= chunk;
     }
 }
 
-static int map_fresh_page(page_directory_t *dir, uint32_t va, uint32_t flags)
+static int map_fresh_page(page_directory_t *dir, uintptr_t va, uint32_t flags)
 {
-    uint32_t frame = vmm_alloc_pages(1);
+    uintptr_t frame = vmm_alloc_pages(1);
 
     if (!frame)
         return -1;
-    memset((void *)frame, 0, PAGE_SIZE);
+    memset((void *)(uintptr_t)frame, 0, PAGE_SIZE);
     if (paging_map(dir, va, frame, flags) < 0) {
         vmm_free_pages(frame, 1);
         return -1;
@@ -216,11 +216,11 @@ static int map_fresh_page(page_directory_t *dir, uint32_t va, uint32_t flags)
 }
 
 /* Initial stack in the new address space. Returns the user ESP, or 0. */
-static uint32_t build_stack(page_directory_t *dir, const uexec_args_t *a)
+static uintptr_t build_stack(page_directory_t *dir, const uexec_args_t *a)
 {
     uint32_t strings = (a->used + 3u) & ~3u;
     uint32_t nptr = a->count + 2u;                      /* + the two NULLs */
-    uint32_t strbase, esp, i, word, argc_slot;
+    uintptr_t strbase, esp, i, word, argc_slot;
     uint32_t bottom = USER_STACK_TOP - USER_STACK_SIZE;
 
     for (i = 0; i < USER_STACK_SIZE / PAGE_SIZE; i++)
@@ -256,7 +256,7 @@ static uint32_t build_stack(page_directory_t *dir, const uexec_args_t *a)
    below the image (0x3FFFF000). Nothing needs it at run time: skip it. */
 static int seg_skippable(const uexec_phdr_t *p)
 {
-    uint32_t end = p->p_vaddr + p->p_memsz;
+    uintptr_t end = p->p_vaddr + p->p_memsz;
 
     return end >= p->p_vaddr && end <= USER_IMAGE_BASE &&
            !(p->p_flags & (PF_W | PF_X));
@@ -264,8 +264,8 @@ static int seg_skippable(const uexec_phdr_t *p)
 
 typedef struct {
     uint32_t entry;
-    uint32_t base, end;                    /* lowest / highest loaded address */
-    uint32_t esp;
+    uintptr_t base, end;                    /* lowest / highest loaded address */
+    uintptr_t esp;
 } uexec_image_t;
 
 /* Reads the ELF file into `dir` (segments + stack). 0 or -1. */
@@ -308,7 +308,7 @@ static int load_elf(const char *path, const uexec_args_t *args,
 
     /* pass 1: validate every segment and map its pages */
     for (i = 0; i < eh.e_phnum; i++) {
-        uint32_t va, end, w;
+        uintptr_t va, end, w;
 
         if (ph[i].p_type != PT_LOAD || ph[i].p_memsz == 0 || seg_skippable(&ph[i]))
             continue;
@@ -333,7 +333,7 @@ static int load_elf(const char *path, const uexec_args_t *args,
                     goto out;
             } else if (w && !(fl & PAGING_RW)) {
                 /* page shared with a read-only segment: it must be writable */
-                uint32_t phys = paging_translate(dir, va) & ~(PAGE_SIZE - 1u);
+                uintptr_t phys = paging_translate(dir, va) & ~(PAGE_SIZE - 1u);
                 paging_unmap(dir, va);
                 if (paging_map(dir, va, phys, PAGING_USER | PAGING_RW) < 0) {
                     vmm_free_pages(phys, 1);
@@ -347,7 +347,7 @@ static int load_elf(const char *path, const uexec_args_t *args,
 
     /* pass 2: file contents (the rest of each segment is already zero) */
     for (i = 0; i < eh.e_phnum; i++) {
-        uint32_t va, left, off;
+        uintptr_t va, left, off;
 
         if (ph[i].p_type != PT_LOAD || ph[i].p_filesz == 0 || seg_skippable(&ph[i]))
             continue;
@@ -360,7 +360,7 @@ static int load_elf(const char *path, const uexec_args_t *args,
             uint32_t chunk = PAGE_SIZE - (va & (PAGE_SIZE - 1u));
             if (chunk > left)
                 chunk = left;
-            if (fs_read(fd, (char *)paging_translate(dir, va), (int)chunk) != (int)chunk)
+            if (fs_read(fd, (char *)(uintptr_t)paging_translate(dir, va), (int)chunk) != (int)chunk)
                 goto out;
             va += chunk;
             left -= chunk;

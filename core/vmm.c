@@ -39,17 +39,17 @@ typedef struct __attribute__((packed)) {
     uint32_t type;
 } multiboot_mmap_entry_t;
 
-static inline void frame_set(uint32_t frame)
+static inline void frame_set(uintptr_t frame)
 {
     g_frame_bitmap[frame >> 3] |= (uint8_t)(1u << (frame & 7u));
 }
 
-static inline void frame_clear(uint32_t frame)
+static inline void frame_clear(uintptr_t frame)
 {
     g_frame_bitmap[frame >> 3] &= (uint8_t)~(1u << (frame & 7u));
 }
 
-static inline int frame_test(const uint8_t *map, uint32_t frame)
+static inline int frame_test(const uint8_t *map, uintptr_t frame)
 {
     return (map[frame >> 3] >> (frame & 7u)) & 1u;
 }
@@ -57,7 +57,7 @@ static inline int frame_test(const uint8_t *map, uint32_t frame)
 static void mark_usable_range(uint64_t base, uint64_t length)
 {
     uint64_t end;
-    uint32_t first, last, frame;
+    uintptr_t first, last, frame;
     if (!length || base >= VMM_KERNEL_RAM_LIMIT)
         return;
     end = base + length;
@@ -80,7 +80,7 @@ static void mark_usable_range(uint64_t base, uint64_t length)
 static void reserve_range(uint64_t base, uint64_t length)
 {
     uint64_t end;
-    uint32_t first, last, frame;
+    uintptr_t first, last, frame;
     if (!length || base >= VMM_MAX_PHYS_BYTES)
         return;
     end = base + length;
@@ -163,10 +163,10 @@ static void reserve_boot_data(const multiboot_info_t *info)
                       (uint64_t)info->framebuffer_pitch * info->framebuffer_height);
 }
 
-static int find_run(uint32_t start, uint32_t end, uint32_t count,
+static int find_run(uintptr_t start, uintptr_t end, uint32_t count,
                     uint32_t *result)
 {
-    uint32_t frame, run_start = 0, run = 0;
+    uintptr_t frame, run_start = 0, run = 0;
     for (frame = start; frame < end; ++frame) {
         if (frame_test(g_frame_usable, frame) && !frame_test(g_frame_bitmap, frame)) {
             if (!run) run_start = frame;
@@ -214,7 +214,7 @@ int vmm_init(void)
     return 0;
 }
 
-uint32_t vmm_alloc_pages(uint32_t num_pages)
+uintptr_t vmm_alloc_pages(uint32_t num_pages)
 {
     uint32_t first, i, hint;
     if (!g_vmm_initialized || !num_pages || num_pages > g_free_pages)
@@ -232,7 +232,7 @@ uint32_t vmm_alloc_pages(uint32_t num_pages)
     return first * PAGE_SIZE;
 }
 
-void vmm_free_pages(uint32_t addr, uint32_t num_pages)
+void vmm_free_pages(uintptr_t addr, uint32_t num_pages)
 {
     uint32_t first, i;
     if (!g_vmm_initialized || !addr || !num_pages ||
@@ -242,7 +242,7 @@ void vmm_free_pages(uint32_t addr, uint32_t num_pages)
     if (first >= g_max_frame || num_pages > g_max_frame - first)
         return;
     for (i = 0; i < num_pages; ++i) {
-        uint32_t frame = first + i;
+        uintptr_t frame = first + i;
         if (frame_test(g_frame_usable, frame) && frame_test(g_frame_bitmap, frame)) {
             frame_clear(frame);
             ++g_free_pages;
@@ -253,14 +253,14 @@ void vmm_free_pages(uint32_t addr, uint32_t num_pages)
 }
 
 /* Helpers */
-static inline uint32_t pd_index(uint32_t va) { return va >> 22; }
-static inline uint32_t pt_index(uint32_t va) { return (va >> 12) & 0x3FF; }
+static inline uint32_t pd_index(uintptr_t va) { return va >> 22; }
+static inline uint32_t pt_index(uintptr_t va) { return (va >> 12) & 0x3FF; }
 
 page_directory_t *vmm_create_page_directory(void)
 {
     if (paging_enabled())
         return paging_create_address_space();
-    uint32_t phys = vmm_alloc_pages(1);
+    uintptr_t phys = vmm_alloc_pages(1);
     if (!phys) return NULL;
     page_directory_t *dir = (page_directory_t *)(uintptr_t)phys;
     memset(dir, 0, sizeof(page_directory_t));
@@ -316,7 +316,7 @@ void *vmm_get_current_page_directory(void)
     return (void *)cur_dir();
 }
 
-int vmm_map_page(uint32_t virtual_addr, uint32_t physical_addr, uint32_t flags)
+int vmm_map_page(uintptr_t virtual_addr, uintptr_t physical_addr, uint32_t flags)
 {
     if (paging_enabled())
         return paging_map(cur_dir(), virtual_addr, physical_addr, flags);
@@ -326,7 +326,7 @@ int vmm_map_page(uint32_t virtual_addr, uint32_t physical_addr, uint32_t flags)
     page_dir_entry_t *pde = &g_current_dir->entries[pdi];
     page_table_t *pt;
     if (!pde->present) {
-        uint32_t new_pt_phys = vmm_alloc_pages(1);
+        uintptr_t new_pt_phys = vmm_alloc_pages(1);
         if (!new_pt_phys) return -1;
         pde->present = 1;
         pde->rw = 1;
@@ -345,7 +345,7 @@ int vmm_map_page(uint32_t virtual_addr, uint32_t physical_addr, uint32_t flags)
     return 0;
 }
 
-int vmm_unmap_page(uint32_t virtual_addr)
+int vmm_unmap_page(uintptr_t virtual_addr)
 {
     if (paging_enabled())
         return paging_unmap(cur_dir(), virtual_addr);
@@ -361,7 +361,7 @@ int vmm_unmap_page(uint32_t virtual_addr)
     return 0;
 }
 
-int vmm_map_region(uint32_t virtual_addr, uint32_t physical_addr, uint32_t size, uint32_t flags)
+int vmm_map_region(uintptr_t virtual_addr, uintptr_t physical_addr, uint32_t size, uint32_t flags)
 {
     uint32_t pages = (size + PAGE_SIZE - 1) / PAGE_SIZE;
     for (uint32_t i = 0; i < pages; ++i) {
@@ -370,22 +370,22 @@ int vmm_map_region(uint32_t virtual_addr, uint32_t physical_addr, uint32_t size,
     return 0;
 }
 
-int vmm_unmap_region(uint32_t virtual_addr, uint32_t size)
+int vmm_unmap_region(uintptr_t virtual_addr, uint32_t size)
 {
     uint32_t pages = (size + PAGE_SIZE - 1) / PAGE_SIZE;
     for (uint32_t i = 0; i < pages; ++i) vmm_unmap_page(virtual_addr + i * PAGE_SIZE);
     return 0;
 }
 
-uint32_t vmm_alloc_region(uint32_t size, uint32_t flags)
+uintptr_t vmm_alloc_region(uint32_t size, uint32_t flags)
 {
     (void)flags;
     uint32_t pages = (size + PAGE_SIZE - 1) / PAGE_SIZE;
-    uint32_t phys = vmm_alloc_pages(pages);
+    uintptr_t phys = vmm_alloc_pages(pages);
     return phys;
 }
 
-uint32_t vmm_virtual_to_physical(uint32_t virtual_addr)
+uintptr_t vmm_virtual_to_physical(uintptr_t virtual_addr)
 {
     if (paging_enabled())
         return paging_translate(cur_dir(), virtual_addr);
@@ -400,14 +400,14 @@ uint32_t vmm_virtual_to_physical(uint32_t virtual_addr)
     return (pte->frame_addr << PAGE_SHIFT) | (virtual_addr & (PAGE_SIZE - 1));
 }
 
-uint32_t vmm_get_page_flags(uint32_t virtual_addr)
+uint32_t vmm_get_page_flags(uintptr_t virtual_addr)
 {
     if (paging_enabled())
         return paging_get_flags(cur_dir(), virtual_addr);
     return VMM_FLAG_PRESENT | VMM_FLAG_RW;
 }
 
-int vmm_set_page_permissions(uint32_t virtual_addr, uint32_t permissions)
+int vmm_set_page_permissions(uintptr_t virtual_addr, uint32_t permissions)
 {
     if (paging_enabled()) {
         uint32_t *pd = (uint32_t *)cur_dir();
@@ -415,7 +415,7 @@ int vmm_set_page_permissions(uint32_t virtual_addr, uint32_t permissions)
         if (!pd || virtual_addr < USER_SPACE_START || virtual_addr >= USER_SPACE_END ||
             !(pd[virtual_addr >> 22] & 1u))
             return -1;
-        pt = (uint32_t *)(pd[virtual_addr >> 22] & 0xFFFFF000u);
+        pt = (uint32_t *)(uintptr_t)(pd[virtual_addr >> 22] & 0xFFFFF000u);
         if (!(pt[(virtual_addr >> 12) & 0x3FFu] & 1u))
             return -1;
         pt[(virtual_addr >> 12) & 0x3FFu] =
@@ -436,7 +436,7 @@ int vmm_set_page_permissions(uint32_t virtual_addr, uint32_t permissions)
     return 0;
 }
 
-void vmm_page_fault_handler(uint32_t fault_addr, uint32_t error_code)
+void vmm_page_fault_handler(uintptr_t fault_addr, uint32_t error_code)
 {
     (void)fault_addr; (void)error_code;
 }
@@ -478,17 +478,17 @@ int vmm_clone_address_space(int parent_pid, int child_pid)
     return (new != NULL) ? 0 : -1;
 }
 
-uint32_t vmm_kmalloc(uint32_t size)
+uintptr_t vmm_kmalloc(uint32_t size)
 {
     return vmm_alloc_pages((size + PAGE_SIZE - 1) / PAGE_SIZE);
 }
 
-void vmm_kfree(uint32_t addr) { (void)addr; }
+void vmm_kfree(uintptr_t addr) { (void)addr; }
 
-int vmm_alloc_user_pages(uint32_t virtual_addr, uint32_t num_pages)
+int vmm_alloc_user_pages(uintptr_t virtual_addr, uint32_t num_pages)
 {
     for (uint32_t i = 0; i < num_pages; ++i) {
-        uint32_t phys = vmm_alloc_pages(1);
+        uintptr_t phys = vmm_alloc_pages(1);
         if (!phys) return -1;
         memset((void *)(uintptr_t)phys, 0, PAGE_SIZE);
         if (vmm_map_page(virtual_addr + i * PAGE_SIZE, phys, VMM_FLAG_PRESENT | VMM_FLAG_RW | VMM_FLAG_USER) < 0) {
@@ -505,12 +505,12 @@ void vmm_switch_to_user_space(struct process_t *proc)
     if (proc->page_directory) vmm_switch_page_directory((page_directory_t *)proc->page_directory);
 }
 
-int vmm_is_page_mapped(uint32_t addr)
+int vmm_is_page_mapped(uintptr_t addr)
 {
     return vmm_virtual_to_physical(addr) != 0;
 }
 
-int vmm_is_page_mapped_for_process(struct process_t *proc, uint32_t addr)
+int vmm_is_page_mapped_for_process(struct process_t *proc, uintptr_t addr)
 {
     if (!proc || !proc->page_directory) return 0;
     page_directory_t *saved = g_current_dir;
@@ -520,23 +520,23 @@ int vmm_is_page_mapped_for_process(struct process_t *proc, uint32_t addr)
     return res;
 }
 
-int vmm_is_page_writable_for_process(struct process_t *proc, uint32_t addr)
+int vmm_is_page_writable_for_process(struct process_t *proc, uintptr_t addr)
 {
     if (!proc || !proc->page_directory) return 0;
     if (paging_enabled())
         return (paging_get_flags((page_directory_t *)proc->page_directory, addr) & 2u) ? 1 : 0;
     page_directory_t *saved = g_current_dir;
     vmm_switch_page_directory((page_directory_t *)proc->page_directory);
-    uint32_t phys = vmm_virtual_to_physical(addr);
+    uintptr_t phys = vmm_virtual_to_physical(addr);
     (void)phys;
     vmm_switch_page_directory(saved);
     return 1;
 }
 
-int vmm_alloc_page_on_demand(struct process_t *proc, uint32_t addr)
+int vmm_alloc_page_on_demand(struct process_t *proc, uintptr_t addr)
 {
     if (!proc) return -1;
-    uint32_t phys = vmm_alloc_pages(1);
+    uintptr_t phys = vmm_alloc_pages(1);
     if (!phys) return -1;
     memset((void *)(uintptr_t)phys, 0, PAGE_SIZE);
     page_directory_t *saved = g_current_dir;
@@ -550,7 +550,7 @@ int vmm_alloc_page_on_demand(struct process_t *proc, uint32_t addr)
     return 1;
 }
 
-int vmm_swap_in_page(struct process_t *proc, uint32_t addr)
+int vmm_swap_in_page(struct process_t *proc, uintptr_t addr)
 {
     (void)proc; (void)addr;
     return 0;
@@ -569,10 +569,10 @@ void *vmm_clone_page_directory(void *page_directory)
     return (void *)copy;
 }
 
-int vmm_share_page(struct process_t *src_proc, struct process_t *dst_proc, uint32_t addr)
+int vmm_share_page(struct process_t *src_proc, struct process_t *dst_proc, uintptr_t addr)
 {
     if (!src_proc || !dst_proc) return 0;
-    uint32_t phys = 0;
+    uintptr_t phys = 0;
     page_directory_t *saved = g_current_dir;
     vmm_switch_page_directory((page_directory_t *)src_proc->page_directory);
     phys = vmm_virtual_to_physical(addr);
@@ -582,7 +582,7 @@ int vmm_share_page(struct process_t *src_proc, struct process_t *dst_proc, uint3
     return 1;
 }
 
-int vmm_set_page_protection(struct process_t *proc, uint32_t addr, int protection)
+int vmm_set_page_protection(struct process_t *proc, uintptr_t addr, int protection)
 {
     if (!proc || !proc->page_directory) return 0;
     page_directory_t *saved = g_current_dir;

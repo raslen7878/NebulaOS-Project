@@ -72,8 +72,8 @@ typedef struct {
 #define REGION_IO           0x20    /* I/O mapped */
 
 typedef struct {
-    uint32_t virtual_addr;          /* Virtual base address */
-    uint32_t physical_addr;         /* Physical base address */
+    uintptr_t virtual_addr;          /* Virtual base address */
+    uintptr_t physical_addr;         /* Physical base address */
     uint32_t size;                  /* Region size in bytes */
     uint32_t flags;                 /* Region flags */
     uint32_t permissions;           /* Access permissions */
@@ -93,26 +93,26 @@ void vmm_destroy_page_directory(page_directory_t *dir);
 void vmm_switch_page_directory(page_directory_t *dir);
 
 /* Memory Mapping */
-int vmm_map_page(uint32_t virtual_addr, uint32_t physical_addr, uint32_t flags);
-int vmm_unmap_page(uint32_t virtual_addr);
-int vmm_map_region(uint32_t virtual_addr, uint32_t physical_addr, uint32_t size, uint32_t flags);
-int vmm_unmap_region(uint32_t virtual_addr, uint32_t size);
+int vmm_map_page(uintptr_t virtual_addr, uintptr_t physical_addr, uint32_t flags);
+int vmm_unmap_page(uintptr_t virtual_addr);
+int vmm_map_region(uintptr_t virtual_addr, uintptr_t physical_addr, uint32_t size, uint32_t flags);
+int vmm_unmap_region(uintptr_t virtual_addr, uint32_t size);
 
 /* Memory Allocation */
-uint32_t vmm_alloc_pages(uint32_t num_pages);
-void vmm_free_pages(uint32_t addr, uint32_t num_pages);
-uint32_t vmm_alloc_region(uint32_t size, uint32_t flags);
+uintptr_t vmm_alloc_pages(uint32_t num_pages);
+void vmm_free_pages(uintptr_t addr, uint32_t num_pages);
+uintptr_t vmm_alloc_region(uint32_t size, uint32_t flags);
 
 /* Address Translation */
-uint32_t vmm_virtual_to_physical(uint32_t virtual_addr);
-uint32_t vmm_get_page_flags(uint32_t virtual_addr);
+uintptr_t vmm_virtual_to_physical(uintptr_t virtual_addr);
+uint32_t vmm_get_page_flags(uintptr_t virtual_addr);
 
 /* Memory Protection */
-int vmm_set_page_permissions(uint32_t virtual_addr, uint32_t permissions);
-int vmm_protect_region(uint32_t virtual_addr, uint32_t size, uint32_t permissions);
+int vmm_set_page_permissions(uintptr_t virtual_addr, uint32_t permissions);
+int vmm_protect_region(uintptr_t virtual_addr, uint32_t size, uint32_t permissions);
 
 /* Page Fault Handling */
-void vmm_page_fault_handler(uint32_t fault_addr, uint32_t error_code);
+void vmm_page_fault_handler(uintptr_t fault_addr, uint32_t error_code);
 
 /* Statistics and Debugging */
 void vmm_print_page_directory(page_directory_t *dir);
@@ -127,19 +127,19 @@ int vmm_destroy_process_address_space(int pid);
 int vmm_clone_address_space(int parent_pid, int child_pid);
 
 /* Kernel Memory Management */
-uint32_t vmm_kmalloc(uint32_t size);
-void vmm_kfree(uint32_t addr);
+uintptr_t vmm_kmalloc(uint32_t size);
+void vmm_kfree(uintptr_t addr);
 void *vmm_get_current_page_directory(void);
-int vmm_alloc_user_pages(uint32_t virtual_addr, uint32_t num_pages);
+int vmm_alloc_user_pages(uintptr_t virtual_addr, uint32_t num_pages);
 void vmm_switch_to_user_space(struct process_t *proc);
-int vmm_is_page_mapped(uint32_t addr);
-int vmm_is_page_mapped_for_process(struct process_t *proc, uint32_t addr);
-int vmm_is_page_writable_for_process(struct process_t *proc, uint32_t addr);
-int vmm_alloc_page_on_demand(struct process_t *proc, uint32_t addr);
-int vmm_swap_in_page(struct process_t *proc, uint32_t addr);
+int vmm_is_page_mapped(uintptr_t addr);
+int vmm_is_page_mapped_for_process(struct process_t *proc, uintptr_t addr);
+int vmm_is_page_writable_for_process(struct process_t *proc, uintptr_t addr);
+int vmm_alloc_page_on_demand(struct process_t *proc, uintptr_t addr);
+int vmm_swap_in_page(struct process_t *proc, uintptr_t addr);
 void *vmm_clone_page_directory(void *page_directory);
-int vmm_share_page(struct process_t *src_proc, struct process_t *dst_proc, uint32_t addr);
-int vmm_set_page_protection(struct process_t *proc, uint32_t addr, int protection);
+int vmm_share_page(struct process_t *src_proc, struct process_t *dst_proc, uintptr_t addr);
+int vmm_set_page_protection(struct process_t *proc, uintptr_t addr, int protection);
 
 /* ============================================================
    Constants and Limits

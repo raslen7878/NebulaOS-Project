@@ -43,11 +43,11 @@ typedef struct process_t {
     uint32_t    ticks_run;              /* CPU time used */
 
     /* Memory Management */
-    uint32_t    code_start;             /* Code segment start */
+    uintptr_t    code_start;             /* Code segment start */
     uint32_t    code_size;              /* Code segment size */
-    uint32_t    heap_start;             /* Heap start address */
+    uintptr_t    heap_start;             /* Heap start address */
     uint32_t    heap_size;              /* Current heap size */
-    uint32_t    stack_base;             /* Stack base address */
+    uintptr_t    stack_base;             /* Stack base address */
     uint32_t    stack_size;             /* Stack size */
 
     /* File Management */
@@ -55,9 +55,9 @@ typedef struct process_t {
     int         cwd_fd;                 /* Current working directory */
 
     /* Context */
-    uint32_t    esp;                    /* Stack pointer */
+    uintptr_t    esp;                    /* Stack pointer */
     uint32_t    ebp;                    /* Base pointer */
-    uint32_t    eip;                    /* Instruction pointer */
+    uintptr_t    eip;                    /* Instruction pointer */
 
     /* Timing */
     uint32_t    start_time;             /* Process start time */
@@ -68,10 +68,10 @@ typedef struct process_t {
     void       *page_directory;         /* Process page directory */
     bool        is_user_process;        /* Runs in user mode */
     bool        is_kernel_process;      /* Runs in kernel mode */
-    uint32_t    user_code_start;        /* User code base */
-    uint32_t    user_stack_start;       /* User stack top */
-    uint32_t    user_heap_start;        /* User heap base */
-    uint32_t    user_heap_ptr;          /* User heap current break */
+    uintptr_t    user_code_start;        /* User code base */
+    uintptr_t    user_stack_start;       /* User stack top */
+    uintptr_t    user_heap_start;        /* User heap base */
+    uintptr_t    user_heap_ptr;          /* User heap current break */
     regs_t      regs;                   /* Saved CPU register frame */
 
     /* Process Tree */

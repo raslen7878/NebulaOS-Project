@@ -12,8 +12,8 @@ typedef signed short        int16_t;
 typedef unsigned short      uint16_t;
 typedef signed int          int32_t;
 typedef unsigned int        uint32_t;
-typedef signed long long    int64_t;
-typedef unsigned long long  uint64_t;
+typedef __INT64_TYPE__      int64_t;
+typedef __UINT64_TYPE__     uint64_t;
 
 #ifndef bool
 typedef int                 bool;
@@ -25,8 +25,11 @@ typedef int                 bool;
 #define false 0
 #endif
 
-typedef uint32_t            size_t;
-typedef int32_t             ssize_t;
+/* these follow the pointer size: 32 bits today, 64 bits after the port */
+typedef __SIZE_TYPE__       size_t;
+typedef __PTRDIFF_TYPE__    ssize_t;
+typedef __UINTPTR_TYPE__    uintptr_t;   /* an address held as a number */
+typedef __INTPTR_TYPE__     intptr_t;
 
 typedef struct regs {
     uint32_t eax;

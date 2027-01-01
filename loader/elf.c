@@ -140,10 +140,10 @@ static int elf_check_tables(const elf32_ehdr_t *hdr, uint32_t n, int need_sectio
    Helper: تحميل segment إلى الذاكرة
    ============================================================ */
 static int elf_load_segment(uint32_t file_offset, uint32_t file_size,
-                             uint32_t mem_addr, uint32_t mem_size)
+                             uintptr_t mem_addr, uint32_t mem_size)
 {
     /* حساب موقع القطاع في الملف */
-    uint32_t *dest = (uint32_t *)mem_addr;
+    uint32_t *dest = (uint32_t *)(uintptr_t)mem_addr;
     uint32_t *src = (uint32_t *)(g_elf_buffer + file_offset);
 
     /* نسخ البيانات من الملف */

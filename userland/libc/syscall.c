@@ -21,6 +21,8 @@ int  mkdir(const char *p)              { return sc(200, (int)p, 0, 0); }
 int  rename(const char *a, const char *b) { return sc(201, (int)a, (int)b, 0); }
 int  stat(const char *p, struct stat *o)  { return sc(202, (int)p, (int)o, 0); }
 int  readdir(const char *p, unsigned i, struct dirent *o) { return sc(203, (int)p, (int)i, (int)o); }
+int  pipe(int fds[2])                  { return sc(42, (int)fds, 0, 0); }
+int  dup2(int a, int b)                { return sc(63, a, b, 0); }
 int  close(int fd)                     { return sc(6, fd, 0, 0); }
 int  execve(const char *p, char *const a[], char *const e[]) { return sc(11, (int)p, (int)a, (int)e); }
 int  lseek(int fd, int off, int wh)    { return sc(19, fd, off, wh); }

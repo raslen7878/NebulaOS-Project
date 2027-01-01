@@ -18,6 +18,9 @@
 #include "../include/user_files.h"
 #include "../include/user_console.h"
 #include "../include/user_exec.h"
+#ifndef SYS_dup2
+#define SYS_dup2   63
+#endif
 #ifndef SYS_chdir
 #define SYS_chdir  12
 #define SYS_getcwd 183
@@ -105,7 +108,33 @@ static int sys_write(uint32_t fd, uint32_t buf, uint32_t count, uint32_t a3, uin
 {
     (void)a3; (void)a4;
 
-    if (fd >= UFILE_FIRST_FD) {             /* a file opened for writing */
+    if (caller_is_user() &&
+        ufile_kind(g_current_process, (int)fd) == UFILE_KIND_PIPE_WRITE) {
+        /* sleeps while the pipe is full, so no static buffer here */
+        char part[128];
+        uint32_t done = 0, n;
+        if (count > USER_WRITE_MAX)
+            count = USER_WRITE_MAX;
+        if (!user_buf_ok(buf, count, 0))
+            return -1;
+        while (done < count) {
+            int room = ufile_pipe_wait(g_current_process, (int)fd);
+            if (room < 0)
+                return done ? (int)done : -1;       /* nobody reads any more */
+            n = count - done;
+            if (n > sizeof(part))
+                n = sizeof(part);
+            if (n > (uint32_t)room)
+                n = (uint32_t)room;
+            if (copy_from_user(part, buf + done, n) < 0)
+                return -1;
+            done += ufile_pipe_put(g_current_process, (int)fd, part, n);
+        }
+        return (int)done;
+    }
+    if (fd >= UFILE_FIRST_FD ||             /* a file opened for writing, */
+        (caller_is_user() &&                /* or stdout/stderr redirected */
+         ufile_kind(g_current_process, (int)fd) != UFILE_KIND_NONE)) {
         static char fbuf[USER_WRITE_MAX];
         if (!caller_is_user())
             return -1;
@@ -155,7 +184,22 @@ static int sys_read(uint32_t fd, uint32_t buf, uint32_t count, uint32_t a3, uint
 {
     (void)a3; (void)a4;
 
-    if (fd == 0) {
+    if (caller_is_user() &&
+        ufile_kind(g_current_process, (int)fd) == UFILE_KIND_PIPE_READ) {
+        char part[128];
+        uint32_t n;
+        if (!count)
+            return 0;
+        if (count > sizeof(part))
+            count = sizeof(part);
+        if (!user_buf_ok(buf, count, 1))
+            return -1;
+        if (ufile_pipe_wait(g_current_process, (int)fd) <= 0)
+            return 0;                       /* every writer has closed */
+        n = ufile_pipe_get(g_current_process, (int)fd, part, count);
+        return n && copy_to_user(buf, part, n) < 0 ? -1 : (int)n;
+    }
+    if (fd == 0 && ufile_kind(g_current_process, 0) == UFILE_KIND_NONE) {
         /* keyboard: only programs started from the GUI terminal have one,
            the others see end of input */
         static char line[128];
@@ -171,7 +215,7 @@ static int sys_read(uint32_t fd, uint32_t buf, uint32_t count, uint32_t a3, uint
             return -1;
         return (int)n;
     }
-    if (fd < UFILE_FIRST_FD)
+    if (fd < UFILE_FIRST_FD && ufile_kind(g_current_process, (int)fd) == UFILE_KIND_NONE)
         return 0;
     if (!caller_is_user())
         return -1;
@@ -279,6 +323,13 @@ static int sys_readdir(uint32_t path, uint32_t index, uint32_t out, uint32_t a3,
     return n;
 }
 
+static int sys_dup2(uint32_t oldfd, uint32_t newfd, uint32_t a2, uint32_t a3, uint32_t a4)
+{
+    (void)a2; (void)a3; (void)a4;
+    return caller_is_user() ?
+           ufile_dup2(g_current_process, (int)oldfd, (int)newfd) : -1;
+}
+
 /* SYS_close */
 static int sys_close(uint32_t fd, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4)
 {
@@ -367,10 +418,13 @@ static int sys_execve(uint32_t filename, uint32_t argv, uint32_t envp, uint32_t 
 static int sys_pipe(uint32_t pipefd_ptr, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4)
 {
     (void)a1; (void)a2; (void)a3; (void)a4;
-    if (caller_is_user())
-        return -1;     /* pipes live in one global table that a user program can never
-                          free again (close() goes to the per-process files), so a loop
-                          of pipe() would exhaust it for the whole system */
+    if (caller_is_user()) {    /* per-process descriptors, closed on exit */
+        int fds[2];
+        if (!user_buf_ok(pipefd_ptr, sizeof(fds), 1) ||
+            ufile_pipe(g_current_process, fds) < 0)
+            return -1;
+        return copy_to_user(pipefd_ptr, fds, sizeof(fds)) < 0 ? -1 : 0;
+    }
     if (!user_buf_ok(pipefd_ptr, 2 * sizeof(int), 1))
         return -1;
     return ipc_pipe((int *)pipefd_ptr);
@@ -575,6 +629,7 @@ void syscall_init(void)
     syscall_table[SYS_stat]       = sys_stat;
     syscall_table[SYS_readdir]    = sys_readdir;
     syscall_table[SYS_chdir]      = sys_chdir;
+    syscall_table[SYS_dup2]       = sys_dup2;
     syscall_table[SYS_getcwd]     = sys_getcwd;
     syscall_table[SYS_lseek]      = sys_lseek;
     syscall_table[SYS_write]      = sys_write;

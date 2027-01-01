@@ -50,6 +50,18 @@ void ufile_set_cwd(int slot, const char *path);     /* absolute; used at spawn *
 const char *ufile_cwd(int slot);
 int ufile_chdir(int slot, const char *path);        /* below /home and /tmp */
 
+/* Pipes and dup2. A descriptor 0-2 with nothing attached is the console. */
+#define UFILE_KIND_NONE       0
+#define UFILE_KIND_FILE       1
+#define UFILE_KIND_PIPE_READ  2
+#define UFILE_KIND_PIPE_WRITE 3
+int ufile_kind(int slot, int fd);
+int ufile_dup2(int slot, int oldfd, int newfd);
+int ufile_pipe(int slot, int fds[2]);
+int ufile_pipe_wait(int slot, int fd);
+uint32_t ufile_pipe_get(int slot, int fd, char *dst, uint32_t max);
+uint32_t ufile_pipe_put(int slot, int fd, const char *src, uint32_t count);
+
 /* process lifetime hooks (core/process.c) */
 void ufile_clear(int slot);
 void ufile_clone(int from_slot, int to_slot);

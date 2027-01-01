@@ -26,6 +26,8 @@ int  rename(const char *from, const char *to);
 int  stat(const char *path, struct stat *out);
 int  readdir(const char *path, unsigned index, struct dirent *out); /* 1, 0, -1 */
 int  close(int fd);
+int  pipe(int fds[2]);                            /* fds[0] reads, fds[1] writes */
+int  dup2(int oldfd, int newfd);
 int  read(int fd, void *buf, size_t n);
 int  write(int fd, const void *buf, size_t n);    /* 1, 2 or a file */
 int  lseek(int fd, int offset, int whence);

@@ -831,6 +831,7 @@ static void process_kill_internal(process_t *proc, int code)
     flags = irq_save();
     proc->state = PROCESS_ZOMBIE;
     proc->exit_code = code;
+    ufile_clear((int)(proc - g_processes));
     process_free_address_space(proc);
     process_orphan_children(proc);
     if (proc->stack_base) {

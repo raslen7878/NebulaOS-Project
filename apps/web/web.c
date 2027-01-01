@@ -26,6 +26,8 @@ static int bold, under, strike, mark, indent;
 #define LEFT   (MARGIN + indent)
 #define INDENT 32
 #define LISTS  8
+/* <table>: equal columns, no tables inside tables */
+static int cols, col, cell, row_top, row_bottom, base, edge;
 static int pre, code;               /* inside <pre> / <code> */
 static int depth, count[LISTS];     /* open lists; count 0 means <ul> */
 
@@ -120,7 +122,7 @@ static void label(int lx, const char *s, uint32_t c)
 static void word(const char *w, int len, int scale, uint32_t c)
 {
     int i, width = 0, py;
-    int right = (int)framebuffer_get_width() - MARGIN;
+    int right = edge;
     for (i = 0; i < len; ++i) width += ui_regular_width[w[i] - 32] * scale;
     int gap = space && x > LEFT ? ui_regular_width[0] * scale : 0;
     int h = (int)UI_FONT_HEIGHT * scale;
@@ -368,6 +370,56 @@ static void picture(const image_t *im)
     }
     y += (int)dh + 4;
 }
+/* most cells found in one row of the table starting at s */
+static int columns(const char *s)
+{
+    int n = 0, most = 1;
+    for (; *s && !starts(s, "</table"); ++s) {
+        if (*s != '<') continue;
+        if (is_tag(s + 1, "tr")) n = 0;
+        else if (is_tag(s + 1, "td") || is_tag(s + 1, "th")) {
+            if (++n > most) most = n;
+        }
+    }
+    return most > 8 ? 8 : most;
+}
+static void end_cell(void)
+{
+    int end;
+    if (!cell) return;
+    end = y + (x > LEFT ? line_h : 0);
+    if (end > row_bottom) row_bottom = end;
+    if (cell == 2 && bold) bold--;
+    cell = 0;
+}
+static void end_row(void)
+{
+    int py;
+    end_cell();
+    if (!col) return;
+    col = 0;
+    indent = base;
+    edge = (int)framebuffer_get_width() - MARGIN;
+    y = row_bottom + 4;
+    x = LEFT; space = 0;
+    py = y - scroll - 3;
+    if (py >= TOP && py < (int)framebuffer_get_height())
+        framebuffer_fill_rect(LEFT, py, edge - LEFT, 1,
+                              framebuffer_rgb(190, 190, 200));
+}
+static void begin_cell(int head)
+{
+    int width = ((int)framebuffer_get_width() - MARGIN - MARGIN - base) / cols;
+    end_cell();
+    if (!col) row_top = row_bottom = y;
+    if (col >= cols) return;
+    indent = base + col * width;
+    edge = LEFT + width - 12;
+    ++col;
+    y = row_top; x = LEFT; space = 0;
+    cell = head ? 2 : 1;
+    if (head) bold++;
+}
 static void render(const char *s)
 {
     int st = BODY, in_a = 0, scale = 1, len = 0;
@@ -376,6 +428,8 @@ static void render(const char *s)
 
     bold = under = strike = mark = indent = 0;
     pre = code = depth = 0;
+    cols = col = cell = 0;
+    edge = (int)framebuffer_get_width() - MARGIN;
     x = MARGIN; y = TOP + 12; line_h = 24; nlinks = 0; space = 0;
     for (p = s; *p; ++p) {
         unsigned char c = *p;
@@ -433,7 +487,7 @@ static void render(const char *s)
         } else if (is_tag(p, "p")) { newline(10); st = P; }
         else if (is_tag(p, "/p")) { newline(6); st = BODY; }
         else if (is_tag(p, "br")) { if (x == LEFT) y += line_h; else newline(0); }
-        else if (is_tag(p, "div") || is_tag(p, "/div") || is_tag(p, "tr")) newline(0);
+        else if (is_tag(p, "div") || is_tag(p, "/div")) newline(0);
         else if (is_tag(p, "ul") || is_tag(p, "ol")) {
             newline(2);
             if (depth < LISTS) {
@@ -474,6 +528,15 @@ static void render(const char *s)
                 in_a = 1;
             }
         } else if (is_tag(p, "/a")) in_a = 0;
+        else if (is_tag(p, "table")) {
+            end_row(); newline(8);
+            cols = columns(p); base = indent;
+        } else if (is_tag(p, "/table")) {
+            end_row(); cols = 0; newline(8);
+        } else if (cols && (is_tag(p, "tr") || is_tag(p, "/tr"))) end_row();
+        else if (cols && (is_tag(p, "td") || is_tag(p, "th")))
+            begin_cell(is_tag(p, "th"));
+        else if (cols && (is_tag(p, "/td") || is_tag(p, "/th"))) end_cell();
         else if (is_tag(p, "pre")) {
             newline(8); pre = 1;
             /* the newline right after <pre> is not part of the text */

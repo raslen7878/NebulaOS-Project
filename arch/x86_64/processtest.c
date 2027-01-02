@@ -43,6 +43,18 @@ int process_test(void)
     }
     CHECK(pmm_free_count() == pages);   /* killed processes leak nothing */
 
+    /* fork, wait and brk */
+    for (round = 0; round < 2; round++) {
+        CHECK(run(8) == 55);
+        CHECK(run(9) == 8);
+        CHECK(run(10) == 128 + 14);
+        thread_sleep(5);                /* let the orphans finish */
+        thread_reap();
+        if (round == 0)
+            pages = pmm_free_count();
+    }
+    CHECK(pmm_free_count() == pages);
+
     /* cut images are refused, or still complete enough to run properly */
     pages = pmm_free_count();
     for (i = 0; i < (int)size; i += 97)

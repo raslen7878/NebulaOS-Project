@@ -165,3 +165,41 @@ int paging_user_ok(uint64_t *space, uint64_t addr, uint64_t len, int write)
     }
     return 1;
 }
+
+/* map a copy of every user page below table into dst */
+static int copy_tree(uint64_t *dst, const uint64_t *table, int level, uint64_t virt)
+{
+    uint64_t i, k, va, page;
+
+    for (i = 0; i < 512; i++) {
+        if (!(table[i] & PRESENT))
+            continue;
+        va = virt | i << (12 + 9 * level);
+        if (level) {
+            if (copy_tree(dst, table_of(table[i]), level - 1, va))
+                return -1;
+            continue;
+        }
+        if (!(page = pmm_alloc()))
+            return -1;
+        for (k = 0; k < PAGE_SIZE / 8; k++)
+            ((uint64_t *)(uintptr_t)page)[k] = table_of(table[i])[k];
+        if (paging_map(dst, va, page, table[i] & (PAGE_WRITE | PAGE_USER))) {
+            pmm_free(page);
+            return -1;
+        }
+    }
+    return 0;
+}
+
+uint64_t *paging_clone_space(uint64_t *space)
+{
+    uint64_t *copy = paging_new_space();
+
+    if (copy && (space[USER_SLOT] & PRESENT) &&
+        copy_tree(copy, table_of(space[USER_SLOT]), 2, USER_BASE)) {
+        paging_destroy_space(copy);
+        return NULL;
+    }
+    return copy;
+}

@@ -6,12 +6,14 @@
 #include "k64.h"
 #include "mem.h"
 #include "sched.h"
+#include "syscall.h"
 
 #define STACK_PAGES 4
 #define SLOT_SIZE   ((STACK_PAGES + 1) * PAGE_SIZE)
 #define IDLE        1                   /* thread 0 is the boot thread */
 
-enum state { FREE, READY, SLEEPING, BLOCKED, ZOMBIE };
+/* BLOCKED: in thread_join(). WAITING: in thread_wait() */
+enum state { FREE, READY, SLEEPING, BLOCKED, WAITING, ZOMBIE };
 
 struct thread {
     struct frame *frame;                /* valid while not running */
@@ -20,6 +22,9 @@ struct thread {
     int joiner;                         /* BLOCKED until we exit, or -1 */
     uint64_t *space;                    /* NULL: kernel thread */
     int status;
+    struct user_heap heap;
+    int parent;                         /* who may thread_wait() for us, or -1 */
+    int orphan;                         /* nobody will: free us once exited */
 };
 
 static struct thread threads[MAX_THREADS];
@@ -78,6 +83,26 @@ static void thread_start(void (*fn)(void *), void *arg)
     thread_exit();
 }
 
+/* free an exited thread: it no longer runs on that stack or space */
+static void release(int id)
+{
+    free_stack(id);
+    if (threads[id].space)
+        paging_destroy_space(threads[id].space);
+    threads[id].state = FREE;
+}
+
+void thread_reap(void)
+{
+    uint64_t flags = irq_save();
+    int id;
+
+    for (id = 0; id < MAX_THREADS; id++)
+        if (threads[id].state == ZOMBIE && threads[id].orphan)
+            release(id);
+    irq_restore(flags);
+}
+
 /* a slot, a kernel stack and an all-zero frame at its top; interrupts off */
 static int new_thread(void)
 {
@@ -86,6 +111,7 @@ static int new_thread(void)
     size_t i;
     int id;
 
+    thread_reap();
     for (id = 0; id < MAX_THREADS && threads[id].state != FREE; id++)
         ;
     if (id == MAX_THREADS || alloc_stack(id))
@@ -98,6 +124,9 @@ static int new_thread(void)
     t->joiner = -1;
     t->space = NULL;
     t->status = 0;
+    t->heap.start = t->heap.end = 0;
+    t->parent = -1;
+    t->orphan = 0;
     return id;
 }
 
@@ -202,6 +231,14 @@ void thread_exit_status(int status)
     irq_save();
     threads[current].status = status;
     threads[current].state = ZOMBIE;
+    for (int id = 0; id < MAX_THREADS; id++)
+        if (threads[id].state != FREE && threads[id].parent == current) {
+            threads[id].parent = -1;
+            threads[id].orphan = 1;
+        }
+    if (threads[current].parent >= 0 &&
+        threads[threads[current].parent].state == WAITING)
+        threads[threads[current].parent].state = READY;
     if (threads[current].joiner >= 0)
         threads[threads[current].joiner].state = READY;
     thread_yield();
@@ -217,6 +254,10 @@ int thread_join(int id)
     if (id <= IDLE || id >= MAX_THREADS || id == current)
         return -1;
     flags = irq_save();
+    if (threads[id].parent >= 0 || threads[id].orphan) {
+        irq_restore(flags);
+        return -1;
+    }
     if (threads[id].state != ZOMBIE && threads[id].state != FREE &&
         threads[id].joiner < 0) {
         threads[id].joiner = current;
@@ -224,14 +265,81 @@ int thread_join(int id)
         thread_yield();                 /* returns once it has exited */
     }
     if (threads[id].state == ZOMBIE) {  /* it no longer runs on that stack */
-        free_stack(id);
-        if (threads[id].space)
-            paging_destroy_space(threads[id].space);
         status = threads[id].status;
-        threads[id].state = FREE;
+        release(id);
     }
     irq_restore(flags);
     return status;
+}
+
+struct user_heap *thread_heap(void)
+{
+    return &threads[current].heap;
+}
+
+void thread_set_heap(int id, uint64_t start)
+{
+    threads[id].heap.start = threads[id].heap.end = start;
+}
+
+int thread_parent(void)
+{
+    return threads[current].parent < 0 ? 0 : threads[current].parent;
+}
+
+/* called from a system call, so f is the parent's way back to ring 3 */
+int thread_fork(const struct frame *f)
+{
+    uint64_t flags = irq_save();
+    uint64_t *space = paging_clone_space(threads[current].space);
+    int id = space ? new_thread() : -1;
+
+    if (id >= 0) {
+        *threads[id].frame = *f;
+        threads[id].frame->rax = 0;             /* what the child sees */
+        threads[id].space = space;
+        threads[id].heap = threads[current].heap;
+        threads[id].parent = current;
+        threads[id].state = READY;
+    } else if (space) {
+        paging_destroy_space(space);
+    }
+    irq_restore(flags);
+    return id;
+}
+
+int thread_wait(int pid, int *status, int options)
+{
+    uint64_t flags = irq_save();
+    int id, child, result = -1;
+
+    for (;;) {
+        child = 0;
+        for (id = 0; id < MAX_THREADS; id++) {
+            if (threads[id].state == FREE || threads[id].parent != current ||
+                (pid != -1 && pid != id))
+                continue;
+            child = 1;
+            if (threads[id].state == ZOMBIE) {
+                if (status)
+                    *status = threads[id].status;
+                release(id);
+                result = id;
+                goto out;
+            }
+        }
+        if (!child)
+            goto out;
+        if (options & WNOHANG) {
+            result = 0;
+            goto out;
+        }
+        threads[current].state = WAITING;       /* a child's exit wakes us */
+        thread_yield();
+    }
+out:
+    irq_restore(flags);
+    return result;
 }
 
 static void idle(void *arg)

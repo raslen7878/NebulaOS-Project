@@ -48,7 +48,7 @@ test: $(OUT)/kernel64.bin
 	$(call run,nl,crash=nl)
 	$(call run,so,crash=so)
 	cat $(OUT)/boot.log $(OUT)/pf.log
-	grep -q "stage 4b OK" $(OUT)/boot.log
+	grep -q "stage 4c OK" $(OUT)/boot.log
 	! grep -q PANIC $(OUT)/boot.log
 	grep -q "PANIC: page fault" $(OUT)/pf.log
 	grep -q "cr2 0x0000000100000000" $(OUT)/pf.log

@@ -32,6 +32,7 @@ uint64_t paging_lookup(uint64_t *pml4, uint64_t virt);  /* physical or 0 */
 /* address spaces: the kernel's tables plus a private user slot */
 uint64_t *paging_new_space(void);       /* NULL if out of memory */
 void      paging_destroy_space(uint64_t *space);    /* frees user pages too */
+uint64_t *paging_clone_space(uint64_t *space);      /* copies user pages */
 void      paging_allow_write(uint64_t *space, uint64_t virt);
 /* may ring 3 read (or write) all of [addr, addr+len)? */
 int       paging_user_ok(uint64_t *space, uint64_t addr, uint64_t len, int write);

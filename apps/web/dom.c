@@ -135,7 +135,6 @@ static lxb_dom_node_t *by_id(lxb_dom_node_t *root, const char *id)
 static lxb_html_document_t *parse(const char *html, unsigned long len)
 {
     lxb_html_document_t *doc;
-    used = 0;
     doc = lxb_html_document_create();
     if (doc && lxb_html_document_parse(doc, (const lxb_char_t *)html, len) != LXB_STATUS_OK) {
         lxb_html_document_destroy(doc);
@@ -143,22 +142,44 @@ static lxb_html_document_t *parse(const char *html, unsigned long len)
     }
     return doc;
 }
-int dom_text_get(const char *html, unsigned long len, const char *id, char *to, int max)
+/* The tree of the open page. It is parsed once and used again until the
+ * caller's `version` of the text changes. */
+static lxb_html_document_t *live;
+static unsigned long live_version;
+
+void dom_close(void)
 {
-    lxb_html_document_t *doc = parse(html, len);
-    lxb_dom_node_t *node;
+    if (live)
+        lxb_html_document_destroy(live);
+    live = 0;
+}
+static lxb_dom_node_t *find(const char *html, unsigned long len,
+                            unsigned long version, const char *id)
+{
+    if (live && live_version != version)
+        dom_close();
+    if (!live) {
+        live = parse(html, len);
+        live_version = version;
+    }
+    return live ? by_id(lxb_dom_interface_node(live), id) : 0;
+}
+int dom_text_get(const char *html, unsigned long len, unsigned long version,
+                 const char *id, char *to, int max)
+{
+    lxb_dom_node_t *node = find(html, len, version, id);
     lxb_char_t *text;
     size_t n = 0;
     int result = -1;
 
-    if (!doc)
-        return -1;
-    node = by_id(lxb_dom_interface_node(doc), id);
-    if (node && (text = lxb_dom_node_text_content(node, &n)) && n < (size_t)max) {
-        memcpy(to, text, n);
-        result = (int)n;
+    if (node && (text = lxb_dom_node_text_content(node, &n))) {
+        if (n < (size_t)max) {
+            memcpy(to, text, n);
+            result = (int)n;
+        }
+        /* the tree stays alive, so give the copy back */
+        lxb_dom_document_destroy_text(node->owner_document, text);
     }
-    lxb_html_document_destroy(doc);
     return result;
 }
 struct sink { char *to; size_t len, max; };
@@ -171,32 +192,67 @@ static lxb_status_t collect(const lxb_char_t *data, size_t n, void *ctx)
     s->len += n;
     return LXB_STATUS_OK;
 }
-int dom_text_set(const char *html, unsigned long len, const char *id,
-                 const char *text, unsigned long n, char *to, int max)
+/* writes the changed tree back as text; drops the tree if that fails */
+static int save(int ok, char *to, int max)
 {
-    lxb_html_document_t *doc = parse(html, len);
-    lxb_dom_node_t *node;
     struct sink sink = { to, 0, (size_t)max };
-    int result = -1;
 
-    if (!doc)
-        return -1;
-    node = by_id(lxb_dom_interface_node(doc), id);
-    if (node &&
-        lxb_dom_node_text_content_set(node, (const lxb_char_t *)text, n) == LXB_STATUS_OK &&
-        lxb_html_serialize_tree_cb(lxb_dom_interface_node(doc), collect, &sink) == LXB_STATUS_OK) {
+    if (ok && lxb_html_serialize_tree_cb(lxb_dom_interface_node(live),
+                                         collect, &sink) == LXB_STATUS_OK) {
         to[sink.len] = '\0';
-        result = (int)sink.len;
+        return (int)sink.len;
     }
-    lxb_html_document_destroy(doc);
-    return result;
+    dom_close();            /* the tree may no longer match the text */
+    return -1;
+}
+int dom_text_set(const char *html, unsigned long len, unsigned long version,
+                 const char *id, const char *text, unsigned long n, char *to, int max)
+{
+    lxb_dom_node_t *node = find(html, len, version, id);
+
+    if (!node)
+        return -1;
+    return save(lxb_dom_node_text_content_set(node, (const lxb_char_t *)text, n)
+                == LXB_STATUS_OK, to, max);
+}
+/* -1: no such attribute, -2: the tree cannot tell */
+int dom_attr_get(const char *html, unsigned long len, unsigned long version,
+                 const char *id, const char *name, char *to, int max)
+{
+    lxb_dom_node_t *node = find(html, len, version, id);
+    const lxb_char_t *v;
+    size_t n = 0, k = strlen(name);
+
+    if (!node || node->type != LXB_DOM_NODE_TYPE_ELEMENT)
+        return -2;
+    if (!lxb_dom_element_has_attribute(lxb_dom_interface_element(node),
+                                       (const lxb_char_t *)name, k))
+        return -1;
+    v = lxb_dom_element_get_attribute(lxb_dom_interface_element(node),
+                                      (const lxb_char_t *)name, k, &n);
+    if (n >= (size_t)max)
+        return -2;
+    if (n)
+        memcpy(to, v, n);
+    return (int)n;
+}
+int dom_attr_set(const char *html, unsigned long len, unsigned long version,
+                 const char *id, const char *name, const char *value,
+                 unsigned long n, char *to, int max)
+{
+    lxb_dom_node_t *node = find(html, len, version, id);
+
+    if (!node || node->type != LXB_DOM_NODE_TYPE_ELEMENT)
+        return -1;
+    return save(lxb_dom_element_set_attribute(lxb_dom_interface_element(node),
+                    (const lxb_char_t *)name, strlen(name),
+                    (const lxb_char_t *)value, n) != 0, to, max);
 }
 int dom_dump(const char *html, unsigned long len, void (*print)(const char *line))
 {
     lxb_html_document_t *doc;
     int ok = -1;
 
-    used = 0;
     doc = lxb_html_document_create();
     if (!doc)
         return -1;

@@ -29,6 +29,7 @@ extern void js_on_stack(void (*fn)(void *), void *arg, void *stack_top);
 
 static char out[OUT_MAX];
 static unsigned int out_len, used, deadline;
+static unsigned long out_version;  /* changes whenever out[] does */
 static JSRuntime *rt;
 static JSContext *ctx;
 static char listening[LISTEN_MAX][ID_MAX];   /* ids with a click handler set from JS */
@@ -40,6 +41,7 @@ static int next_timer, dirty;                /* dirty: the page text changed */
 
 static void emit(const char *s, unsigned int n)
 {
+    ++out_version;
     while (n-- && out_len < OUT_MAX - 1u)
         out[out_len++] = *s++;
 }
@@ -159,6 +161,7 @@ static int splice(char *from, char *to, const char *text, unsigned int n)
     memcpy(from, text, n);
     out_len = (unsigned int)(from - out) + n + tail;
     dirty = 1;
+    ++out_version;
     return 1;
 }
 
@@ -814,35 +817,6 @@ NATIVE(js_set)
     DONE(html);
     return ok ? JS_UNDEFINED : JS_ThrowRangeError(c, "page too large");
 }
-NATIVE(js_getattr)
-{
-    static char v[2048];
-    STR(id, 0);
-    STR(name, 1);
-    char *t = find_id(id);
-    int r = t && html_attr(t, name, v, sizeof(v));
-    DONE(id);
-    DONE(name);
-    return r ? JS_NewString(c, v) : JS_UNDEFINED;
-}
-NATIVE(js_setattr)
-{
-    STR(id, 0);
-    STR(name, 1);
-    STR(value, 2);
-    JSValue result = JS_UNDEFINED;
-    const char *e;
-    char *t = find_id(id);
-    for (e = name; word_char(*e); ++e) ;
-    if (*e || e == name)
-        result = JS_ThrowTypeError(c, "bad attribute name");
-    else if (t && !set_attr(t, name, value))
-        result = JS_ThrowRangeError(c, "page too large");
-    DONE(id);
-    DONE(name);
-    DONE(value);
-    return result;
-}
 /* query(selector, scope id or null) -> array of element ids */
 static JSValue run_query(JSContext *c, const char *sel, const char *scope)
 {
@@ -1320,7 +1294,7 @@ static int loading;             /* the page is still being written */
 NATIVE(js_gettext)
 {
     STR(id, 0);
-    int n = dom_text_get(out, out_len, id, tree, sizeof(tree));
+    int n = dom_text_get(out, out_len, out_version, id, tree, sizeof(tree));
     DONE(id);
     return n < 0 ? JS_UNDEFINED : JS_NewStringLen(c, tree, n);
 }
@@ -1332,15 +1306,60 @@ NATIVE(js_settext)
     const char *text = JS_ToCStringLen(c, &len, argv[1]);
     /* rebuilding a half written page would close its open elements */
     if (text && !loading)
-        n = dom_text_set(out, out_len, id, text, len, tree, sizeof(tree));
+        n = dom_text_set(out, out_len, out_version, id, text, len, tree, sizeof(tree));
     DONE(id);
     if (!text) return JS_EXCEPTION;
     DONE(text);
     if (n >= 0) {
         memcpy(out, tree, n + 1);
         out_len = n;
+        dirty = 1;
     }
     return JS_NewBool(c, n >= 0);
+}
+NATIVE(js_getattr)
+{
+    static char v[2048];
+    STR(id, 0);
+    STR(name, 1);
+    int n = dom_attr_get(out, out_len, out_version, id, name, v, sizeof(v));
+    if (n == -2) {              /* ask the text instead */
+        char *t = find_id(id);
+        n = t && html_attr(t, name, v, sizeof(v)) ? (int)strlen(v) : -1;
+    }
+    DONE(id);
+    DONE(name);
+    return n < 0 ? JS_UNDEFINED : JS_NewStringLen(c, v, n);
+}
+NATIVE(js_setattr)
+{
+    STR(id, 0);
+    STR(name, 1);
+    STR(value, 2);
+    JSValue result = JS_UNDEFINED;
+    const char *e;
+    for (e = name; word_char(*e); ++e) ;
+    if (*e || e == name) {
+        result = JS_ThrowTypeError(c, "bad attribute name");
+    } else {
+        int n = -1;
+        if (!loading)
+            n = dom_attr_set(out, out_len, out_version, id, name,
+                             value, strlen(value), tree, sizeof(tree));
+        if (n >= 0) {
+            memcpy(out, tree, n + 1);
+            out_len = n;
+            dirty = 1;
+        } else {
+            char *t = find_id(id);
+            if (t && !set_attr(t, name, value))
+                result = JS_ThrowRangeError(c, "page too large");
+        }
+    }
+    DONE(id);
+    DONE(name);
+    DONE(value);
+    return result;
 }
 static void boot(void)
 {
@@ -1566,6 +1585,7 @@ const char *js_open(const char *html)
     if (!uses_js(html))
         return html;
     out_len = used = next_id = 0;
+    ++out_version;
     out[0] = '\0';
     memset(listening, 0, sizeof(listening));
     memset(timers, 0, sizeof(timers));
@@ -1685,6 +1705,7 @@ int js_tick(void)
 
 void js_close(void)
 {
+    dom_close();
     if (ctx)
         on_js_stack(destroy, 0);
 }

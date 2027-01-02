@@ -762,20 +762,6 @@ NATIVE(js_get)
     DONE(id);
     return r ? JS_NewStringLen(c, from, to - from) : JS_UNDEFINED;
 }
-NATIVE(js_set)
-{
-    size_t len;
-    char *from, *to;
-    int ok = 1;
-    STR(id, 0);
-    const char *html = JS_ToCStringLen(c, &len, argv[1]);
-    if (html && inner(id, &from, &to))
-        ok = splice(from, to, html, len);
-    DONE(id);
-    if (!html) return JS_EXCEPTION;
-    DONE(html);
-    return ok ? JS_UNDEFINED : JS_ThrowRangeError(c, "page too large");
-}
 /* query(selector, scope id or null) -> array of element ids */
 static JSValue run_query(JSContext *c, const char *sel, const char *scope)
 {
@@ -1384,6 +1370,28 @@ NATIVE(js_insert)
     DONE(id);
     DONE(html);
     return ok ? JS_NewBool(c, found) : JS_ThrowRangeError(c, "page too large");
+}
+NATIVE(js_set)
+{
+    size_t len;
+    char *from, *to;
+    int n = -1, ok = 1;
+    STR(id, 0);
+    const char *html = JS_ToCStringLen(c, &len, argv[1]);
+    if (html && !loading)
+        n = dom_inner_set(out, out_len, out_version, id, html, len,
+                          tree, sizeof(tree));
+    if (n >= 0) {
+        memcpy(out, tree, n + 1);
+        out_len = n;
+        dirty = 1;
+    } else if (html && inner(id, &from, &to)) {
+        ok = splice(from, to, html, len);
+    }
+    DONE(id);
+    if (!html) return JS_EXCEPTION;
+    DONE(html);
+    return ok ? JS_UNDEFINED : JS_ThrowRangeError(c, "page too large");
 }
 static void boot(void)
 {

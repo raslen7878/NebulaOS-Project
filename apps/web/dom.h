@@ -19,6 +19,9 @@ int dom_take(const char *html, unsigned long len, unsigned long version,
 int dom_insert(const char *html, unsigned long len, unsigned long version,
                const char *id, const char *piece, unsigned long n, int where,
                char *to, int max);
+int dom_inner_set(const char *html, unsigned long len, unsigned long version,
+                  const char *id, const char *piece, unsigned long n,
+                  char *to, int max);
 /* frees the tree kept between calls */
 void dom_close(void);
 

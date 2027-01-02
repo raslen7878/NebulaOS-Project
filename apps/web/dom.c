@@ -296,6 +296,19 @@ int dom_insert(const char *html, unsigned long len, unsigned long version,
     lxb_dom_node_destroy(frag);
     return save(1, to, max);
 }
+/* replaces what is inside the element */
+int dom_inner_set(const char *html, unsigned long len, unsigned long version,
+                  const char *id, const char *piece, unsigned long n,
+                  char *to, int max)
+{
+    lxb_dom_node_t *node = find(html, len, version, id);
+
+    if (!node || node->type != LXB_DOM_NODE_TYPE_ELEMENT
+        || lxb_html_node_is_void(node))
+        return -1;
+    return save(lxb_html_element_inner_html_set(lxb_html_interface_element(node),
+                    (const lxb_char_t *)piece, n) != 0, to, max);
+}
 int dom_dump(const char *html, unsigned long len, void (*print)(const char *line))
 {
     lxb_html_document_t *doc;

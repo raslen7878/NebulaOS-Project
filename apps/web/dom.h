@@ -22,6 +22,11 @@ int dom_insert(const char *html, unsigned long len, unsigned long version,
 int dom_inner_set(const char *html, unsigned long len, unsigned long version,
                   const char *id, const char *piece, unsigned long n,
                   char *to, int max);
+/* ids of the matching elements (given one if needed): how many, or -1.
+ * If ids were added the new page is in `to` and *new_len is not -1. */
+int dom_query(const char *html, unsigned long len, unsigned long version,
+              const char *selector, const char *scope, unsigned int *next_id,
+              char (*ids)[64], int max, char *to, int to_max, int *new_len);
 /* frees the tree kept between calls */
 void dom_close(void);
 

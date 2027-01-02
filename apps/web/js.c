@@ -785,17 +785,6 @@ static JSValue run_query(JSContext *c, const char *sel, const char *scope)
     }
     return a;
 }
-NATIVE(js_query)
-{
-    const char *scope = 0;
-    STR(sel, 0);
-    if (!JS_IsNull(argv[1]) && !JS_IsUndefined(argv[1]))
-        scope = JS_ToCString(c, argv[1]);
-    JSValue r = run_query(c, sel, scope);
-    DONE(sel);
-    if (scope) DONE(scope);
-    return r;
-}
 NATIVE(js_listen)
 {
     STR(id, 0);
@@ -1392,6 +1381,33 @@ NATIVE(js_set)
     if (!html) return JS_EXCEPTION;
     DONE(html);
     return ok ? JS_UNDEFINED : JS_ThrowRangeError(c, "page too large");
+}
+NATIVE(js_query)
+{
+    static char ids[FOUND_MAX][64];
+    const char *scope = 0;
+    int n = -1, new_len = -1, i;
+    JSValue r;
+    STR(sel, 0);
+    if (!JS_IsNull(argv[1]) && !JS_IsUndefined(argv[1]))
+        scope = JS_ToCString(c, argv[1]);
+    if (!loading)
+        n = dom_query(out, out_len, out_version, sel, scope, &next_id,
+                      ids, FOUND_MAX, tree, sizeof(tree), &new_len);
+    if (new_len >= 0) {         /* ids were added: nothing to redraw */
+        memcpy(out, tree, new_len + 1);
+        out_len = new_len;
+    }
+    if (n < 0) {
+        r = run_query(c, sel, scope);
+    } else {
+        r = JS_NewArray(c);
+        for (i = 0; i < n; ++i)
+            JS_SetPropertyUint32(c, r, i, JS_NewString(c, ids[i]));
+    }
+    DONE(sel);
+    if (scope) DONE(scope);
+    return r;
 }
 static void boot(void)
 {

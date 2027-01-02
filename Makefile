@@ -349,7 +349,7 @@ $(BUILD_DIR)/jslibc.o: apps/web/jslibc.c | $(BUILD_DIR)
 $(BUILD_DIR)/jsmath.o: apps/web/jsmath.c | $(BUILD_DIR)
 	$(CC) $(JS_CFLAGS) -c $< -o $@
 # DOM (Lexbor): run scripts/get_lexbor.sh once before building
-LX_SRC := $(foreach m,core dom html tag ns,$(shell find third_party/lexbor/source/lexbor/$(m) -name '*.c' 2>/dev/null))
+LX_SRC := $(foreach m,core dom html tag ns css selectors,$(shell find third_party/lexbor/source/lexbor/$(m) -name '*.c' 2>/dev/null))
 LX_OBJS := $(patsubst third_party/lexbor/source/%.c,$(BUILD_DIR)/lx/%.o,$(LX_SRC))
 LX_CFLAGS = $(JS_CFLAGS) -Iapps/web/lxlibc -Ithird_party/lexbor/source -DLEXBOR_STATIC -w
 CORE_OBJS += $(BUILD_DIR)/dom.o $(LX_OBJS)

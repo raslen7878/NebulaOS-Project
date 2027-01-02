@@ -1,5 +1,8 @@
 #include <lexbor/html/html.h>
 #include <lexbor/dom/interfaces/text.h>
+#include <lexbor/css/css.h>
+#include <lexbor/selectors/selectors.h>
+#include <stdio.h>
 #include <string.h>
 #include "dom.h"
 
@@ -308,6 +311,77 @@ int dom_inner_set(const char *html, unsigned long len, unsigned long version,
         return -1;
     return save(lxb_html_element_inner_html_set(lxb_html_interface_element(node),
                     (const lxb_char_t *)piece, n) != 0, to, max);
+}
+#define QUERY_MAX 64
+struct hits { lxb_dom_node_t *node[QUERY_MAX]; int n, max; };
+
+static lxb_status_t hit(lxb_dom_node_t *node, lxb_css_selector_specificity_t s, void *ctx)
+{
+    struct hits *h = ctx;
+    (void)s;
+    if (h->n < h->max)
+        h->node[h->n++] = node;
+    return LXB_STATUS_OK;
+}
+int dom_query(const char *html, unsigned long len, unsigned long version,
+              const char *selector, const char *scope, unsigned int *next_id,
+              char (*ids)[64], int max, char *to, int to_max, int *new_len)
+{
+    static struct hits h;
+    lxb_dom_node_t *root;
+    lxb_css_parser_t *parser;
+    lxb_selectors_t *selectors;
+    lxb_css_selector_list_t *list = 0;
+    int i, result = -1, added = 0;
+
+    *new_len = -1;
+    if (scope)
+        root = find(html, len, version, scope);
+    else {
+        find(html, len, version, "__page");     /* makes sure there is a tree */
+        root = live ? lxb_dom_interface_node(live) : 0;
+    }
+    if (!root)
+        return -1;
+    h.n = 0;
+    h.max = max < QUERY_MAX ? max : QUERY_MAX;
+    parser = lxb_css_parser_create();
+    selectors = lxb_selectors_create();
+    if (parser && selectors && lxb_css_parser_init(parser, NULL) == LXB_STATUS_OK
+        && lxb_selectors_init(selectors) == LXB_STATUS_OK) {
+        /* an element matching "a, b" twice is reported once */
+        lxb_selectors_opt_set(selectors, LXB_SELECTORS_OPT_MATCH_FIRST);
+        list = lxb_css_selectors_parse(parser, (const lxb_char_t *)selector,
+                                       strlen(selector));
+        if (list && parser->status == LXB_STATUS_OK
+            && lxb_selectors_find(selectors, root, list, hit, &h) == LXB_STATUS_OK)
+            result = h.n;
+    }
+    for (i = 0; i < result; ++i) {
+        lxb_dom_element_t *e = lxb_dom_interface_element(h.node[i]);
+        size_t n = 0;
+        const lxb_char_t *v =
+            lxb_dom_element_get_attribute(e, (const lxb_char_t *)"id", 2, &n);
+        if (v && n && n < 64) {
+            memcpy(ids[i], v, n);
+            ids[i][n] = '\0';
+        } else {
+            snprintf(ids[i], 64, "_nb%u", ++*next_id);
+            if (!lxb_dom_element_set_attribute(e, (const lxb_char_t *)"id", 2,
+                    (const lxb_char_t *)ids[i], strlen(ids[i])))
+                result = -1;
+            added = 1;
+        }
+    }
+    if (list)
+        lxb_css_selector_list_destroy_memory(list);
+    if (selectors)
+        lxb_selectors_destroy(selectors, true);
+    if (parser)
+        lxb_css_parser_destroy(parser, true);
+    if (added && (*new_len = save(result >= 0, to, to_max)) < 0)
+        result = -1;
+    return result;
 }
 int dom_dump(const char *html, unsigned long len, void (*print)(const char *line))
 {

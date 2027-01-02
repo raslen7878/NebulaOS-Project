@@ -6,6 +6,7 @@
 #include "../../third_party/quickjs/quickjs.h"
 #include "js.h"
 #include "web.h"
+#include "dom.h"
 
 extern unsigned int pit_get_ticks(void);
 
@@ -988,9 +989,11 @@ static const char prelude[] =
     "  prop('innerHTML', function() { return get(this.key); },"
     "       function(v) { set(this.key, String(v)); });"
     "  prop('textContent', function() {"
+    "         var t = __dom.getText(this.key); if (t !== undefined) return t;"
     "         return get(this.key).replace(/<[^>]*>/g, '').replace(/&lt;/g, '<')"
     "                .replace(/&gt;/g, '>').replace(/&amp;/g, '&'); },"
-    "       function(v) { set(this.key, String(v).replace(/&/g, '&amp;')"
+    "       function(v) { if (__dom.setText(this.key, String(v))) return;"
+    "                set(this.key, String(v).replace(/&/g, '&amp;')"
     "                .replace(/</g, '&lt;').replace(/>/g, '&gt;')); });"
     "  function event(type) {"
     "    prop('on' + type,"
@@ -1309,6 +1312,36 @@ static void add_object(JSValue global, const char *obj, const char *fn, JSCFunct
     JS_SetPropertyStr(ctx, global, obj, o);
 }
 
+/* textContent through the Lexbor tree. Both return nothing when the tree
+ * cannot do it, and the prelude then works on the text as before. */
+static char tree[OUT_MAX];
+static int loading;             /* the page is still being written */
+
+NATIVE(js_gettext)
+{
+    STR(id, 0);
+    int n = dom_text_get(out, out_len, id, tree, sizeof(tree));
+    DONE(id);
+    return n < 0 ? JS_UNDEFINED : JS_NewStringLen(c, tree, n);
+}
+NATIVE(js_settext)
+{
+    size_t len;
+    int n = -1;
+    STR(id, 0);
+    const char *text = JS_ToCStringLen(c, &len, argv[1]);
+    /* rebuilding a half written page would close its open elements */
+    if (text && !loading)
+        n = dom_text_set(out, out_len, id, text, len, tree, sizeof(tree));
+    DONE(id);
+    if (!text) return JS_EXCEPTION;
+    DONE(text);
+    if (n >= 0) {
+        memcpy(out, tree, n + 1);
+        out_len = n;
+    }
+    return JS_NewBool(c, n >= 0);
+}
 static void boot(void)
 {
     static JSCFunction *const natives[] = { js_has, js_get, js_set, js_listen,
@@ -1322,6 +1355,8 @@ static void boot(void)
 
     add_object(global, "document", "write", js_write);
     add_object(global, "console", "log", js_log);
+    add_object(global, "__dom", "getText", js_gettext);
+    add_object(global, "__dom", "setText", js_settext);
     fn = JS_Eval(ctx, prelude, sizeof(prelude) - 1, "prelude", JS_EVAL_TYPE_GLOBAL);
     args[0] = global;
     for (i = 0; i < 16; ++i)
@@ -1535,7 +1570,9 @@ const char *js_open(const char *html)
     memset(listening, 0, sizeof(listening));
     memset(timers, 0, sizeof(timers));
     next_timer = 0;
+    loading = 1;
     on_js_stack(load, html);
+    loading = 0;
     return ctx ? out : html;
 }
 

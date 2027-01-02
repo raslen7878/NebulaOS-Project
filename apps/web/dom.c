@@ -7,7 +7,7 @@
 void *kmalloc(uint32_t size);
 void kfree(void *ptr);
 
-#define DOM_HEAP (6u * 1024u * 1024u)       /* the kernel heap is 16 MB */
+#define DOM_HEAP (4u * 1024u * 1024u)       /* the kernel heap is 16 MB */
 
 /* Lexbor's memory functions. Each block remembers its size, so that the total
  * stays under DOM_HEAP: a huge page fails cleanly instead of eating the heap. */
@@ -102,6 +102,94 @@ static void walk(lxb_dom_node_t *root, void (*print)(const char *))
         }
         node = node == root ? 0 : node->next;
     }
+}
+static lxb_dom_node_t *by_id(lxb_dom_node_t *root, const char *id)
+{
+    lxb_dom_node_t *node = root->first_child;
+    size_t want = strlen(id), len, k;
+
+    if (!strcmp(id, "__page")) {                /* the whole page */
+        for (; node; node = node->next)
+            if (node->type == LXB_DOM_NODE_TYPE_ELEMENT)
+                break;
+        for (node = node ? node->first_child : 0; node && node->next; node = node->next) ;
+        return node;                            /* <body> */
+    }
+    while (node) {
+        if (node->type == LXB_DOM_NODE_TYPE_ELEMENT) {
+            const lxb_char_t *v = lxb_dom_element_get_attribute(
+                lxb_dom_interface_element(node), (const lxb_char_t *)"id", 2, &len);
+            if (v && len == want) {
+                for (k = 0; k < len && v[k] == (lxb_char_t)id[k]; ++k) ;
+                if (k == len)
+                    return node;
+            }
+        }
+        if (node->first_child) { node = node->first_child; continue; }
+        while (node != root && !node->next)
+            node = node->parent;
+        node = node == root ? 0 : node->next;
+    }
+    return 0;
+}
+static lxb_html_document_t *parse(const char *html, unsigned long len)
+{
+    lxb_html_document_t *doc;
+    used = 0;
+    doc = lxb_html_document_create();
+    if (doc && lxb_html_document_parse(doc, (const lxb_char_t *)html, len) != LXB_STATUS_OK) {
+        lxb_html_document_destroy(doc);
+        doc = 0;
+    }
+    return doc;
+}
+int dom_text_get(const char *html, unsigned long len, const char *id, char *to, int max)
+{
+    lxb_html_document_t *doc = parse(html, len);
+    lxb_dom_node_t *node;
+    lxb_char_t *text;
+    size_t n = 0;
+    int result = -1;
+
+    if (!doc)
+        return -1;
+    node = by_id(lxb_dom_interface_node(doc), id);
+    if (node && (text = lxb_dom_node_text_content(node, &n)) && n < (size_t)max) {
+        memcpy(to, text, n);
+        result = (int)n;
+    }
+    lxb_html_document_destroy(doc);
+    return result;
+}
+struct sink { char *to; size_t len, max; };
+static lxb_status_t collect(const lxb_char_t *data, size_t n, void *ctx)
+{
+    struct sink *s = ctx;
+    if (n >= s->max - s->len)
+        return LXB_STATUS_ERROR_SMALL_BUFFER;
+    memcpy(s->to + s->len, data, n);
+    s->len += n;
+    return LXB_STATUS_OK;
+}
+int dom_text_set(const char *html, unsigned long len, const char *id,
+                 const char *text, unsigned long n, char *to, int max)
+{
+    lxb_html_document_t *doc = parse(html, len);
+    lxb_dom_node_t *node;
+    struct sink sink = { to, 0, (size_t)max };
+    int result = -1;
+
+    if (!doc)
+        return -1;
+    node = by_id(lxb_dom_interface_node(doc), id);
+    if (node &&
+        lxb_dom_node_text_content_set(node, (const lxb_char_t *)text, n) == LXB_STATUS_OK &&
+        lxb_html_serialize_tree_cb(lxb_dom_interface_node(doc), collect, &sink) == LXB_STATUS_OK) {
+        to[sink.len] = '\0';
+        result = (int)sink.len;
+    }
+    lxb_html_document_destroy(doc);
+    return result;
 }
 int dom_dump(const char *html, unsigned long len, void (*print)(const char *line))
 {

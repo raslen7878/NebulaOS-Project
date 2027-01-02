@@ -9,7 +9,8 @@ LDFLAGS = -m64 -nostdlib -static -no-pie -T linker.ld \
           -Wl,--build-id=none -Wl,-z,max-page-size=0x1000
 OUT     = ../../build/x86_64
 OBJS    = $(addprefix $(OUT)/,boot.o isr.o kmain64.o serial.o interrupts.o \
-                         pmm.o paging.o kheap.o memtest.o)
+                         pmm.o paging.o kheap.o memtest.o \
+                         sched.o threadtest.o)
 QEMU    = timeout 8 qemu-system-x86_64 -display none -no-reboot
 
 all: $(OUT)/kernel64.bin
@@ -18,7 +19,7 @@ $(OUT):
 	mkdir -p $(OUT)
 $(OUT)/%.o: %.S | $(OUT)
 	$(CC) -m64 -c $< -o $@
-$(OUT)/%.o: %.c k64.h mem.h ../../include/types.h ../../include/multiboot.h | $(OUT)
+$(OUT)/%.o: %.c k64.h mem.h sched.h ../../include/types.h ../../include/multiboot.h | $(OUT)
 	$(CC) $(CFLAGS) -c $< -o $@
 $(OUT)/kernel64.elf: $(OBJS) linker.ld
 	$(CC) $(LDFLAGS) $(OBJS) -o $@
@@ -35,8 +36,9 @@ test: $(OUT)/kernel64.bin
 	$(call run,de,crash=de)
 	$(call run,df,crash=df)
 	$(call run,nl,crash=nl)
+	$(call run,so,crash=so)
 	cat $(OUT)/boot.log $(OUT)/pf.log
-	grep -q "stage 3b OK" $(OUT)/boot.log
+	grep -q "stage 4a OK" $(OUT)/boot.log
 	! grep -q PANIC $(OUT)/boot.log
 	grep -q "PANIC: page fault" $(OUT)/pf.log
 	grep -q "cr2 0x0000000100000000" $(OUT)/pf.log
@@ -44,6 +46,7 @@ test: $(OUT)/kernel64.bin
 	grep -q "PANIC: double fault" $(OUT)/df.log
 	grep -q "PANIC: page fault" $(OUT)/nl.log
 	grep -q "cr2 0x0000000000000000" $(OUT)/nl.log
+	grep -q "PANIC: double fault" $(OUT)/so.log
 	@echo "x86_64: all tests passed"
 
 clean:

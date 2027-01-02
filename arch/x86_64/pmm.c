@@ -85,7 +85,7 @@ void pmm_init(uint32_t mbi)
     }
 }
 
-uint64_t pmm_alloc(void)
+static uint64_t pmm_alloc_locked(void)
 {
     uint64_t n, w, bit;
 
@@ -101,10 +101,27 @@ uint64_t pmm_alloc(void)
     return 0;
 }
 
-void pmm_free(uint64_t phys)
+uint64_t pmm_alloc(void)
+{
+    uint64_t flags = irq_save();
+    uint64_t r = pmm_alloc_locked();
+
+    irq_restore(flags);
+    return r;
+}
+
+static void pmm_free_locked(uint64_t phys)
 {
     if (phys >= 0x100000 && phys / PAGE_SIZE < MAX_PAGES && !(phys % PAGE_SIZE))
         set_free(phys / PAGE_SIZE);
+}
+
+void pmm_free(uint64_t phys)
+{
+    uint64_t flags = irq_save();
+
+    pmm_free_locked(phys);
+    irq_restore(flags);
 }
 
 uint64_t pmm_free_count(void)

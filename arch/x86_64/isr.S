@@ -1,5 +1,5 @@
 /*
- *  Entry stubs for vectors 0-47. Each pushes an error code (0 if the CPU does
+ *  Entry stubs for vectors 0-47 (CPU and PIC) and 48 (yield). Each pushes an error code (0 if the CPU does
  *  not) and its vector, so trap_handler() always sees the same frame.
  */
     .code64
@@ -17,7 +17,7 @@ stub\n:
 
     .altmacro
     .set i, 0
-    .rept 48
+    .rept 49
     STUB %i
     .set i, i + 1
     .endr
@@ -41,6 +41,7 @@ common:
     cld
     movq  %rsp, %rdi                    /* struct frame *; stack is 16-aligned */
     call  trap_handler
+    movq  %rax, %rsp                    /* maybe another thread's frame */
     popq  %r15
     popq  %r14
     popq  %r13
@@ -67,7 +68,7 @@ isr_table:
     .quad stub\n
     .endm
     .set i, 0
-    .rept 48
+    .rept 49
     ENTRY %i
     .set i, i + 1
     .endr

@@ -1,6 +1,6 @@
 /*
  *  Kernel heap: first fit over an address-ordered block list, in its own
- *  virtual range that grows one page at a time. Not interrupt or SMP safe yet.
+ *  virtual range that grows one page at a time. Safe against preemption, not against a second CPU.
  */
 #include "k64.h"
 #include "mem.h"
@@ -57,7 +57,7 @@ static int grow(size_t n)
     return 0;
 }
 
-void *kmalloc(size_t n)
+static void *kmalloc_locked(size_t n)
 {
     struct block *b, *rest;
 
@@ -91,6 +91,15 @@ void *kmalloc(size_t n)
     return b + 1;
 }
 
+void *kmalloc(size_t n)
+{
+    uint64_t flags = irq_save();
+    void *r = kmalloc_locked(n);
+
+    irq_restore(flags);
+    return r;
+}
+
 /* join b with the block after it if both are free */
 static void merge_next(struct block *b)
 {
@@ -106,7 +115,7 @@ static void merge_next(struct block *b)
         tail = b;
 }
 
-void kfree(void *p)
+static void kfree_locked(void *p)
 {
     struct block *b;
 
@@ -122,6 +131,14 @@ void kfree(void *p)
     merge_next(b);
     if (b->prev)
         merge_next(b->prev);
+}
+
+void kfree(void *p)
+{
+    uint64_t flags = irq_save();
+
+    kfree_locked(p);
+    irq_restore(flags);
 }
 
 size_t kheap_used(void)

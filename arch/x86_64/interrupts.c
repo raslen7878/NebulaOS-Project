@@ -1,15 +1,8 @@
 /*
- *  Stage 3a: our own GDT and TSS, the IDT, exception reports and the timer.
+ *  Our own GDT and TSS, the IDT, exception reports and the timer.
  */
 #include "k64.h"
-
-struct frame {                          /* in the order isr.S pushes, reversed */
-    uint64_t r15, r14, r13, r12, r11, r10, r9, r8;
-    uint64_t rbp, rdi, rsi, rdx, rcx, rbx, rax;
-    uint64_t vector, error;
-    uint64_t rip, cs, rflags, rsp, ss;  /* pushed by the CPU */
-};
-_Static_assert(sizeof(struct frame) == 22 * 8, "frame matches isr.S");
+#include "sched.h"
 
 struct idt_entry {
     uint16_t off_low, selector;
@@ -28,7 +21,7 @@ _Static_assert(sizeof(struct tss) == 104, "64-bit TSS");
 
 struct table_ptr { uint16_t limit; uint64_t base; } __attribute__((packed));
 
-extern const uint64_t isr_table[48];
+extern const uint64_t isr_table[49];
 
 static struct idt_entry idt[256];
 static struct tss tss;
@@ -51,6 +44,7 @@ uint64_t timer_ticks(void)
     return ticks;
 }
 
+__attribute__((noreturn))
 static void report_and_halt(const struct frame *f)
 {
     uint64_t cr2;
@@ -69,8 +63,11 @@ static void report_and_halt(const struct frame *f)
         __asm__ volatile("cli; hlt");
 }
 
-void trap_handler(struct frame *f)
+/* returns the frame to resume, which may belong to another thread */
+struct frame *trap_handler(struct frame *f)
 {
+    if (f->vector == 48)                /* thread_yield() */
+        return schedule(f);
     if (f->vector >= 32) {              /* hardware interrupt */
         uint8_t irq = (uint8_t)(f->vector - 32);
         if (irq == 7 || irq == 15) {    /* may be spurious: then no EOI */
@@ -79,7 +76,7 @@ void trap_handler(struct frame *f)
             if (!(inb(port) & 0x80)) {
                 if (irq == 15)
                     outb(0x20, 0x20);
-                return;
+                return f;
             }
         }
         if (irq == 0)
@@ -87,11 +84,11 @@ void trap_handler(struct frame *f)
         if (irq >= 8)
             outb(0xA0, 0x20);
         outb(0x20, 0x20);
-        return;
+        return irq == 0 ? schedule(f) : f;
     }
     if (f->vector == 3) {               /* int3 is survivable */
         print("[x86_64] breakpoint handled\r\n");
-        return;
+        return f;
     }
     report_and_halt(f);
 }
@@ -118,7 +115,7 @@ static void idt_init(void)
     struct table_ptr p = { sizeof(idt) - 1, (uintptr_t)idt };
     int i;
 
-    for (i = 0; i < 48; i++) {
+    for (i = 0; i < 49; i++) {
         uint64_t h = isr_table[i];
         idt[i].off_low = (uint16_t)h;
         idt[i].selector = 0x08;

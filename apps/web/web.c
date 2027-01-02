@@ -29,7 +29,8 @@ static int bold, under, strike, mark, indent;
 static int cols, col, cell, row_top, row_bottom, base, edge, table_edge;
 static int cell_below, row_line, row_id;
 static int pre, code;               /* inside <pre> / <code> */
-static int depth, count[LISTS];     /* open lists; count 0 means <ul> */
+static int depth, count[LISTS];     /* open lists; count: next number */
+static uint8_t ordered[LISTS];      /* <ol> or <ul> */
 
 static char low(char c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
 /* does s start with the lower case word w? */
@@ -57,7 +58,7 @@ enum { WIDTH, MAX_WIDTH, MIN_WIDTH };
 enum { TOP_SIDE, RIGHT_SIDE, BOTTOM_SIDE, LEFT_SIDE };
 #define HAS(set, side) ((set) & (1 << (side)))
 enum { F_BOLD = 1, F_UNDER = 2, F_STRIKE = 4 };
-struct style { uint32_t color; uint8_t scale, display, flags, fmask, caps, set, trans, opacity, align; int16_t lh, ti; uint8_t has_ti;
+struct style { uint32_t color; uint8_t scale, display, flags, fmask, caps, set, trans, opacity, align, list; int16_t lh, ti; uint8_t has_ti;
     uint8_t has_bg, bg_trans; uint32_t bg;
     /* borders per side: wset, cset say which sides were given */
     uint8_t wset, cset, bw[4], bs[4]; uint32_t bc[4];
@@ -85,6 +86,8 @@ enum { B_UNSET, B_SOLID, B_DASHED, B_DOTTED, B_NONE };
 static struct { int y0, y1; } boxes[BOXES];
 static int nboxes;
 static void pop(void);
+enum { L_UNSET, L_DISC, L_CIRCLE, L_SQUARE, L_DECIMAL, L_ZERO, L_LOWER_ALPHA,
+       L_UPPER_ALPHA, L_LOWER_ROMAN, L_UPPER_ROMAN, L_NONE };
 /* rows and cells are placed by the table code, not as ordinary blocks */
 static int is_part(const char *t)
 {
@@ -282,6 +285,20 @@ static int has_box(const struct style *st)
     return st->has_bg || st->pad[0] || st->pad[1] || st->pad[2] || st->pad[3] ||
            border_size(st, 0) || border_size(st, 1) ||
            border_size(st, 2) || border_size(st, 3);
+}
+/* one keyword of list-style-type; 0 if it is something else */
+static int list_value(const char *s)
+{
+    static const struct { const char *n; int type; } names[] = {
+        {"disc",L_DISC}, {"circle",L_CIRCLE}, {"square",L_SQUARE}, {"none",L_NONE},
+        {"decimal-leading-zero",L_ZERO}, {"decimal",L_DECIMAL},
+        {"lower-alpha",L_LOWER_ALPHA}, {"lower-latin",L_LOWER_ALPHA},
+        {"upper-alpha",L_UPPER_ALPHA}, {"upper-latin",L_UPPER_ALPHA},
+        {"lower-roman",L_LOWER_ROMAN}, {"upper-roman",L_UPPER_ROMAN} };
+    unsigned i;
+    for (i = 0; i < sizeof(names) / sizeof(names[0]); ++i)
+        if (starts(s, names[i].n)) return names[i].type;
+    return L_UNSET;
 }
 /* returns 0 if s is not a colour we know; its transparency goes to last_trans */
 static int parse_color(const char *s, uint32_t *out)
@@ -481,6 +498,11 @@ static void declarations(const char *s, char end, struct style *st)
             if (v) st->align = v;
         } else if (starts(s, "border")) {
             border(s + 6, end, st);
+        } else if (starts(s, "list-style-type:") || starts(s, "list-style:")) {
+            const char *v = s;
+            while (*v++ != ':') ;
+            for (v = blank(v); more(v, end); v = next_value(v, end))
+                if (list_value(v)) st->list = list_value(v);
         } else if (starts(s, "line-height:")) {
             int v = line_height(s + 12);
             if (v) st->lh = v;
@@ -602,6 +624,7 @@ static void merge(struct style *to, const struct style *from)
     if (from->color != NO_COLOR) { to->color = from->color; to->trans = from->trans; }
     if (from->opacity) to->opacity = from->opacity;
     if (from->align) to->align = from->align;
+    if (from->list) to->list = from->list;
     if (from->lh) to->lh = from->lh;
     if (from->has_bg) { to->has_bg = 1; to->bg = from->bg; to->bg_trans = from->bg_trans; }
     {
@@ -796,6 +819,16 @@ static int open_tag(const char *t)
                  align_value(attr))
             own.align = align_value(attr);
     }
+    if (is_tag(t + 1, "ol") || is_tag(t + 1, "ul") || is_tag(t + 1, "li")) {
+        char type[10];                                  /* type="..." */
+        if (html_attr(t, "type", type, sizeof(type))) {
+            int v = !type[1] ? (type[0] == '1' ? L_DECIMAL :
+                    type[0] == 'a' ? L_LOWER_ALPHA : type[0] == 'A' ? L_UPPER_ALPHA :
+                    type[0] == 'i' ? L_LOWER_ROMAN : type[0] == 'I' ? L_UPPER_ROMAN :
+                    L_UNSET) : list_value(type);
+            if (v) own.list = v;
+        }
+    }
     declarations(inline_css, '\0', &own);
     if (flows(tag, own.display)) own.align = 0;     /* only blocks align */
     if (is_tag(t + 1, "body") && own.has_bg) {
@@ -824,7 +857,7 @@ static int open_tag(const char *t)
     if (sdepth && (tag[0] == 'p' || (tag[0] == 'l' && tag[1] == 'i')) &&
         matches(stack[sdepth - 1].tag, tag, "", ""))
         pop();
-    if (own.color == NO_COLOR && !own.scale && !own.set && !own.sized && !own.fmask && !own.display && !own.opacity && !own.align && !own.lh && !own.has_ti && !has_box(&own) && !own.pset && !own.sizing &&
+    if (own.color == NO_COLOR && !own.scale && !own.set && !own.sized && !own.fmask && !own.display && !own.opacity && !own.align && !own.lh && !own.has_ti && !has_box(&own) && !own.pset && !own.sizing && !own.list &&
         !own.caps) {
         if (sdepth && matches(stack[sdepth - 1].tag, tag, "", ""))
             ++stack[sdepth - 1].same;            /* its end tag is not ours */
@@ -1101,6 +1134,63 @@ static void word(const char *w, int len, int scale, uint32_t c)
     space = 0;
 }
 /* prints the [n] mark of the next element; returns n, or -1 when full */
+/* disc, circle and square are drawn, the font has no such characters */
+static void bullet(int type, int px, uint32_t c)
+{
+    int d = px * 7 / 16, t = px >= 32 ? 2 : 1, top, fx;
+    if (d < 5) d = 5;
+    if (first_line) {                                   /* text-indent */
+        first_line = 0;
+        if (sdepth) x += stack[sdepth - 1].st.ti;
+    }
+    fx = x + aligned(x + d, 0);
+    top = y + px * 6 / 16;
+    if (type == L_SQUARE) fill(fx, top, d, d, c);
+    else if (type == L_DISC) {
+        fill(fx + 1, top, d - 2, d, c);
+        fill(fx, top + 1, d, d - 2, c);
+    } else {
+        fill(fx + 1, top, d - 2, t, c);
+        fill(fx + 1, top + d - t, d - 2, t, c);
+        fill(fx, top + 1, t, d - 2, c);
+        fill(fx + d - t, top + 1, t, d - 2, c);
+    }
+    x += d + 2;
+}
+/* "7.", "07.", "g.", "VII." */
+static void numbered(int type, int n, int px, uint32_t c)
+{
+    static const int value[13] = { 1000,900,500,400,100,90,50,40,10,9,5,4,1 };
+    static const char *roman[13] = { "m","cm","d","cd","c","xc","l","xl","x","ix","v","iv","i" };
+    char out[24], rev[12];
+    int len = 0, r = 0, i, k;
+    if ((type == L_LOWER_ROMAN || type == L_UPPER_ROMAN) && n > 0 && n < 4000) {
+        for (i = 0; i < 13; ++i)
+            for (; n >= value[i]; n -= value[i])
+                for (k = 0; roman[i][k]; ++k) out[len++] = roman[i][k];
+    } else if ((type == L_LOWER_ALPHA || type == L_UPPER_ALPHA) && n > 0) {
+        for (; n > 0 && r < 11; n = (n - 1) / 26) rev[r++] = 'a' + (n - 1) % 26;
+        while (r) out[len++] = rev[--r];
+    } else {
+        int zero = type == L_ZERO && n < 10;
+        do rev[r++] = '0' + n % 10; while ((n /= 10) && r < 11);
+        if (zero) rev[r++] = '0';
+        while (r) out[len++] = rev[--r];
+    }
+    if (type == L_UPPER_ALPHA || type == L_UPPER_ROMAN)
+        for (i = 0; i < len; ++i) out[i] -= 32;
+    out[len++] = '.';
+    word(out, len, px, c);
+}
+/* a number from an attribute such as start="5", or -1 */
+static int attr_number(const char *t, const char *name)
+{
+    char v[8];
+    int i, n = 0;
+    if (!html_attr(t, name, v, sizeof(v)) || v[0] < '0' || v[0] > '9') return -1;
+    for (i = 0; v[i] >= '0' && v[i] <= '9'; ++i) n = n * 10 + v[i] - '0';
+    return n;
+}
 static int number(const char *t, uint32_t c, int scale)
 {
     char mark[4];
@@ -1505,7 +1595,9 @@ static void render(const char *s)
         else if (is_tag(p, "ul") || is_tag(p, "ol")) {
             newline(2);
             if (depth < LISTS) {
-                count[depth++] = is_tag(p, "ol");
+                int start = attr_number(p - 1, "start");
+                ordered[depth] = is_tag(p, "ol");
+                count[depth++] = start >= 0 ? start : 1;
                 if (!(sdepth > was && HAS(stack[sdepth - 1].st.pset, LEFT_SIDE)))
                     indent += INDENT;
                 x = LEFT;
@@ -1518,19 +1610,19 @@ static void render(const char *s)
                 x = LEFT;
             }
         } else if (is_tag(p, "li")) {
-            int n = depth ? count[depth - 1] : 0;
+            int type = sdepth ? stack[sdepth - 1].st.list : L_UNSET;
+            int value = attr_number(p - 1, "value");
+            if (depth && value >= 0) count[depth - 1] = value;
+            if (!type)
+                type = depth && ordered[depth - 1] ? L_DECIMAL :
+                       depth > 2 ? L_SQUARE : depth == 2 ? L_CIRCLE : L_DISC;
             newline(2);
-            if (n) {
-                char num[4];
-                int k = 0;
-                if (n >= 10) num[k++] = (char)('0' + n / 10 % 10);
-                num[k++] = (char)('0' + n % 10);
-                num[k++] = '.';
-                word(num, k, size(scale), ink(st, 0));
-                count[depth - 1]++;
-            } else
-                word("-", 1, size(scale), ink(st, 0));
-            space = 1;
+            if (type >= L_DECIMAL && type < L_NONE)
+                numbered(type, depth ? count[depth - 1] : 1, size(scale), ink(st, 0));
+            else if (type != L_NONE)
+                bullet(type, size(scale), ink(st, 0));
+            if (depth) ++count[depth - 1];
+            space = type != L_NONE;
         }
         else if (is_tag(p, "input")) input(p - 1, ink(st, 0));
         else if (is_tag(p, "textarea")) {

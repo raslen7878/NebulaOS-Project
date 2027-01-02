@@ -27,6 +27,7 @@ static int bold, under, strike, mark, indent;
 #define LISTS  8
 /* <table>: equal columns, no tables inside tables */
 static int cols, col, cell, row_top, row_bottom, base, edge, table_edge;
+static int cell_below, row_line, row_id;
 static int pre, code;               /* inside <pre> / <code> */
 static int depth, count[LISTS];     /* open lists; count 0 means <ul> */
 
@@ -60,6 +61,7 @@ struct style { uint32_t color; uint8_t scale, display, flags, fmask, caps, set, 
     uint8_t has_bg, bg_trans; uint32_t bg;
     /* borders per side: wset, cset say which sides were given */
     uint8_t wset, cset, bw[4], bs[4]; uint32_t bc[4];
+    uint8_t pset, sizing; int16_t pad[4];   /* sizing: 2 is border-box */
     int16_t box, bx0, bx1;                  /* box number + 1 and its sides */ int16_t m[4]; uint8_t autos, sized; int16_t size[3], dl, dr; };   /* size < 0: percent; dl, dr: what was applied */   /* caps: 1 upper, 2 lower, 3 none; set: which m[] were given */   /* display: 1 none, 2 inline, 3 block; fmask: which flags were given */   /* 0 = not set */
 static struct { char up[24], sel[24]; struct style st; } rules[48];
 /* the elements that are open right now, for selectors such as "div p" */
@@ -68,7 +70,7 @@ static int nchain;
 static struct { char tag[10]; struct style st; int same; } stack[16];
 static int nrules, sdepth;
 static int closed;                  /* margin sides set by the element just closed */
-static int closed_display;
+static int closed_display, closed_pad;   /* closed_pad: padding sides it set */
 static int flows(const char *tag, int display);
 enum { ALIGN_LEFT = 1, ALIGN_CENTER, ALIGN_RIGHT, ALIGN_JUSTIFY };
 /* text-align needs the length of a line before drawing it, so the page is laid
@@ -79,10 +81,18 @@ static int nlines, measuring;
 static int first_line;              /* the next word starts a block: text-indent */
 #define LH_NORMAL 32767
 enum { B_UNSET, B_SOLID, B_DASHED, B_DOTTED, B_NONE };
-#define BOXES 256
+#define BOXES 512
 static struct { int y0, y1; } boxes[BOXES];
 static int nboxes;
 static void pop(void);
+/* rows and cells are placed by the table code, not as ordinary blocks */
+static int is_part(const char *t)
+{
+    return t[0] == 't' && (t[1] == 'd' || t[1] == 'h' || t[1] == 'r') && !t[2];
+}
+#define ROWS 512
+static int row_end[ROWS], nrows;
+static int table_border, table_pad;     /* <table border= cellpadding=> */
 static int last_trans;              /* 255 - alpha of the colour just parsed */
 static int below;                   /* its margin-bottom */
 static int mark_y = -1, mark_m;     /* last vertical margin, for collapsing */
@@ -269,7 +279,8 @@ static int border_size(const struct style *st, int side)
 }
 static int has_box(const struct style *st)
 {
-    return st->has_bg || border_size(st, 0) || border_size(st, 1) ||
+    return st->has_bg || st->pad[0] || st->pad[1] || st->pad[2] || st->pad[3] ||
+           border_size(st, 0) || border_size(st, 1) ||
            border_size(st, 2) || border_size(st, 3);
 }
 /* returns 0 if s is not a colour we know; its transparency goes to last_trans */
@@ -512,7 +523,16 @@ static void declarations(const char *s, char end, struct style *st)
         else if (starts(s, "width:")) sizing(s + 6, WIDTH, st);
         else if (starts(s, "max-width:")) sizing(s + 10, MAX_WIDTH, st);
         else if (starts(s, "min-width:")) sizing(s + 10, MIN_WIDTH, st);
-        else if (starts(s, "margin")) {
+        else if (starts(s, "padding")) {          /* same forms as margin */
+            struct style t = { .color = NO_COLOR };
+            int i;
+            margin(s + 7, &t);
+            for (i = 0; i < 4; ++i)
+                if (HAS(t.set, i)) st->pad[i] = t.m[i];
+            st->pset |= t.set;
+        } else if (starts(s, "box-sizing:")) {
+            st->sizing = starts(blank(s + 11), "border-box") ? 2 : 1;
+        } else if (starts(s, "margin")) {
             margin(s + 6, st);
         } else if (starts(s, "text-transform:")) {
             const char *v = blank(s + 15);
@@ -591,6 +611,10 @@ static void merge(struct style *to, const struct style *from)
             if (from->bs[i]) to->bs[i] = from->bs[i];
             if (HAS(from->cset, i)) to->bc[i] = from->bc[i];
         }
+        for (i = 0; i < 4; ++i)
+            if (HAS(from->pset, i)) to->pad[i] = from->pad[i];
+        to->pset |= from->pset;
+        if (from->sizing) to->sizing = from->sizing;
         to->wset |= from->wset;
         to->cset |= from->cset;
     }
@@ -677,13 +701,14 @@ static void pop(void)
     int full = (int)framebuffer_get_width() - MARGIN;
     closed_display = st->display;
     if (flows(stack[sdepth].tag, st->display)) {
-        x += st->m[RIGHT_SIDE];
+        x += st->pad[RIGHT_SIDE] + st->m[RIGHT_SIDE];
         return;
     }
-    if (st->set || st->sized || st->display == 3 || has_box(st)) {
+    if (!is_part(stack[sdepth].tag) &&
+        (st->set || st->sized || st->display == 3 || has_box(st))) {
         newline(0);
         if (st->box) {
-            y += border_size(st, BOTTOM_SIDE);
+            y += st->pad[BOTTOM_SIDE] + border_size(st, BOTTOM_SIDE);
             if (measuring) boxes[st->box - 1].y1 = y;
         }
         indent = indent > st->dl ? indent - st->dl : 0;
@@ -692,6 +717,7 @@ static void pop(void)
         x = LEFT;
     }
     closed = st->set;
+    closed_pad = st->pset;
     below = st->m[BOTTOM_SIDE];
 }
 /* narrows the line for a block with margins or a width; auto margins center it */
@@ -700,19 +726,24 @@ static void place(struct style *st)
     int left = st->m[LEFT_SIDE], right = st->m[RIGHT_SIDE];
     int avail = edge - LEFT - left - right, w, i, v[3], extra;
     if (avail < 16) avail = 16;
-    for (i = 0; i < 3; ++i)
+    int in_left = border_size(st, LEFT_SIDE) + st->pad[LEFT_SIDE];
+    int in_right = border_size(st, RIGHT_SIDE) + st->pad[RIGHT_SIDE];
+    for (i = 0; i < 3; ++i) {
         v[i] = st->size[i] < 0 ? avail * -st->size[i] / 100 : st->size[i];
-    w = v[WIDTH] ? v[WIDTH] : avail;
+        if (v[i] && st->sizing != 2) v[i] += in_left + in_right;
+    }
+    w = v[WIDTH] ? v[WIDTH] : avail;        /* w is the border box */
     if (v[MAX_WIDTH] && w > v[MAX_WIDTH]) w = v[MAX_WIDTH];
     if (w < v[MIN_WIDTH]) w = v[MIN_WIDTH];
+    if (w < in_left + in_right + 16) w = in_left + in_right + 16;
     if (w > avail) w = avail;           /* there is no horizontal scrolling */
     extra = avail - w;
     if (HAS(st->autos, LEFT_SIDE))
         left += HAS(st->autos, RIGHT_SIDE) ? extra / 2 : extra;
     st->bx0 = LEFT + left;
     st->bx1 = st->bx0 + w;
-    st->dl = left + border_size(st, LEFT_SIDE);
-    st->dr = right + avail - w - (left - st->m[LEFT_SIDE]) + border_size(st, RIGHT_SIDE);
+    st->dl = left + in_left;
+    st->dr = right + avail - w - (left - st->m[LEFT_SIDE]) + in_right;
     newline(0);
     indent += st->dl;
     edge -= st->dr;
@@ -771,11 +802,18 @@ static int open_tag(const char *t)
         back = mix(own.bg, framebuffer_rgb(250, 250, 252), own.bg_trans);
         own.has_bg = 0;
     }
-    /* table parts are placed by the table code: no boxes or margins yet */
-    if (tag[0] == 't' && (tag[1] == 'd' || tag[1] == 'h' || tag[1] == 'r' || tag[1] == 'a')) {
-        own.has_bg = 0; own.set = own.sized = 0;
-        own.bs[0] = own.bs[1] = own.bs[2] = own.bs[3] = B_UNSET;
-        own.m[0] = own.m[1] = own.m[2] = own.m[3] = 0;
+    /* a new cell or row ends the one before it, closed or not */
+    if (is_part(tag))
+        while (sdepth && is_part(stack[sdepth - 1].tag) &&
+               (tag[1] == 'r' || stack[sdepth - 1].tag[1] != 'r'))
+            pop();
+    if (is_tag(t + 1, "table")) {
+        char attr[8];
+        int i, n = 0;
+        if (html_attr(t, "border", attr, sizeof(attr)) && attr[0] >= '1' && attr[0] <= '9')
+            n = attr[0] - '0';
+        for (i = 0; n && i < 4; ++i)
+            if (!own.bs[i]) { set_side(&own, i, 0, n, 0); set_side(&own, i, 1, B_SOLID, 0); }
     }
     if (own.display == 1)
         return -1;                              /* not shown at all */
@@ -786,7 +824,7 @@ static int open_tag(const char *t)
     if (sdepth && (tag[0] == 'p' || (tag[0] == 'l' && tag[1] == 'i')) &&
         matches(stack[sdepth - 1].tag, tag, "", ""))
         pop();
-    if (own.color == NO_COLOR && !own.scale && !own.set && !own.sized && !own.fmask && !own.display && !own.opacity && !own.align && !own.lh && !own.has_ti && !has_box(&own) &&
+    if (own.color == NO_COLOR && !own.scale && !own.set && !own.sized && !own.fmask && !own.display && !own.opacity && !own.align && !own.lh && !own.has_ti && !has_box(&own) && !own.pset && !own.sizing &&
         !own.caps) {
         if (sdepth && matches(stack[sdepth - 1].tag, tag, "", ""))
             ++stack[sdepth - 1].same;            /* its end tag is not ours */
@@ -797,6 +835,7 @@ static int open_tag(const char *t)
         st.autos = st.sized = 0; st.size[0] = st.size[1] = st.size[2] = 0;
         st.dl = st.dr = 0;
         st.has_bg = st.wset = st.cset = 0; st.box = 0;
+        st.pset = st.sizing = 0; st.pad[0] = st.pad[1] = st.pad[2] = st.pad[3] = 0;
         st.bs[0] = st.bs[1] = st.bs[2] = st.bs[3] = B_UNSET; }
     i = st.opacity;                     /* opacity adds up with the parent's */
     merge(&st, &own);
@@ -805,9 +844,10 @@ static int open_tag(const char *t)
     stack[sdepth].st = st;
     stack[sdepth++].same = 0;
     if (flows(tag, own.display)) {
-        x += own.m[LEFT_SIDE];
+        x += own.m[LEFT_SIDE] + own.pad[LEFT_SIDE];
         return 0;
     }
+    if (is_part(tag)) return 0;
     if (own.set || own.sized || own.display == 3 || has_box(&own)) place(&stack[sdepth - 1].st);
     return own.m[TOP_SIDE];
 }
@@ -888,7 +928,7 @@ static void begin_box(void)
     struct style *st = &stack[sdepth - 1].st;
     int b[4], i, y0, y1, w;
     uint32_t c[4];
-    if (!has_box(st) || flows(stack[sdepth - 1].tag, st->display) || nboxes == BOXES)
+    if (!has_box(st) || is_part(stack[sdepth - 1].tag) || flows(stack[sdepth - 1].tag, st->display) || nboxes == BOXES)
         return;
     st->box = ++nboxes;
     newline(0);
@@ -898,7 +938,7 @@ static void begin_box(void)
         c[i] = HAS(st->cset, i) && st->bc[i] != NO_COLOR ? st->bc[i] :
                st->color != NO_COLOR ? st->color : color[BODY];
     }
-    y += b[TOP_SIDE];
+    y += b[TOP_SIDE] + st->pad[TOP_SIDE];
     if (measuring) { boxes[st->box - 1].y0 = y0; boxes[st->box - 1].y1 = y0; return; }
     y1 = boxes[st->box - 1].y1;
     w = st->bx1 - st->bx0;
@@ -1297,36 +1337,72 @@ static void end_cell(void)
 {
     int end;
     if (!cell) return;
-    end = y + (x > LEFT ? line_h : 0);
+    end = y + (x > LEFT ? line_h : 0) + cell_below;
     if (end > row_bottom) row_bottom = end;
     if (cell == 2 && bold) bold--;
     cell = 0;
 }
 static void end_row(void)
 {
-    int py;
     end_cell();
     if (!col) return;
     col = 0;
     indent = base;
     edge = table_edge;
-    y = row_bottom + 4;
+    if (measuring && row_id >= 0) row_end[row_id] = row_bottom;
+    y = row_bottom + (row_line ? -row_line : 4);     /* shared borders overlap */
     x = LEFT; space = 0;
-    py = y - scroll - 3;
-    if (py >= TOP && py < (int)framebuffer_get_height())
-        framebuffer_fill_rect(LEFT, py, edge - LEFT, 1,
-                              framebuffer_rgb(190, 190, 200));
+    if (!row_line)
+        fill(LEFT, y - 3, edge - LEFT, 1, framebuffer_rgb(190, 190, 200));
 }
 static void begin_cell(int head)
 {
-    int width = (table_edge - MARGIN - base) / cols;
+    static const struct style plain = { .color = NO_COLOR };
+    const struct style *st = &plain;
+    int width = (table_edge - MARGIN - base - table_border) / cols;
+    int b[4], pad[4], i, x0, bordered, filled = 0;
     end_cell();
-    if (!col) row_top = row_bottom = y;
+    if (!col) {
+        row_top = row_bottom = y;
+        row_line = 0;
+        row_id = nrows < ROWS ? nrows++ : -1;
+        if (measuring && row_id >= 0) row_end[row_id] = y;
+    }
     if (col >= cols) return;
-    indent = base + col * width;
-    edge = LEFT + width - 12;
+    if (sdepth && is_part(stack[sdepth - 1].tag) && stack[sdepth - 1].tag[1] != 'r')
+        st = &stack[sdepth - 1].st;
+    for (i = 0; i < 4; ++i)
+        b[i] = st->bs[i] ? border_size(st, i) : table_border;
+    bordered = b[0] || b[1] || b[2] || b[3];
+    for (i = 0; i < 4; ++i)
+        pad[i] = HAS(st->pset, i) ? st->pad[i] :
+                 table_pad >= 0 ? table_pad :
+                 bordered ? (i & 1 ? 4 : 2) : (i == RIGHT_SIDE ? 12 : 0);
+    x0 = MARGIN + base + col * width;
+    if (col == cols - 1)                /* the last column takes the remainder */
+        width = table_edge - x0 - table_border;
+    for (i = sdepth - 1; i >= 0 && is_part(stack[i].tag); --i)
+        filled |= stack[i].st.has_bg;
+    if (!measuring && row_id >= 0) {            /* the height is known by now */
+        int h = row_end[row_id] - row_top;
+        int w = width + b[RIGHT_SIDE];
+        if (filled) fill(x0, row_top, width, h, behind(sdepth));
+        for (i = 0; i < 4; ++i) {
+            uint32_t c = HAS(st->cset, i) && st->bc[i] != NO_COLOR ? st->bc[i] :
+                         framebuffer_rgb(110, 110, 120);
+            int style = st->bs[i] ? st->bs[i] : B_SOLID;
+            if (i == TOP_SIDE) edge_line(x0, row_top, w, b[i], b[i], style, c);
+            if (i == BOTTOM_SIDE) edge_line(x0, row_top + h - b[i], w, b[i], b[i], style, c);
+            if (i == LEFT_SIDE) edge_line(x0, row_top, b[i], h, b[i], style, c);
+            if (i == RIGHT_SIDE) edge_line(x0 + width, row_top, b[i], h, b[i], style, c);
+        }
+    }
+    if (b[BOTTOM_SIDE] > row_line) row_line = b[BOTTOM_SIDE];
+    indent = x0 - MARGIN + b[LEFT_SIDE] + pad[LEFT_SIDE];
+    edge = x0 + width - pad[RIGHT_SIDE];
+    cell_below = pad[BOTTOM_SIDE] + b[BOTTOM_SIDE];
     ++col;
-    y = row_top; x = LEFT; space = 0;
+    y = row_top + b[TOP_SIDE] + pad[TOP_SIDE]; x = LEFT; space = 0;
     cell = head ? 2 : 1;
     if (head) bold++;
 }
@@ -1346,7 +1422,8 @@ static void render(const char *s)
     cols = col = cell = 0;
     edge = (int)framebuffer_get_width() - MARGIN;
     x = MARGIN; y = TOP + 12; line_h = 24; nlinks = 0; space = 0; sdepth = 0; nchain = 0;
-    below = closed = dd = first_line = nboxes = 0;
+    below = closed = dd = first_line = nboxes = nrows = 0;
+    table_border = 0; table_pad = -1;
     mark_y = -1;
     for (p = s; *p; ++p) {
         unsigned char c = *p;
@@ -1384,7 +1461,13 @@ static void render(const char *s)
         }
         ++p;                                         /* inside a tag */
         int gap = 0, closing = *p == '/', was = sdepth;
-        closed = closed_display = below = 0;
+        closed = closed_display = closed_pad = below = 0;
+        if (closing && cols && (is_tag(p + 1, "tr") || is_tag(p + 1, "table"))) {
+            end_row();                  /* before the styles of the row go */
+            while (sdepth && is_part(stack[sdepth - 1].tag) &&
+                   !is_tag(p + 1, stack[sdepth - 1].tag))
+                pop();
+        }
         if (closing) { close_tag(p + 1); leave(p + 1); }
         else if (*p != '!' && !is_tag(p, "script") && !is_tag(p, "style") && !is_tag(p, "title"))
             gap = open_tag(p - 1);
@@ -1423,11 +1506,17 @@ static void render(const char *s)
             newline(2);
             if (depth < LISTS) {
                 count[depth++] = is_tag(p, "ol");
-                indent += INDENT; x = LEFT;
+                if (!(sdepth > was && HAS(stack[sdepth - 1].st.pset, LEFT_SIDE)))
+                    indent += INDENT;
+                x = LEFT;
             }
         } else if (is_tag(p, "/ul") || is_tag(p, "/ol")) {
             newline(2);
-            if (depth) { --depth; indent -= INDENT; x = LEFT; }
+            if (depth) {
+                --depth;
+                if (!HAS(closed_pad, LEFT_SIDE) && indent >= INDENT) indent -= INDENT;
+                x = LEFT;
+            }
         } else if (is_tag(p, "li")) {
             int n = depth ? count[depth - 1] : 0;
             newline(2);
@@ -1462,6 +1551,18 @@ static void render(const char *s)
         else if (is_tag(p, "table")) {
             end_row(); newline(8);
             cols = columns(p); base = indent; table_edge = edge;
+            {
+                char attr[8];
+                const char *t = p - 1;
+                table_border = 0;
+                table_pad = -1;
+                if (html_attr(t, "border", attr, sizeof(attr)) &&
+                    attr[0] >= '1' && attr[0] <= '9')
+                    table_border = attr[0] - '0';
+                if (html_attr(t, "cellpadding", attr, sizeof(attr)) &&
+                    attr[0] >= '0' && attr[0] <= '9')
+                    table_pad = pixels(attr) > 32 ? 32 : pixels(attr);
+            }
         } else if (is_tag(p, "/table")) {
             end_row(); cols = 0; newline(8);
         } else if (cols && (is_tag(p, "tr") || is_tag(p, "/tr"))) end_row();

@@ -10,7 +10,8 @@ LDFLAGS = -m64 -nostdlib -static -no-pie -T linker.ld \
 OUT     = ../../build/x86_64
 OBJS    = $(addprefix $(OUT)/,boot.o isr.o kmain64.o serial.o interrupts.o \
                          pmm.o paging.o kheap.o memtest.o \
-                         sched.o threadtest.o)
+                         sched.o threadtest.o \
+                         process.o processtest.o userimage.o)
 QEMU    = timeout 8 qemu-system-x86_64 -display none -no-reboot
 
 all: $(OUT)/kernel64.bin
@@ -19,8 +20,17 @@ $(OUT):
 	mkdir -p $(OUT)
 $(OUT)/%.o: %.S | $(OUT)
 	$(CC) -m64 -c $< -o $@
-$(OUT)/%.o: %.c k64.h mem.h sched.h ../../include/types.h ../../include/multiboot.h | $(OUT)
+$(OUT)/%.o: %.c k64.h mem.h sched.h process.h syscall.h ../../include/types.h ../../include/multiboot.h | $(OUT)
 	$(CC) $(CFLAGS) -c $< -o $@
+# the ring 3 test program, then the object that embeds it
+UCFLAGS = -m64 -O2 -Wall -Wextra -ffreestanding -fno-builtin -fpie \
+          -fno-stack-protector -fno-asynchronous-unwind-tables \
+          -mno-red-zone -mgeneral-regs-only
+$(OUT)/utest.elf: user/crt.S user/utest.c user/user.ld syscall.h | $(OUT)
+	$(CC) $(UCFLAGS) -nostdlib -static -no-pie -T user/user.ld \
+	      -Wl,--build-id=none -Wl,-z,max-page-size=0x1000 user/crt.S user/utest.c -o $@
+$(OUT)/userimage.o: userimage.S $(OUT)/utest.elf
+	$(CC) -m64 -Wa,-I$(OUT) -c $< -o $@
 $(OUT)/kernel64.elf: $(OBJS) linker.ld
 	$(CC) $(LDFLAGS) $(OBJS) -o $@
 # Multiboot 1 loaders want a 32-bit ELF container around the code
@@ -38,7 +48,7 @@ test: $(OUT)/kernel64.bin
 	$(call run,nl,crash=nl)
 	$(call run,so,crash=so)
 	cat $(OUT)/boot.log $(OUT)/pf.log
-	grep -q "stage 4a OK" $(OUT)/boot.log
+	grep -q "stage 4b OK" $(OUT)/boot.log
 	! grep -q PANIC $(OUT)/boot.log
 	grep -q "PANIC: page fault" $(OUT)/pf.log
 	grep -q "cr2 0x0000000100000000" $(OUT)/pf.log

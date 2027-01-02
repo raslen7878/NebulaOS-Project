@@ -8,7 +8,6 @@
 #include "sched.h"
 
 #define STACK_PAGES 4
-#define STACK_BASE  0x0000300000000000ull
 #define SLOT_SIZE   ((STACK_PAGES + 1) * PAGE_SIZE)
 #define IDLE        1                   /* thread 0 is the boot thread */
 
@@ -19,6 +18,8 @@ struct thread {
     enum state state;
     uint64_t wake;                      /* tick, if SLEEPING */
     int joiner;                         /* BLOCKED until we exit, or -1 */
+    uint64_t *space;                    /* NULL: kernel thread */
+    int status;
 };
 
 static struct thread threads[MAX_THREADS];
@@ -27,6 +28,20 @@ static int current = -1;                /* -1 until sched_init() */
 static uint64_t stack_low(int id)       /* the guard page is below this */
 {
     return STACK_BASE + (uint64_t)id * SLOT_SIZE + PAGE_SIZE;
+}
+
+static uint64_t stack_top(int id)
+{
+    return stack_low(id) + STACK_PAGES * PAGE_SIZE;
+}
+
+static void load_space(uint64_t *space)
+{
+    uint64_t cr3;
+
+    __asm__ volatile("mov %%cr3, %0" : "=r"(cr3));
+    if (cr3 != (uintptr_t)space)        /* a reload flushes the TLB */
+        __asm__ volatile("mov %0, %%cr3" :: "r"((uintptr_t)space) : "memory");
 }
 
 static void free_stack(int id)
@@ -63,39 +78,77 @@ static void thread_start(void (*fn)(void *), void *arg)
     thread_exit();
 }
 
-int thread_create(void (*fn)(void *), void *arg)
+/* a slot, a kernel stack and an all-zero frame at its top; interrupts off */
+static int new_thread(void)
 {
-    uint64_t flags = irq_save(), top;
-    struct frame *f;
+    struct thread *t;
     uint64_t *word;
-    int id;
     size_t i;
+    int id;
 
     for (id = 0; id < MAX_THREADS && threads[id].state != FREE; id++)
         ;
-    if (id == MAX_THREADS || alloc_stack(id)) {
-        irq_restore(flags);
+    if (id == MAX_THREADS || alloc_stack(id))
         return -1;
-    }
-
-    /* the frame isr.S will "return" through the first time */
-    top = stack_low(id) + STACK_PAGES * PAGE_SIZE;
-    f = (struct frame *)(uintptr_t)top - 1;
-    for (word = (uint64_t *)f, i = 0; i < sizeof(*f) / 8; i++)
+    t = &threads[id];
+    t->frame = (struct frame *)(uintptr_t)stack_top(id) - 1;
+    for (word = (uint64_t *)t->frame, i = 0; i < sizeof(struct frame) / 8; i++)
         word[i] = 0;
-    f->rip = (uintptr_t)thread_start;
-    f->rdi = (uintptr_t)fn;
-    f->rsi = (uintptr_t)arg;
-    f->cs = 0x08;
-    f->ss = 0x10;
-    f->rflags = 0x202;                  /* interrupts on */
-    f->rsp = top - 8;                   /* as if thread_start had been called */
+    t->frame->rflags = 0x202;           /* interrupts on */
+    t->joiner = -1;
+    t->space = NULL;
+    t->status = 0;
+    return id;
+}
 
-    threads[id].frame = f;
-    threads[id].joiner = -1;
-    threads[id].state = READY;
+int thread_create(void (*fn)(void *), void *arg)
+{
+    uint64_t flags = irq_save();
+    int id = new_thread();
+
+    if (id >= 0) {                      /* what isr.S will "return" to */
+        struct frame *f = threads[id].frame;
+
+        f->rip = (uintptr_t)thread_start;
+        f->rdi = (uintptr_t)fn;
+        f->rsi = (uintptr_t)arg;
+        f->cs = 0x08;
+        f->ss = 0x10;
+        f->rsp = stack_top(id) - 8;     /* as if thread_start had been called */
+        threads[id].state = READY;
+    }
     irq_restore(flags);
     return id;
+}
+
+int thread_create_user(uint64_t *space, uint64_t entry, uint64_t rsp, uint64_t arg)
+{
+    uint64_t flags = irq_save();
+    int id = new_thread();
+
+    if (id >= 0) {
+        struct frame *f = threads[id].frame;
+
+        f->rip = entry;
+        f->rdi = arg;
+        f->cs = USER_CS;
+        f->ss = USER_DS;
+        f->rsp = rsp;
+        threads[id].space = space;
+        threads[id].state = READY;
+    }
+    irq_restore(flags);
+    return id;
+}
+
+uint64_t *thread_space(void)
+{
+    return threads[current].space;
+}
+
+int thread_current(void)
+{
+    return current;
 }
 
 struct frame *schedule(struct frame *f)
@@ -117,6 +170,10 @@ struct frame *schedule(struct frame *f)
         }
     }
     current = next;
+
+    /* its address space, and its kernel stack for the way in from ring 3 */
+    load_space(threads[next].space ? threads[next].space : paging_kernel_root());
+    tss_set_kernel_stack(stack_top(next));
     return threads[next].frame;
 }
 
@@ -137,7 +194,13 @@ void thread_sleep(uint64_t n)
 
 void thread_exit(void)
 {
+    thread_exit_status(0);
+}
+
+void thread_exit_status(int status)
+{
     irq_save();
+    threads[current].status = status;
     threads[current].state = ZOMBIE;
     if (threads[current].joiner >= 0)
         threads[threads[current].joiner].state = READY;
@@ -146,12 +209,13 @@ void thread_exit(void)
         __asm__ volatile("cli; hlt");
 }
 
-void thread_join(int id)
+int thread_join(int id)
 {
     uint64_t flags;
+    int status = -1;
 
     if (id <= IDLE || id >= MAX_THREADS || id == current)
-        return;
+        return -1;
     flags = irq_save();
     if (threads[id].state != ZOMBIE && threads[id].state != FREE &&
         threads[id].joiner < 0) {
@@ -161,9 +225,13 @@ void thread_join(int id)
     }
     if (threads[id].state == ZOMBIE) {  /* it no longer runs on that stack */
         free_stack(id);
+        if (threads[id].space)
+            paging_destroy_space(threads[id].space);
+        status = threads[id].status;
         threads[id].state = FREE;
     }
     irq_restore(flags);
+    return status;
 }
 
 static void idle(void *arg)

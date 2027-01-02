@@ -5,7 +5,6 @@
 #include "k64.h"
 #include "mem.h"
 
-#define HEAP_BASE  0x0000100000000000ull
 #define HEAP_LIMIT (HEAP_BASE + (1ull << 30))
 
 struct block {

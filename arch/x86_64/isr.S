@@ -1,5 +1,6 @@
 /*
- *  Entry stubs for vectors 0-47 (CPU and PIC) and 48 (yield). Each pushes an error code (0 if the CPU does
+ *  Entry stubs for vectors 0-47 (CPU and PIC) and 48 (yield),
+ *  plus 128 (system call). Each pushes an error code (0 if the CPU does
  *  not) and its vector, so trap_handler() always sees the same frame.
  */
     .code64
@@ -21,6 +22,12 @@ stub\n:
     STUB %i
     .set i, i + 1
     .endr
+
+    .globl syscall_stub
+syscall_stub:
+    pushq $0
+    pushq $128
+    jmp   common
 
 common:
     pushq %rax

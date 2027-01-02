@@ -36,11 +36,15 @@ static inline void irq_restore(uint64_t flags)
     __asm__ volatile("pushq %0; popfq" :: "r"(flags) : "memory", "cc");
 }
 
+#define USER_DS 0x2B            /* ring 3 selectors in interrupts.c */
+#define USER_CS 0x33
+
 void serial_init(void);
 void print(const char *s);
 void print_hex(uint64_t v);
 void print_field(const char *name, uint64_t v);     /* "  name 0x..." */
 
+void tss_set_kernel_stack(uint64_t top);
 void interrupts_init(void);     /* GDT with TSS, IDT, PIC, 100 Hz timer */
 uint64_t timer_ticks(void);
 

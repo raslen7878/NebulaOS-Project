@@ -3,6 +3,7 @@
  */
 #include "k64.h"
 #include "sched.h"
+#include "process.h"
 
 struct idt_entry {
     uint16_t off_low, selector;
@@ -22,10 +23,12 @@ _Static_assert(sizeof(struct tss) == 104, "64-bit TSS");
 struct table_ptr { uint16_t limit; uint64_t base; } __attribute__((packed));
 
 extern const uint64_t isr_table[49];
+extern void syscall_stub(void);
 
 static struct idt_entry idt[256];
 static struct tss tss;
-static uint64_t gdt[5];                 /* null, code, data, TSS (two slots) */
+/* null, code, data, TSS (two slots), user data, user code */
+static uint64_t gdt[7];
 static uint8_t fault_stack[8192] __attribute__((aligned(16)));
 static volatile uint64_t ticks;
 
@@ -66,6 +69,10 @@ static void report_and_halt(const struct frame *f)
 /* returns the frame to resume, which may belong to another thread */
 struct frame *trap_handler(struct frame *f)
 {
+    if (f->vector == 128) {             /* system call */
+        syscall_handler(f);
+        return f;
+    }
     if (f->vector == 48)                /* thread_yield() */
         return schedule(f);
     if (f->vector >= 32) {              /* hardware interrupt */
@@ -90,7 +97,14 @@ struct frame *trap_handler(struct frame *f)
         print("[x86_64] breakpoint handled\r\n");
         return f;
     }
+    if ((f->cs & 3) && f->vector != 8)
+        user_fault(f);
     report_and_halt(f);
+}
+
+void tss_set_kernel_stack(uint64_t top)
+{
+    tss.rsp[0] = top;
 }
 
 static void gdt_init(void)
@@ -105,6 +119,8 @@ static void gdt_init(void)
     gdt[3] = (sizeof(tss) - 1) | ((base & 0xFFFFFFull) << 16) |
              (0x89ull << 40) | (((base >> 24) & 0xFFull) << 56);
     gdt[4] = base >> 32;
+    gdt[5] = 0x00CFF2000000FFFFull;
+    gdt[6] = 0x00AFFA000000FFFFull;
     /* same selectors as boot.S, so the segment registers stay valid */
     __asm__ volatile("lgdt %0" :: "m"(p));
     __asm__ volatile("ltr %w0" :: "r"(0x18));
@@ -123,6 +139,11 @@ static void idt_init(void)
         idt[i].type = 0x8E;             /* present interrupt gate */
         idt[i].off_mid = (uint16_t)(h >> 16);
         idt[i].off_high = (uint32_t)(h >> 32);
+    }
+    {                                   /* int 0x80: ring 3 may use it */
+        uint64_t h = (uintptr_t)syscall_stub;
+        idt[128] = (struct idt_entry){ (uint16_t)h, 0x08, 0, 0xEE,
+            (uint16_t)(h >> 16), (uint32_t)(h >> 32), 0 };
     }
     __asm__ volatile("lidt %0" :: "m"(p));
 }

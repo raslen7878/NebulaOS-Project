@@ -1,6 +1,7 @@
 /*
- *  Entry of the 64-bit kernel of the port. Stages 2 to 4a: long mode, our own
- *  descriptor tables, exception reports, the timer, memory management and threads.
+ *  Entry of the 64-bit kernel of the port. Stages 2 to 4b: long mode, our own
+ *  descriptor tables, exception reports, the timer, memory management, threads and user
+ *  programs.
  *
  *  "crash=pf", "crash=de", "crash=df" "crash=nl" (NULL pointer)
  *  or "crash=so" (kernel stack overflow) on the command line provokes that
@@ -9,6 +10,7 @@
 #include "k64.h"
 #include "mem.h"
 #include "sched.h"
+#include "process.h"
 
 _Static_assert(sizeof(void *) == 8 && sizeof(uintptr_t) == 8, "64-bit build");
 _Static_assert(sizeof(size_t) == 8 && sizeof(uint64_t) == 8, "type sizes");
@@ -93,6 +95,9 @@ void kmain64(uint32_t magic, uint32_t mbi)
     if (!thread_test())
         return;
     print("[x86_64] stage 4a OK\r\n");
+    if (!process_test())
+        return;
+    print("[x86_64] stage 4b OK\r\n");
 
     crash(crash_request((const uint32_t *)(uintptr_t)mbi));
 }

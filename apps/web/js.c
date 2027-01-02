@@ -589,7 +589,7 @@ int js_clickable(const char *t)
     char v[ID_MAX];
     if (!ctx)
         return 0;
-    if (html_attr(t, "onclick", v, sizeof(v)))
+    if (tag(t, "<button") || html_attr(t, "onclick", v, sizeof(v)))
         return 1;
     return html_attr(t, "id", v, sizeof(v)) && listening_to(v) >= 0;
 }
@@ -1202,15 +1202,29 @@ static const char prelude[] =
     "  document.querySelectorAll = function(s) { return query(String(s), null).map(wrap); };"
     "  document.querySelector = function(s) {"
     "    return document.querySelectorAll(s)[0] || null; };"
-    "  g.__fire = function(key, type, code) {"
-    "    var self = wrap(key), h = handlers[key], r;"
-    "    var e = { type: type, target: self, defaultPrevented: false,"
-    "              preventDefault: function() { this.defaultPrevented = true; },"
-    "              stopPropagation: function() {} };"
-    "    if (h && h[type]) r = h[type].call(self, e);"
-    "    else if (code !== null) r = new Function('event', code).call(self, e);"
-    "    return r !== false && !e.defaultPrevented;"
-    "  };"
+    "  g.__fire = function(key, type, code) {\n"
+    "    var self = wrap(key), stop = false, stopNow = false;\n"
+    "    var e = { type: type, target: self, currentTarget: self, bubbles: true,\n"
+    "      defaultPrevented: false,\n"
+    "      preventDefault: function() { this.defaultPrevented = true; },\n"
+    "      stopPropagation: function() { stop = true; },\n"
+    "      stopImmediatePropagation: function() { stop = stopNow = true; } };\n"
+    "    function run(f, who) {\n"
+    "      e.currentTarget = who;\n"
+    "      try { if (f.call(who, e) === false) e.defaultPrevented = true; }\n"
+    "      catch (x) { console.log(String(x)); }\n"
+    "    }\n"
+    "    for (var el = self; el && !stop; el = el.parentElement) {\n"
+    "      var h = handlers[el.key], attr = el === self ? code : el.getAttribute('on' + type);\n"
+    "      if (h && h[type]) run(h[type], el);\n"
+    "      else if (attr !== null && attr !== undefined) run(new Function('event', attr), el);\n"
+    "    }\n"
+    "    [document, g].forEach(function(who) {\n"
+    "      waiting.slice().forEach(function(w) {\n"
+    "        if (!stop && !stopNow && w.who === who && w.type === type) run(w.f, who); });\n"
+    "    });\n"
+    "    return !e.defaultPrevented;\n"
+    "  };\n"
     "  var tasks = Object.create(null);"
     "  function later(repeats) {"
     "    return function(f, ms) {"

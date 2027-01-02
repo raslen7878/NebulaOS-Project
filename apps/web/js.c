@@ -1261,6 +1261,19 @@ static const char prelude[] =
     "    });\n"
     "    return result;\n"
     "  };\n"
+    "  g.fetch = function(url, options) {\n"
+    "    var method = String(options && options.method || 'GET').toUpperCase();\n"
+    "    url = String(url);\n"
+    "    return new Promise(function(resolve, reject) {\n"
+    "      if (method !== 'GET') return reject(new TypeError('fetch: only GET is supported'));\n"
+    "      var body = __dom.fetch(url);\n"
+    "      if (body === undefined) return reject(new TypeError('fetch failed: ' + url));\n"
+    "      resolve({ ok: true, status: 200, url: url,\n"
+    "        text: function() { return Promise.resolve(body); },\n"
+    "        json: function() {\n"
+    "          return new Promise(function(r) { r(JSON.parse(body)); }); } });\n"
+    "    });\n"
+    "  };\n"
     "  var tasks = Object.create(null);"
     "  function later(repeats) {"
     "    return function(f, ms) {"
@@ -1621,6 +1634,16 @@ NATIVE(js_removeattr)
     DONE(name);
     return JS_UNDEFINED;
 }
+/* the body of a GET, or undefined if it failed (anything but 200) */
+NATIVE(js_fetch)
+{
+    const char *text;
+    STR(url, 0);
+    int n = web_load_script(url, &text);
+    DONE(url);
+    deadline = pit_get_ticks() + TIME_MAX;      /* not the network's time */
+    return n < 0 ? JS_UNDEFINED : JS_NewStringLen(c, text, n);
+}
 static void boot(void)
 {
     static JSCFunction *const natives[] = { js_has, js_get, js_set, js_listen,
@@ -1638,6 +1661,7 @@ static void boot(void)
     add_object(global, "__dom", "setText", js_settext);
     add_object(global, "__dom", "removeAttr", js_removeattr);
     add_object(global, "__dom", "outer", js_outer);
+    add_object(global, "__dom", "fetch", js_fetch);
     fn = JS_Eval(ctx, prelude, sizeof(prelude) - 1, "prelude", JS_EVAL_TYPE_GLOBAL);
     args[0] = global;
     for (i = 0; i < 16; ++i)

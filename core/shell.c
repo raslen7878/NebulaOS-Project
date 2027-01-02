@@ -802,48 +802,118 @@ static int cmd_http(int argc, char **argv)
 }
 
 static char web_host[128], web_path[256];   /* the page on screen */
+static int web_secure;                      /* it came over HTTPS */
 
-/* <img src> of the page on screen: http only, up to 1 MB, no redirects */
-int web_load_image(const char *src, image_t *img)
+/* appends s to out; spaces are encoded and control characters dropped, so
+ * that a page cannot add its own lines to our HTTP request */
+static int url_add(char *out, int n, int max, const char *s, int len)
 {
-    static char buf[1024 * 1024];
-    char host[128], path[256];
-    int i, n = 0, len, cut = 0;
+    for (; len-- && *s && n < max - 4; ++s) {
+        if (*s == ' ') { out[n++] = '%'; out[n++] = '2'; out[n++] = '0'; }
+        else if ((unsigned char)*s > ' ') out[n++] = *s;
+    }
+    out[n] = '\0';
+    return n;
+}
 
-    if (!web_host[0] || strncmp(src, "https:", 6) == 0 ||
-        strncmp(src, "data:", 5) == 0)
-        return -1;
-    strncpy(host, web_host, sizeof(host) - 1u);
-    host[sizeof(host) - 1u] = '\0';
-    if (strncmp(src, "http://", 7) == 0) src += 5;      /* leaves //host/x */
-    if (src[0] == '/' && src[1] == '/') {               /* another host */
-        src += 2;
-        for (i = 0; *src && *src != '/' && i < 127; ++i) host[i] = *src++;
-        host[i] = '\0';
-        if (!*src) return -1;
-    } else if (src[0] != '/') {                         /* relative */
+/* turns a link found on the page on screen into http(s)://host/path */
+static void web_resolve(const char *ref, char *out, int max)
+{
+    int n = 0, i, cut = 0, query = 0, root, from, to;
+
+    if (strncmp(ref, "http://", 7) == 0 || strncmp(ref, "https://", 8) == 0) {
+        url_add(out, 0, max, ref, max);
+        return;
+    }
+    n = url_add(out, n, max, web_secure ? "https:" : "http:", max);
+    if (ref[0] == '/' && ref[1] == '/') {       /* another host, same scheme */
+        url_add(out, n, max, ref, max);
+        return;
+    }
+    n = url_add(out, n, max, "//", 2);
+    n = url_add(out, n, max, web_host, max);
+    root = n;
+    if (ref[0] != '/') {
         for (i = 0; web_path[i] && web_path[i] != '?'; ++i)
             if (web_path[i] == '/') cut = i + 1;
-        for (; n < cut; ++n) path[n] = web_path[n];
-        if (!n) path[n++] = '/';
+        query = i;
+        if (ref[0] == '?') cut = query;         /* same document */
+        n = url_add(out, n, max, web_path, cut);
+        if (n == root) n = url_add(out, n, max, "/", 1);
     }
-    while (*src && n < 255) path[n++] = *src++;
-    path[n] = '\0';
+    url_add(out, n, max, ref, max);
+    /* remove "./" and "segment/../" from the path */
+    for (from = to = root; out[from] && out[from] != '?'; ) {
+        if (out[from] == '/' && out[from + 1] == '.' &&
+            (out[from + 2] == '/' || !out[from + 2])) {
+            from += 2;
+        } else if (out[from] == '/' && out[from + 1] == '.' && out[from + 2] == '.' &&
+                   (out[from + 3] == '/' || !out[from + 3])) {
+            from += 3;
+            while (to > root && out[--to] != '/') ;
+        } else {
+            out[to++] = out[from++];
+        }
+    }
+    if (to == root) out[to++] = '/';
+    while (out[from]) out[to++] = out[from++];
+    out[to] = '\0';
+}
 
-    len = http_fetch(host, path, buf, sizeof(buf));
-    if (len < 12 || len == (int)sizeof(buf) ||          /* failed or cut off */
+/* fetches something the page refers to; the length of its body, or -1.
+ * No redirects. An HTTPS page never loads anything over plain HTTP. */
+static int web_fetch_part(const char *src, char *buf, int max, char **body)
+{
+    char url[384], host[128];
+    const char *s;
+    int i, len, secure;
+
+    if (!web_host[0] || strncmp(src, "data:", 5) == 0)
+        return -1;
+    web_resolve(src, url, sizeof(url));
+    secure = strncmp(url, "https://", 8) == 0;
+    if (web_secure && !secure)
+        return -1;
+    s = url + (secure ? 8 : 7);
+    for (i = 0; *s && *s != '/' && i < 127; ++i) host[i] = *s++;
+    host[i] = '\0';
+    len = secure ? https_fetch(host, *s ? s : "/", buf, max)
+                 : http_fetch(host, *s ? s : "/", buf, max);
+    if (len < 12 || len >= max ||                       /* failed or cut off */
         strncmp(buf + 9, "200", 3) != 0)
         return -1;
     for (i = 0; i + 4 <= len && strncmp(buf + i, "\r\n\r\n", 4) != 0; ++i) ;
     if (i + 4 > len) return -1;
-    i += 4;
-    return image_load_memory((const uint8_t *)buf + i, (uint32_t)(len - i), img);
+    *body = buf + i + 4;
+    return len - i - 4;
+}
+
+/* <img src> of the page on screen, up to 1 MB */
+int web_load_image(const char *src, image_t *img)
+{
+    static char buf[1024 * 1024];
+    char *body;
+    int len = web_fetch_part(src, buf, sizeof(buf), &body);
+
+    return len < 0 ? -1
+                   : image_load_memory((const uint8_t *)body, (uint32_t)len, img);
+}
+
+/* <script src>: the text is valid until the next call; -1 if not loaded */
+int web_load_script(const char *src, const char **text)
+{
+    static char buf[256 * 1024];
+    char *body;
+    int len = web_fetch_part(src, buf, sizeof(buf), &body);
+
+    *text = body;
+    return len;
 }
 
 /* web [host[/path]]: shows a page; without a host, a built in test page */
 static int cmd_web(int argc, char **argv)
 {
-    static char page[524288], url[256], link[256], host[128];
+    static char page[524288], url[256], link[512], next[384], host[128];
     static const char demo[] =
         "<style>body{background:#f4f0ff} h1{color:#5b21b6} h2{color:blue}</style>"
         "<h1>NebulaOS Web</h1><p>This is the first page drawn by NebulaOS.</p>"
@@ -856,6 +926,7 @@ static int cmd_web(int argc, char **argv)
 
     if (argc < 2) {
         web_host[0] = '\0';
+        web_secure = 0;
         if (web_view(demo, "test page", link) == 0) { desktop_repaint(); return 0; }
     } else {
         strncpy(link, argv[1], sizeof(link) - 1u);
@@ -872,6 +943,10 @@ static int cmd_web(int argc, char **argv)
             path = s[i] ? s + i : "/";
         }
         strncpy(url, path, sizeof(url) - 1u);
+        /* links on this page, and its images and scripts, start from here */
+        strncpy(web_host, host, sizeof(web_host) - 1u);
+        strncpy(web_path, url, sizeof(web_path) - 1u);
+        web_secure = secure;
         len = secure ? https_fetch(host, url, page, sizeof(page) - 1u)
                      : http_fetch(host, url, page, sizeof(page) - 1u);
         if (len < 0) break;
@@ -885,13 +960,17 @@ static int cmd_web(int argc, char **argv)
                 s += 11;
                 for (n = 0; s[n] && s[n] != '\r' && n < 255; ++n) link[n] = s[n];
                 link[n] = '\0';
+                web_resolve(link, next, sizeof(next));
+                strncpy(link, next, sizeof(link) - 1u);
                 continue;
             }
         }
         jumps = 0;
-        strncpy(web_host, host, sizeof(web_host) - 1u);
-        strncpy(web_path, url, sizeof(web_path) - 1u);
         if (web_view(body, host, link) == 0) break;
+        if (web_host[0]) {
+            web_resolve(link, next, sizeof(next));
+            strncpy(link, next, sizeof(link) - 1u);
+        }
     }
     desktop_repaint();
     return 0;

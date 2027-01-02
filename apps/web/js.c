@@ -6,6 +6,7 @@
 #define snprintf duk_minimal_snprintf
 #include "../../third_party/duktape/duktape.h"
 #include "js.h"
+#include "web.h"
 
 extern void *krealloc(void *ptr, unsigned int size);
 extern void kfree(void *ptr);
@@ -920,6 +921,7 @@ static void boot(void)
 static void load(void *arg)
 {
     const char *s = arg, *body, *end;
+    static char src[256];
 
     ctx = duk_create_heap(js_alloc, js_realloc, js_free, 0, js_fatal);
     if (!ctx)
@@ -935,7 +937,15 @@ static void load(void *arg)
             body = html_tag_end(s);
             if (*body) ++body;
             for (end = body; *end && !tag(end, "</script"); ++end) ;
-            run(body, end - body);
+            if (html_attr(s, "src", src, sizeof(src))) {
+                const char *text;
+                int n = web_load_script(src, &text);
+                deadline = pit_get_ticks() + TIME_MAX;   /* not the network's time */
+                if (n >= 0) run(text, (unsigned int)n);
+                else report("[js] could not load a script");
+            } else {
+                run(body, end - body);
+            }
             s = html_tag_end(end);
             if (*s) ++s;
         } else {

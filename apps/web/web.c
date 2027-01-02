@@ -26,7 +26,7 @@ static int bold, under, strike, mark, indent;
 #define INDENT 32
 #define LISTS  8
 /* <table>: equal columns, no tables inside tables */
-static int cols, col, cell, row_top, row_bottom, base, edge;
+static int cols, col, cell, row_top, row_bottom, base, edge, table_edge;
 static int pre, code;               /* inside <pre> / <code> */
 static int depth, count[LISTS];     /* open lists; count 0 means <ul> */
 
@@ -52,49 +52,301 @@ static int hex(char c)
     return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
 }
 #define NO_COLOR 0x01000000u
+enum { WIDTH, MAX_WIDTH, MIN_WIDTH };
+enum { TOP_SIDE, RIGHT_SIDE, BOTTOM_SIDE, LEFT_SIDE };
+#define HAS(set, side) ((set) & (1 << (side)))
 enum { F_BOLD = 1, F_UNDER = 2, F_STRIKE = 4 };
-struct style { uint32_t color; uint8_t scale, gap, display, flags; };   /* display: 1 none */   /* 0 = not set */
+struct style { uint32_t color; uint8_t scale, display, flags, fmask, caps, set, trans, opacity, align; int16_t lh, ti; uint8_t has_ti;
+    uint8_t has_bg, bg_trans; uint32_t bg;
+    /* borders per side: wset, cset say which sides were given */
+    uint8_t wset, cset, bw[4], bs[4]; uint32_t bc[4];
+    int16_t box, bx0, bx1;                  /* box number + 1 and its sides */ int16_t m[4]; uint8_t autos, sized; int16_t size[3], dl, dr; };   /* size < 0: percent; dl, dr: what was applied */   /* caps: 1 upper, 2 lower, 3 none; set: which m[] were given */   /* display: 1 none, 2 inline, 3 block; fmask: which flags were given */   /* 0 = not set */
 static struct { char up[24], sel[24]; struct style st; } rules[48];
 /* the elements that are open right now, for selectors such as "div p" */
 static struct { char tag[10], classes[48], id[24]; } chain[32];
 static int nchain;
 static struct { char tag[10]; struct style st; int same; } stack[16];
 static int nrules, sdepth;
+static int closed;                  /* margin sides set by the element just closed */
+static int closed_display;
+static int flows(const char *tag, int display);
+enum { ALIGN_LEFT = 1, ALIGN_CENTER, ALIGN_RIGHT, ALIGN_JUSTIFY };
+/* text-align needs the length of a line before drawing it, so the page is laid
+ * out once to measure. A line is known by its y and left edge (table cells). */
+#define LINES 600
+static struct { int y; short left, free, gaps, seen; uint8_t align, wrapped; } lines[LINES];
+static int nlines, measuring;
+static int first_line;              /* the next word starts a block: text-indent */
+#define LH_NORMAL 32767
+enum { B_UNSET, B_SOLID, B_DASHED, B_DOTTED, B_NONE };
+#define BOXES 256
+static struct { int y0, y1; } boxes[BOXES];
+static int nboxes;
+static void pop(void);
+static int last_trans;              /* 255 - alpha of the colour just parsed */
+static int below;                   /* its margin-bottom */
+static int mark_y = -1, mark_m;     /* last vertical margin, for collapsing */
+static int dd;                      /* inside <dd> */
+static void newline(int gap);
 
-static void parse_color(const char *s, uint32_t *out)
+static const char *blank(const char *s);
+/* a number with an optional fraction or %, for rgb() and hsl() */
+static const char *channel(const char *s, int *v, int full)
 {
-    static const struct { const char *n; uint8_t r, g, b; } known[] = {
-        {"white",255,255,255}, {"black",0,0,0}, {"red",200,30,30},
-        {"green",20,130,50}, {"blue",30,70,200}, {"gray",110,110,110},
-        {"grey",110,110,110}, {"yellow",230,190,0}, {"orange",230,120,0},
-        {"purple",120,40,150}, {"navy",0,0,128}, {"teal",0,128,128},
-        {"pink",230,100,150}, {"silver",192,192,192}, {"maroon",128,0,0} };
-    int v[6], n = 0, i;
-    while (*s == ' ') ++s;
-    if (starts(s, "rgb")) {                     /* rgb() and rgba(), alpha ignored */
-        while (*s && *s != '(' && *s != ';' && *s != '<') ++s;
-        if (*s != '(') return;
-        for (++s; n < 3; ++n) {
-            while (*s == ' ' || *s == ',') ++s;
-            if (*s < '0' || *s > '9') return;
-            for (v[n] = 0; *s >= '0' && *s <= '9'; ++s)
-                if (v[n] < 1000) v[n] = v[n] * 10 + *s - '0';
-            if (v[n] > 255) v[n] = 255;
+    while (*s == ' ' || *s == ',') ++s;
+    if (*s < '0' || *s > '9') return 0;
+    for (*v = 0; *s >= '0' && *s <= '9'; ++s) if (*v < 10000) *v = *v * 10 + *s - '0';
+    if (*s == '.') for (++s; *s >= '0' && *s <= '9'; ++s) ;
+    if (*s == '%') { *v = (*v > 100 ? 100 : *v) * full / 100; ++s; }
+    return s;
+}
+static int hue(int p, int q, int h)
+{
+    h = (h + 360) % 360;
+    if (h < 60) return p + (q - p) * h / 60;
+    if (h < 180) return q;
+    if (h < 240) return p + (q - p) * (240 - h) / 60;
+    return p;
+}
+/* "0.5", ".5" or "50%" as 0..255; -1 if s is not a number */
+static int fraction(const char *s)
+{
+    int v = 0, div = 1, digits = 0;
+    while (*s == ' ' || *s == ',' || *s == '/') ++s;
+    for (; *s >= '0' && *s <= '9'; ++s, ++digits) if (v < 1000) v = v * 10 + *s - '0';
+    if (*s == '%') return digits ? (v > 100 ? 100 : v) * 255 / 100 : -1;
+    v *= 1000;
+    if (*s == '.') {
+        int f = 0;
+        for (++s; *s >= '0' && *s <= '9'; ++s, ++digits)
+            if (div < 1000) { f = f * 10 + *s - '0'; div *= 10; }
+        v += f * (1000 / div);
+        if (*s == '%') return v / 1000 * 255 / 100;
+    }
+    if (!digits) return -1;
+    return v >= 1000 ? 255 : v * 255 / 1000;
+}
+/* a over b; trans 0 is all a, 255 is all b. Assumes XRGB, 8 bits per channel */
+static uint32_t mix(uint32_t a, uint32_t b, int trans)
+{
+    uint32_t out = 0;
+    int k;
+    for (k = 0; k < 24; k += 8)
+        out |= ((((a >> k) & 255) * (255 - trans) + ((b >> k) & 255) * trans) / 255) << k;
+    return out;
+}
+static int align_value(const char *v)
+{
+    v = blank(v);
+    return starts(v, "center") || starts(v, "-webkit-center") ? ALIGN_CENTER :
+           starts(v, "right") || starts(v, "end") ? ALIGN_RIGHT :
+           starts(v, "justify") ? ALIGN_JUSTIFY :
+           starts(v, "left") || starts(v, "start") ? ALIGN_LEFT : 0;
+}
+static const char *length(const char *s, int16_t *out);
+/* > 0: pixels, < 0: hundredths of the font size (1.5, 150%, 1.5em) */
+static int line_height(const char *s)
+{
+    int v = 0, frac = 0, div = 1, digits = 0;
+    int16_t px;
+    const char *e;
+    s = blank(s);
+    if (starts(s, "normal")) return LH_NORMAL;
+    for (e = s; *e >= '0' && *e <= '9'; ++e, ++digits) if (v < 1000) v = v * 10 + *e - '0';
+    if (*e == '.')
+        for (++e; *e >= '0' && *e <= '9'; ++e, ++digits)
+            if (div < 100) { frac = frac * 10 + *e - '0'; div *= 10; }
+    if (!digits) return 0;
+    v = v * 100 + frac * (100 / div);
+    if (*e == '%') return -(v / 100);
+    if (starts(e, "em")) return -v;
+    if (starts(e, "px") || starts(e, "pt") || starts(e, "rem"))
+        return length(s, &px) ? px : 0;
+    return -v;                                          /* a plain number */
+}
+static int is_block_tag(const char *tag)
+{
+    static const char *names[] = { "p", "div", "h1", "h2", "h3", "h4", "h5", "h6",
+        "li", "td", "th", "dd", "dt", "blockquote", "section", "article", "center",
+        "header", "footer", "nav", "main", "aside", "figcaption" };
+    unsigned i, n;
+    for (i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
+        for (n = 0; names[i][n] && tag[n] == names[i][n]; ++n) ;
+        if (!names[i][n] && !tag[n]) return 1;
+    }
+    return 0;
+}
+static const char *length(const char *s, int16_t *out);
+static int parse_color(const char *s, uint32_t *out);
+/* the next word of a value, keeping "rgb(1, 2, 3)" together */
+static const char *next_value(const char *s, char end)
+{
+    int open = 0;
+    while (*s && *s != ';' && *s != end && *s != '<' && (open || *s != ' ')) {
+        if (*s == '(') ++open;
+        if (*s == ')') --open;
+        ++s;
+    }
+    return blank(s);
+}
+static int more(const char *s, char end) { return *s && *s != ';' && *s != end && *s != '<' && *s != '!'; }
+/* one word of a border value: which is 0 width, 1 style, 2 colour, -1 unknown */
+static int border_word(const char *s, int *n, uint32_t *c)
+{
+    int16_t px;
+    if (starts(s, "thin")) { *n = 1; return 0; }
+    if (starts(s, "medium")) { *n = 3; return 0; }
+    if (starts(s, "thick")) { *n = 5; return 0; }
+    if (starts(s, "none") || starts(s, "hidden")) { *n = B_NONE; return 1; }
+    if (starts(s, "dashed")) { *n = B_DASHED; return 1; }
+    if (starts(s, "dotted")) { *n = B_DOTTED; return 1; }
+    if (starts(s, "solid") || starts(s, "double") || starts(s, "groove") ||
+        starts(s, "ridge") || starts(s, "inset") || starts(s, "outset")) {
+        *n = B_SOLID; return 1;
+    }
+    if ((*s >= '0' && *s <= '9') || *s == '.') {
+        if (!length(s, &px)) return -1;
+        *n = px > 32 ? 32 : px; return 0;
+    }
+    if (starts(s, "currentcolor")) { *c = NO_COLOR; return 2; }
+    return parse_color(s, c) ? 2 : -1;
+}
+static void set_side(struct style *st, int side, int which, int n, uint32_t c)
+{
+    if (which == 0) { st->bw[side] = n; st->wset |= 1 << side; }
+    if (which == 1) st->bs[side] = n;
+    if (which == 2) { st->bc[side] = c; st->cset |= 1 << side; }
+}
+/* every border property; s points after "border" */
+static void border(const char *s, char end, struct style *st)
+{
+    static const char *sides[4] = { "-top", "-right", "-bottom", "-left" };
+    static const char *parts[3] = { "-width:", "-style:", "-color:" };
+    int side = -1, only = -1, i, k, n = 0, count = 0, v[4];
+    uint32_t c = NO_COLOR, cs[4];
+    for (i = 0; i < 4; ++i)
+        if (starts(s, sides[i])) { side = i; while (*s && *s != ':' && *s != '-') ++s;
+            ++s; while (*s && *s != ':' && *s != '-') ++s; break; }
+    for (i = 0; i < 3; ++i)
+        if (starts(s, parts[i])) only = i;
+    if (only >= 0) s += 7;
+    else if (*s == ':') ++s;
+    else return;                                /* border-radius and friends */
+    s = blank(s);
+    if (only < 0) {                             /* "2px solid red" */
+        int width = 3, style = B_NONE;
+        uint32_t colour = NO_COLOR;
+        for (; more(s, end); s = next_value(s, end)) {
+            k = border_word(s, &n, &c);
+            if (k == 0) width = n;
+            if (k == 1) style = n;
+            if (k == 2) colour = c;
         }
-        *out = framebuffer_rgb(v[0], v[1], v[2]);
+        for (i = 0; i < 4; ++i)
+            if (side < 0 || side == i) {
+                set_side(st, i, 0, width, 0);
+                set_side(st, i, 1, style, 0);
+                set_side(st, i, 2, 0, colour);
+            }
         return;
     }
+    for (; count < 4 && more(s, end); s = next_value(s, end)) {
+        k = border_word(s, &n, &c);
+        if (k != only) return;
+        v[count] = n; cs[count++] = c;
+    }
+    if (!count) return;
+    for (i = 0; i < 4; ++i) {                   /* 1 to 4 values, as for margin */
+        int from = i < count ? i : i == 3 && count > 1 ? 1 : i == 2 ? 0 : count > 1 ? 1 : 0;
+        if (side < 0) set_side(st, i, only, v[from], cs[from]);
+    }
+    if (side >= 0) set_side(st, side, only, v[0], cs[0]);
+}
+static int border_size(const struct style *st, int side)
+{
+    if (st->bs[side] == B_UNSET || st->bs[side] == B_NONE) return 0;
+    return HAS(st->wset, side) ? st->bw[side] : 3;
+}
+static int has_box(const struct style *st)
+{
+    return st->has_bg || border_size(st, 0) || border_size(st, 1) ||
+           border_size(st, 2) || border_size(st, 3);
+}
+/* returns 0 if s is not a colour we know; its transparency goes to last_trans */
+static int parse_color(const char *s, uint32_t *out)
+{
+    static const struct { const char *n; uint32_t rgb; } known[] = {
+        {"white",0xffffff}, {"black",0}, {"red",0xc81e1e}, {"green",0x148232},
+        {"blue",0x1e46c8}, {"gray",0x6e6e6e}, {"grey",0x6e6e6e}, {"yellow",0xe6be00},
+        {"orange",0xe67800}, {"purple",0x782896}, {"navy",0x000080}, {"teal",0x008080},
+        {"pink",0xe66496}, {"silver",0xc0c0c0}, {"maroon",0x800000}, {"lime",0x00ff00},
+        {"aqua",0x00ffff}, {"cyan",0x00ffff}, {"fuchsia",0xff00ff}, {"magenta",0xff00ff},
+        {"olive",0x808000}, {"brown",0xa52a2a}, {"gold",0xffd700}, {"violet",0xee82ee},
+        {"indigo",0x4b0082}, {"crimson",0xdc143c}, {"coral",0xff7f50},
+        {"salmon",0xfa8072}, {"khaki",0xf0e68c}, {"beige",0xf5f5dc},
+        {"ivory",0xfffff0}, {"lightgray",0xd3d3d3}, {"lightgrey",0xd3d3d3},
+        {"darkgray",0xa9a9a9}, {"darkgrey",0xa9a9a9}, {"lightblue",0xadd8e6},
+        {"darkblue",0x00008b}, {"darkred",0x8b0000}, {"darkgreen",0x006400},
+        {"skyblue",0x87ceeb}, {"tomato",0xff6347}, {"whitesmoke",0xf5f5f5} };
+    int v[8], n = 0, i;
+    s = blank(s);
+    last_trans = 0;
+    if (starts(s, "transparent")) { *out = 0; last_trans = 255; return 1; }
     if (*s == '#') {
-        for (++s; n < 6 && hex(*s) >= 0; ++s) v[n++] = hex(*s);
-        if (n == 6)
+        for (++s; n < 8 && hex(*s) >= 0; ++s) v[n++] = hex(*s);
+        if (n == 6 || n == 8)
             *out = framebuffer_rgb(v[0]*16+v[1], v[2]*16+v[3], v[4]*16+v[5]);
-        else if (n == 3)
+        else if (n == 3 || n == 4)
             *out = framebuffer_rgb(v[0]*17, v[1]*17, v[2]*17);
-        return;
+        else return 0;
+        if (n == 8) last_trans = 255 - (v[6]*16 + v[7]);
+        if (n == 4) last_trans = 255 - v[3]*17;
+        return 1;
     }
-    for (i = 0; i < 6; ++i)
-        if (starts(s, known[i].n))
-            *out = framebuffer_rgb(known[i].r, known[i].g, known[i].b);
+    if (starts(s, "rgb") || starts(s, "hsl")) {
+        int is_hsl = low(*s) == 'h';
+        while (*s && *s != '(' && *s != ';' && *s != '<') ++s;
+        if (*s++ != '(') return 0;
+        for (n = 0; n < 3; ++n)
+            if (!(s = channel(s, &v[n], is_hsl ? 100 : 255))) return 0;
+        if (is_hsl) {
+            int h = v[0] % 360, sat = v[1] > 100 ? 100 : v[1], l = v[2] > 100 ? 100 : v[2];
+            int q = l < 50 ? l * (100 + sat) / 100 : l + sat - l * sat / 100;
+            int p = 2 * l - q;
+            v[0] = hue(p, q, h + 120) * 255 / 100;
+            v[1] = hue(p, q, h) * 255 / 100;
+            v[2] = hue(p, q, h - 120) * 255 / 100;
+        }
+        for (n = 0; n < 3; ++n) if (v[n] > 255) v[n] = 255;
+        *out = framebuffer_rgb(v[0], v[1], v[2]);
+        n = fraction(s);
+        if (n >= 0) last_trans = 255 - n;
+        return 1;
+    }
+    for (i = 0; i < (int)(sizeof(known) / sizeof(known[0])); ++i) {
+        for (n = 0; known[i].n[n] && low(s[n]) == known[i].n[n]; ++n) ;
+        if (!known[i].n[n] && !(low(s[n]) >= 'a' && low(s[n]) <= 'z')) {
+            uint32_t c = known[i].rgb;
+            *out = framebuffer_rgb(c >> 16, c >> 8 & 255, c & 255);
+            return 1;
+        }
+    }
+    return 0;
+}
+/* the "background" shorthand: the colour may come after url(), repeat, ... */
+static void set_back(const char *s, struct style *st)
+{
+    uint32_t c;
+    if (parse_color(s, &c)) { st->bg = c; st->bg_trans = last_trans; st->has_bg = 1; }
+}
+static void background(const char *s, char end, struct style *st)
+{
+    uint32_t c;
+    while (*(s = blank(s)) && *s != ';' && *s != end && *s != '<') {
+        if (starts(s, "none")) { st->has_bg = 1; st->bg_trans = 255; return; }
+        if (parse_color(s, &c)) { set_back(s, st); return; }
+        while (*s && *s != ' ' && *s != ';' && *s != end && *s != '<') ++s;
+    }
 }
 static const char *blank(const char *s)
 {
@@ -111,28 +363,160 @@ static int pixels(const char *s)
     for (s = blank(s); *s >= '0' && *s <= '9' && v < 1000; ++s) v = v * 10 + *s - '0';
     return v;
 }
+/* one margin value in pixels: px, em, rem, pt, % or auto; returns what follows.
+ * auto and negative values count as 0. */
+static const char *length(const char *s, int16_t *out)
+{
+    int v = 0, frac = 0, div = 1, minus = 0;
+    s = blank(s);
+    if (starts(s, "auto")) { *out = 0; return s + 4; }
+    if (*s == '-') { minus = 1; ++s; }
+    if (!((*s >= '0' && *s <= '9') || *s == '.')) return 0;
+    for (; *s >= '0' && *s <= '9'; ++s) if (v < 10000) v = v * 10 + *s - '0';
+    if (*s == '.')
+        for (++s; *s >= '0' && *s <= '9'; ++s)
+            if (div < 100) { frac = frac * 10 + *s - '0'; div *= 10; }
+    v = v * 100 + frac * (100 / div);                  /* hundredths */
+    if (starts(s, "em")) { v *= 16; s += 2; }
+    else if (starts(s, "rem")) { v *= 16; s += 3; }
+    else if (starts(s, "pt")) { v = v * 4 / 3; s += 2; }
+    else if (starts(s, "%")) {
+        v = v / 100 * ((int)framebuffer_get_width() - 2 * MARGIN);
+        ++s;
+    } else if (starts(s, "px")) s += 2;
+    v /= 100;
+    *out = minus ? 0 : v > 10000 ? 10000 : v;
+    return s;
+}
+/* margin and margin-top/right/bottom/left; s points after "margin" */
+static void margin(const char *s, struct style *st)
+{
+    static const char *side[4] = { "-top:", "-right:", "-bottom:", "-left:" };
+    int16_t v[4];
+    int i, n = 0, autos = 0;
+    const char *next;
+    for (i = 0; i < 4; ++i)
+        if (starts(s, side[i])) {
+            const char *val = s;
+            while (*val++ != ':') ;
+            if (length(val, &v[0])) {
+                st->m[i] = v[0] > 400 ? 400 : v[0];
+                st->set |= 1 << i;
+                st->autos &= ~(1 << i);
+                if (starts(blank(val), "auto")) st->autos |= 1 << i;
+            }
+            return;
+        }
+    if (*s != ':') return;
+    for (++s; n < 4 && (next = length(s, &v[n])); s = next) {
+        if (starts(blank(s), "auto")) autos |= 1 << n;
+        if (v[n] > 400) v[n] = 400;
+        ++n;
+    }
+    if (!n) return;
+    st->autos = 0;
+    for (i = 0; i < 4; ++i) {   /* 1: all; 2: v h; 3: t h b; 4: t r b l */
+        int from = i < n ? i : i == LEFT_SIDE && n > 1 ? 1 : i == BOTTOM_SIDE ? 0 : n > 1 ? 1 : 0;
+        st->m[i] = v[from];
+        if (autos & (1 << from)) st->autos |= 1 << i;
+    }
+    st->set = 15;
+}
+/* width, max-width, min-width; "auto" and "none" give 0 */
+static void sizing(const char *s, int which, struct style *st)
+{
+    int16_t v = 0;
+    const char *end;
+    s = blank(s);
+    if (!starts(s, "auto") && !starts(s, "none")) {
+        end = s;
+        while ((*end >= '0' && *end <= '9') || *end == '.') ++end;
+        if (*end == '%') {                  /* of the parent: resolved later */
+            v = pixels(s);
+            v = -(v > 100 ? 100 : v);
+        } else if (!length(s, &v))
+            return;
+    }
+    st->size[which] = v;
+    st->sized |= 1 << which;
+}
+/* font size in pixels, 8 to 64; 16 is the size of the bitmap font */
+static int font_scale(const char *s)
+{
+    static const struct { const char *n; int px; } words[] = {
+        {"xx-small",9}, {"x-small",10}, {"smaller",13}, {"small",13}, {"medium",16},
+        {"larger",19}, {"large",18}, {"x-large",24}, {"xx-large",32}, {"xxx-large",48} };
+    int16_t px = 0;
+    const char *e;
+    int i;
+    s = blank(s);
+    for (i = 0; i < 10; ++i)
+        if (starts(s, words[i].n)) return words[i].px;
+    for (e = s; (*e >= '0' && *e <= '9') || *e == '.'; ++e) ;
+    if (e == s) return 0;
+    if (*e == '%') px = pixels(s) * 16 / 100;
+    else if (!length(s, &px)) return 0;
+    return px > 64 ? 64 : px < 8 ? 8 : px;
+}
 /* "name: value; ..." up to one of the characters that end the block */
 static void declarations(const char *s, char end, struct style *st)
 {
     while (*s && *s != end && *s != '<') {
         s = blank(s);
-        if (starts(s, "color:")) parse_color(s + 6, &st->color);
-        else if (starts(s, "background:")) parse_color(s + 11, &back);
-        else if (starts(s, "background-color:")) parse_color(s + 17, &back);
+        if (starts(s, "color:")) {
+            if (parse_color(s + 6, &st->color)) st->trans = last_trans;
+        } else if (starts(s, "text-align:")) {
+            int v = align_value(s + 11);
+            if (v) st->align = v;
+        } else if (starts(s, "border")) {
+            border(s + 6, end, st);
+        } else if (starts(s, "line-height:")) {
+            int v = line_height(s + 12);
+            if (v) st->lh = v;
+        } else if (starts(s, "text-indent:")) {
+            int16_t v;                          /* negative values count as 0 */
+            if (length(s + 12, &v)) { st->ti = v > 400 ? 400 : v; st->has_ti = 1; }
+        } else if (starts(s, "opacity:")) {
+            int v = fraction(blank(s + 8));
+            if (v >= 0) st->opacity = v * 100 / 255 + 1;     /* 0 = not set */
+        }
+        else if (starts(s, "background:")) background(s + 11, end, st);
+        else if (starts(s, "background-color:")) set_back(s + 17, st);
         else if (starts(s, "font-weight:")) {
             const char *v = blank(s + 12);
-            if (starts(v, "bold") || (*v >= '6' && *v <= '9')) st->flags |= F_BOLD;
-        } else if (starts(s, "text-decoration:")) {
-            const char *v = blank(s + 16);
-            if (starts(v, "underline")) st->flags |= F_UNDER;
-            else if (starts(v, "line-through")) st->flags |= F_STRIKE;
+            int on = starts(v, "bold") || (*v >= '6' && *v <= '9');
+            if (on || starts(v, "normal") || starts(v, "lighter") ||
+                (*v >= '1' && *v <= '5')) {
+                st->fmask |= F_BOLD;
+                st->flags = on ? st->flags | F_BOLD : st->flags & ~F_BOLD;
+            }
+        } else if (starts(s, "text-decoration:") || starts(s, "text-decoration-line:")) {
+            const char *v = s;
+            int bits = 0, known = 0;
+            while (*v++ != ':') ;
+            for (; *v && *v != ';' && *v != end && *v != '<'; ++v) {
+                if (starts(v, "underline")) { bits |= F_UNDER; known = 1; }
+                else if (starts(v, "line-through")) { bits |= F_STRIKE; known = 1; }
+                else if (starts(v, "none")) known = 1;
+            }
+            if (known) {
+                st->fmask |= F_UNDER | F_STRIKE;
+                st->flags = (st->flags & F_BOLD) | bits;
+            }
         }
-        else if (starts(s, "display:"))
-            st->display = starts(blank(s + 8), "none") ? 1 : 2;
-        else if (starts(s, "font-size:")) st->scale = pixels(s + 10) >= 20 ? 2 : 1;
-        else if (starts(s, "margin:") || starts(s, "margin-top:")) {
-            int v = pixels(s + (low(s[6]) == ':' ? 7 : 11));
-            st->gap = v > 64 ? 64 : v;
+        else if (starts(s, "display:")) {
+            const char *v = blank(s + 8);
+            st->display = starts(v, "none") ? 1 : starts(v, "inline") ? 2 : 3;
+        }
+        else if (starts(s, "font-size:")) st->scale = font_scale(s + 10);
+        else if (starts(s, "width:")) sizing(s + 6, WIDTH, st);
+        else if (starts(s, "max-width:")) sizing(s + 10, MAX_WIDTH, st);
+        else if (starts(s, "min-width:")) sizing(s + 10, MIN_WIDTH, st);
+        else if (starts(s, "margin")) {
+            margin(s + 6, st);
+        } else if (starts(s, "text-transform:")) {
+            const char *v = blank(s + 15);
+            st->caps = starts(v, "uppercase") ? 1 : starts(v, "lowercase") ? 2 : starts(v, "capitalize") ? 4 : 3;
         }
         while (*s && *s != ';' && *s != end && *s != '<') ++s;
         if (*s == ';') ++s;
@@ -157,8 +541,7 @@ static void parse_css(const char *s)
         while (sel < body - 1) {
             char name[24], up[24];
             int n = 0, simple = 1;
-            uint32_t keep = back;
-            struct style st = { NO_COLOR, 0, 0, 0, 0 };
+            struct style st = { .color = NO_COLOR };
             sel = blank(sel);
             up[0] = 0;
             while (sel < body - 1 && *sel != ',') {
@@ -182,7 +565,10 @@ static void parse_css(const char *s)
             name[n] = '\0';
             if (!simple || !n || nrules == 48) continue;
             declarations(body, '}', &st);
-            if (!(n == 4 && starts(name, "body"))) back = keep;
+            if (n == 4 && starts(name, "body") && st.has_bg) {
+                back = mix(st.bg, framebuffer_rgb(250, 250, 252), st.bg_trans);
+                st.has_bg = 0;
+            }
             for (n = 0; n < 24; ++n) {
                 rules[nrules].sel[n] = name[n];
                 rules[nrules].up[n] = up[n];
@@ -193,11 +579,39 @@ static void parse_css(const char *s)
 }
 static void merge(struct style *to, const struct style *from)
 {
-    if (from->color != NO_COLOR) to->color = from->color;
+    if (from->color != NO_COLOR) { to->color = from->color; to->trans = from->trans; }
+    if (from->opacity) to->opacity = from->opacity;
+    if (from->align) to->align = from->align;
+    if (from->lh) to->lh = from->lh;
+    if (from->has_bg) { to->has_bg = 1; to->bg = from->bg; to->bg_trans = from->bg_trans; }
+    {
+        int i;
+        for (i = 0; i < 4; ++i) {
+            if (HAS(from->wset, i)) to->bw[i] = from->bw[i];
+            if (from->bs[i]) to->bs[i] = from->bs[i];
+            if (HAS(from->cset, i)) to->bc[i] = from->bc[i];
+        }
+        to->wset |= from->wset;
+        to->cset |= from->cset;
+    }
+    if (from->has_ti) { to->ti = from->ti; to->has_ti = 1; }
     if (from->scale) to->scale = from->scale;
-    if (from->gap) to->gap = from->gap;
     if (from->display) to->display = from->display;
-    to->flags |= from->flags;
+    to->flags = (to->flags & ~from->fmask) | (from->flags & from->fmask);
+    to->fmask |= from->fmask;
+    {
+        int i;
+        for (i = 0; i < 4; ++i)
+            if (HAS(from->set, i)) {
+                to->m[i] = from->m[i];
+                to->autos = (to->autos & ~(1 << i)) | (from->autos & (1 << i));
+            }
+        to->set |= from->set;
+        for (i = 0; i < 3; ++i)
+            if (HAS(from->sized, i)) to->size[i] = from->size[i];
+        to->sized |= from->sized;
+    }
+    if (from->caps) to->caps = from->caps;
 }
 /* does rule selector `sel` name this tag, one of its classes or its id? */
 static int matches(const char *sel, const char *tag, const char *classes, const char *id)
@@ -240,12 +654,87 @@ static void leave(const char *t)
     for (i = nchain - 1; i >= 0; --i)
         if (is_tag(t, chain[i].tag)) { nchain = i; return; }
 }
+/* margins sideways and around blocks do not apply the same way to these */
+static int is_inline(const char *tag)
+{
+    static const char *names[] = { "span", "a", "b", "strong", "i", "em", "u", "s",
+        "code", "mark", "small", "del", "ins", "strike", "font", "label" };
+    unsigned i, n;
+    for (i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
+        for (n = 0; names[i][n] && tag[n] == names[i][n]; ++n) ;
+        if (!names[i][n] && !tag[n]) return 1;
+    }
+    return 0;
+}
+/* drops the top style and undoes its margins */
+static int flows(const char *tag, int display)
+{
+    return display == 2 || (!display && is_inline(tag));
+}
+static void pop(void)
+{
+    struct style *st = &stack[--sdepth].st;
+    int full = (int)framebuffer_get_width() - MARGIN;
+    closed_display = st->display;
+    if (flows(stack[sdepth].tag, st->display)) {
+        x += st->m[RIGHT_SIDE];
+        return;
+    }
+    if (st->set || st->sized || st->display == 3 || has_box(st)) {
+        newline(0);
+        if (st->box) {
+            y += border_size(st, BOTTOM_SIDE);
+            if (measuring) boxes[st->box - 1].y1 = y;
+        }
+        indent = indent > st->dl ? indent - st->dl : 0;
+        edge += st->dr;
+        if (edge > full) edge = full;
+        x = LEFT;
+    }
+    closed = st->set;
+    below = st->m[BOTTOM_SIDE];
+}
+/* narrows the line for a block with margins or a width; auto margins center it */
+static void place(struct style *st)
+{
+    int left = st->m[LEFT_SIDE], right = st->m[RIGHT_SIDE];
+    int avail = edge - LEFT - left - right, w, i, v[3], extra;
+    if (avail < 16) avail = 16;
+    for (i = 0; i < 3; ++i)
+        v[i] = st->size[i] < 0 ? avail * -st->size[i] / 100 : st->size[i];
+    w = v[WIDTH] ? v[WIDTH] : avail;
+    if (v[MAX_WIDTH] && w > v[MAX_WIDTH]) w = v[MAX_WIDTH];
+    if (w < v[MIN_WIDTH]) w = v[MIN_WIDTH];
+    if (w > avail) w = avail;           /* there is no horizontal scrolling */
+    extra = avail - w;
+    if (HAS(st->autos, LEFT_SIDE))
+        left += HAS(st->autos, RIGHT_SIDE) ? extra / 2 : extra;
+    st->bx0 = LEFT + left;
+    st->bx1 = st->bx0 + w;
+    st->dl = left + border_size(st, LEFT_SIDE);
+    st->dr = right + avail - w - (left - st->m[LEFT_SIDE]) + border_size(st, RIGHT_SIDE);
+    newline(0);
+    indent += st->dl;
+    edge -= st->dr;
+    x = LEFT;
+}
+/* adjoining vertical margins collapse: the larger one wins */
+static void vmargin(int m)
+{
+    newline(0);
+    if (y == mark_y) {
+        if (m > mark_m) { y += m - mark_m; mark_m = m; }
+    } else {
+        y += m;
+        mark_m = m;
+    }
+    mark_y = y;
+}
 /* the style of an opening tag (t points at '<'); returns its gap */
 static int open_tag(const char *t)
 {
     char tag[10], classes[96], id[32], inline_css[160];
-    struct style st = { NO_COLOR, 0, 0, 0, 0 }, own = { NO_COLOR, 0, 0, 0, 0 };
-    uint32_t keep = back;
+    struct style st = { .color = NO_COLOR }, own = { .color = NO_COLOR };
     int n = 0, i, pass;
 
     for (++t; n < 9 && ((low(*t) >= 'a' && low(*t) <= 'z') || (n && *t >= '0' && *t <= '9')); ++t)
@@ -269,28 +758,58 @@ static int open_tag(const char *t)
                 matches(rules[i].sel, tag, classes, id) &&
                 (!rules[i].up[0] || inside(rules[i].up)))
                 merge(&own, &rules[i].st);
+    {                                   /* <center> and align="..." */
+        char attr[16];
+        if (is_tag(t + 1, "center")) { own.align = ALIGN_CENTER; own.display = 3; }
+        else if (!is_tag(t + 1, "table") && html_attr(t, "align", attr, sizeof(attr)) &&
+                 align_value(attr))
+            own.align = align_value(attr);
+    }
     declarations(inline_css, '\0', &own);
-    back = keep;
+    if (flows(tag, own.display)) own.align = 0;     /* only blocks align */
+    if (is_tag(t + 1, "body") && own.has_bg) {
+        back = mix(own.bg, framebuffer_rgb(250, 250, 252), own.bg_trans);
+        own.has_bg = 0;
+    }
+    /* table parts are placed by the table code: no boxes or margins yet */
+    if (tag[0] == 't' && (tag[1] == 'd' || tag[1] == 'h' || tag[1] == 'r' || tag[1] == 'a')) {
+        own.has_bg = 0; own.set = own.sized = 0;
+        own.bs[0] = own.bs[1] = own.bs[2] = own.bs[3] = B_UNSET;
+        own.m[0] = own.m[1] = own.m[2] = own.m[3] = 0;
+    }
     if (own.display == 1)
         return -1;                              /* not shown at all */
     enter(tag, classes, id);
+    if (own.display == 3 || (!own.display && is_block_tag(tag))) first_line = 1;
 
     /* a new <p> or <li> ends the one before it */
     if (sdepth && (tag[0] == 'p' || (tag[0] == 'l' && tag[1] == 'i')) &&
         matches(stack[sdepth - 1].tag, tag, "", ""))
-        --sdepth;
-    if (own.color == NO_COLOR && !own.scale && !own.gap && !own.flags) {
+        pop();
+    if (own.color == NO_COLOR && !own.scale && !own.set && !own.sized && !own.fmask && !own.display && !own.opacity && !own.align && !own.lh && !own.has_ti && !has_box(&own) &&
+        !own.caps) {
         if (sdepth && matches(stack[sdepth - 1].tag, tag, "", ""))
             ++stack[sdepth - 1].same;            /* its end tag is not ours */
         return 0;
     }
-    if (sdepth == 16) return own.gap;
-    if (sdepth) { st = stack[sdepth - 1].st; st.gap = 0; }
+    if (sdepth == 16) return 0;
+    if (sdepth) { st = stack[sdepth - 1].st; st.set = st.display = 0; st.m[0] = st.m[1] = st.m[2] = st.m[3] = 0;
+        st.autos = st.sized = 0; st.size[0] = st.size[1] = st.size[2] = 0;
+        st.dl = st.dr = 0;
+        st.has_bg = st.wset = st.cset = 0; st.box = 0;
+        st.bs[0] = st.bs[1] = st.bs[2] = st.bs[3] = B_UNSET; }
+    i = st.opacity;                     /* opacity adds up with the parent's */
     merge(&st, &own);
+    if (i && own.opacity) st.opacity = (i - 1) * (own.opacity - 1) / 100 + 1;
     for (i = 0; i <= n; ++i) stack[sdepth].tag[i] = tag[i];
     stack[sdepth].st = st;
     stack[sdepth++].same = 0;
-    return own.gap;
+    if (flows(tag, own.display)) {
+        x += own.m[LEFT_SIDE];
+        return 0;
+    }
+    if (own.set || own.sized || own.display == 3 || has_box(&own)) place(&stack[sdepth - 1].st);
+    return own.m[TOP_SIDE];
 }
 /* p points at the name of a hidden element: returns the '>' of its end tag */
 static const char *skip_element(const char *p)
@@ -315,7 +834,7 @@ static void close_tag(const char *t)
 {
     if (!sdepth || !is_tag(t, stack[sdepth - 1].tag)) return;
     if (stack[sdepth - 1].same) --stack[sdepth - 1].same;
-    else --sdepth;
+    else pop();
 }
 static uint32_t ink(int st, int in_a)
 {
@@ -326,7 +845,7 @@ static uint32_t ink(int st, int in_a)
 }
 static int size(int scale)
 {
-    return sdepth && stack[sdepth - 1].st.scale ? stack[sdepth - 1].st.scale : scale;
+    return sdepth && stack[sdepth - 1].st.scale ? stack[sdepth - 1].st.scale : scale * 16;
 }
 static void newline(int gap)
 {
@@ -335,33 +854,168 @@ static void newline(int gap)
     x = LEFT;
     space = 0;
 }
-/* one glyph of the UI font; returns its width */
-static int glyph(int gx0, int gy0, char ch, int scale, uint32_t c)
+/* fills a rectangle given in page coordinates, clipped to the page area */
+static void fill(int fx, int fy, int w, int h, uint32_t c)
 {
-    int g = ch - 32, gw = ui_regular_width[g], gx, gy;
-    for (gy = 0; gy < (int)UI_FONT_HEIGHT; ++gy)
-        for (gx = 0; gx < gw; ++gx)
-            if (ui_regular_alpha[ui_regular_offset[g] + gy * gw + gx] > 110)
-                framebuffer_fill_rect(gx0 + gx * scale, gy0 + gy * scale,
-                                      scale, scale, c);
-    return gw * scale;
+    int top = fy - scroll, end = top + h;
+    if (top < TOP) top = TOP;
+    if (end > (int)framebuffer_get_height()) end = framebuffer_get_height();
+    if (w > 0 && end > top) framebuffer_fill_rect(fx, top, w, end - top, c);
+}
+/* the colour under the text: the nearest element with a background */
+static uint32_t behind(int depth)
+{
+    int i;
+    uint32_t c = back;
+    for (i = 0; i < depth; ++i)
+        if (stack[i].st.has_bg) c = mix(stack[i].st.bg, c, stack[i].st.bg_trans);
+    return c;
+}
+/* one side of a border, solid, dashed or dotted */
+static void edge_line(int fx, int fy, int w, int h, int size, int style, uint32_t c)
+{
+    int i, dash = style == B_DASHED ? 3 * size : size;
+    if (size <= 0) return;                      /* also keeps the loops moving */
+    if (style == B_SOLID) { fill(fx, fy, w, h, c); return; }
+    if (w >= h)
+        for (i = 0; i < w; i += 2 * dash) fill(fx + i, fy, i + dash > w ? w - i : dash, h, c);
+    else
+        for (i = 0; i < h; i += 2 * dash) fill(fx, fy + i, w, i + dash > h ? h - i : dash, c);
+}
+/* called for a new block once its top margin is done */
+static void begin_box(void)
+{
+    struct style *st = &stack[sdepth - 1].st;
+    int b[4], i, y0, y1, w;
+    uint32_t c[4];
+    if (!has_box(st) || flows(stack[sdepth - 1].tag, st->display) || nboxes == BOXES)
+        return;
+    st->box = ++nboxes;
+    newline(0);
+    y0 = y;
+    for (i = 0; i < 4; ++i) {
+        b[i] = border_size(st, i);
+        c[i] = HAS(st->cset, i) && st->bc[i] != NO_COLOR ? st->bc[i] :
+               st->color != NO_COLOR ? st->color : color[BODY];
+    }
+    y += b[TOP_SIDE];
+    if (measuring) { boxes[st->box - 1].y0 = y0; boxes[st->box - 1].y1 = y0; return; }
+    y1 = boxes[st->box - 1].y1;
+    w = st->bx1 - st->bx0;
+    if (st->has_bg) fill(st->bx0, y0, w, y1 - y0, behind(sdepth));
+    edge_line(st->bx0, y0, w, b[0], b[0], st->bs[0], c[0]);
+    edge_line(st->bx0, y1 - b[2], w, b[2], b[2], st->bs[2], c[2]);
+    edge_line(st->bx0, y0, b[3], y1 - y0, b[3], st->bs[3], c[3]);
+    edge_line(st->bx1 - b[1], y0, b[1], y1 - y0, b[1], st->bs[1], c[1]);
+}
+static int current_align(void)
+{
+    return sdepth ? stack[sdepth - 1].st.align : 0;
+}
+/* the entry of the line at this y, or -1 */
+static int find_line(void)
+{
+    int i;
+    for (i = nlines - 1; i >= 0; --i)
+        if (lines[i].y == y && lines[i].left == LEFT) return i;
+    return -1;
+}
+/* notes that the line now ends at `end`; returns how far right to draw there */
+static int aligned(int end, int gap)
+{
+    int i = find_line(), a = current_align();
+    if (i < 0) {
+        if (!measuring || a < ALIGN_CENTER || nlines == LINES) return 0;
+        i = nlines++;
+        lines[i].y = y; lines[i].left = LEFT;
+        lines[i].gaps = lines[i].seen = 0;
+        lines[i].align = a; lines[i].wrapped = 0;
+    }
+    if (measuring) {
+        lines[i].free = edge > end ? edge - end : 0;
+        if (gap) ++lines[i].gaps;
+        return 0;
+    }
+    if (gap) ++lines[i].seen;
+    if (lines[i].align == ALIGN_CENTER) return lines[i].free / 2;
+    if (lines[i].align == ALIGN_RIGHT) return lines[i].free;
+    /* justify: not the last line of a paragraph */
+    return lines[i].wrapped && lines[i].gaps ?
+           lines[i].free * lines[i].seen / lines[i].gaps : 0;
+}
+static int advance(char ch, int px)
+{
+    return (ui_regular_width[ch - 32] * px + 8) / 16;
+}
+/* one glyph of the UI font at px pixels; returns its width */
+static int glyph(int gx0, int gy0, char ch, int px, uint32_t c)
+{
+    int g = ch - 32, gw = ui_regular_width[g], gh = (int)UI_FONT_HEIGHT;
+    int w = advance(ch, px), h = gh * px / 16, dx, dy;
+    const uint8_t *a = &ui_regular_alpha[ui_regular_offset[g]];
+    for (dy = 0; dy < h; ++dy)
+        for (dx = 0; dx < w; ++dx) {
+            /* source position in 1/256 pixels, then bilinear sampling */
+            int sx = (dx * 2 + 1) * 2048 / px - 128, sy = (dy * 2 + 1) * 2048 / px - 128;
+            int x0, y0, x1, y1, fx, fy, v;
+            if (px % 16 == 0) { sx = dx * 16 / px * 256; sy = dy * 16 / px * 256; }
+            if (sx < 0) sx = 0;
+            if (sy < 0) sy = 0;
+            x0 = sx >> 8; y0 = sy >> 8; fx = sx & 255; fy = sy & 255;
+            if (x0 >= gw) x0 = gw - 1;
+            if (y0 >= gh) y0 = gh - 1;
+            x1 = x0 + 1 < gw ? x0 + 1 : x0;
+            y1 = y0 + 1 < gh ? y0 + 1 : y0;
+            v = ((a[y0 * gw + x0] * (256 - fx) + a[y0 * gw + x1] * fx) * (256 - fy) +
+                 (a[y1 * gw + x0] * (256 - fx) + a[y1 * gw + x1] * fx) * fy) >> 16;
+            if (v > 110)
+                framebuffer_fill_rect(gx0 + dx, gy0 + dy, 1, 1, c);
+        }
+    return w;
 }
 static void label(int lx, const char *s, uint32_t c)
 {
     int right = (int)framebuffer_get_width() - 16;
     for (; *s >= 32 && *s < 127 && lx + ui_regular_width[*s - 32] <= right; ++s)
-        lx += glyph(lx, 14, *s, 1, c);
+        lx += glyph(lx, 14, *s, 16, c);
 }
 static void word(const char *w, int len, int scale, uint32_t c)
 {
     int i, width = 0, py;
     int right = edge;
     int flags = sdepth ? stack[sdepth - 1].st.flags : 0;   /* from CSS */
-    for (i = 0; i < len; ++i) width += ui_regular_width[w[i] - 32] * scale;
-    int gap = space && x > LEFT ? ui_regular_width[0] * scale : 0;
-    int h = (int)UI_FONT_HEIGHT * scale;
+    int fmask = sdepth ? stack[sdepth - 1].st.fmask : 0;   /* overrides the tags */
+    if (first_line) {                   /* text-indent */
+        first_line = 0;
+        if (x == LEFT && sdepth && stack[sdepth - 1].st.ti) {
+            x += stack[sdepth - 1].st.ti;
+            space = 0;
+        }
+    }
+    int b = fmask & F_BOLD ? flags & F_BOLD : bold;
+    int u = fmask & F_UNDER ? flags & F_UNDER : under;
+    int k = fmask & F_STRIKE ? flags & F_STRIKE : strike;
+    int caps = sdepth ? stack[sdepth - 1].st.caps : 0;
+    char changed[96];
+    if ((caps == 1 || caps == 2 || caps == 4) && len <= 96) {
+        for (i = 0; i < len; ++i)
+            changed[i] = caps == 2 ? low(w[i]) :
+                         (caps == 1 || !i) && w[i] >= 'a' && w[i] <= 'z' ?
+                         w[i] - 32 : w[i];
+        w = changed;
+    }
+    for (i = 0; i < len; ++i) width += advance(w[i], scale);
+    int gap = space && x > LEFT ? advance(' ', scale) : 0;
+    int h = (int)UI_FONT_HEIGHT * scale / 16;
+    int thick = scale >= 32 ? scale / 16 : 1;
 
-    if (x + gap + width > right && x > LEFT) { x = LEFT; y += line_h; gap = 0; }
+    if (x + gap + width > right && x > LEFT) {
+        int l = find_line();
+        if (l >= 0 && measuring) lines[l].wrapped = 1;
+        x = LEFT; y += line_h; gap = 0;
+    }
+    int shift = aligned(x + gap + width, gap);
+    x += shift;
     py = y - scroll;
     if ((pre || code) && py >= TOP && py + h < (int)framebuffer_get_height() &&
         x + gap + width <= right)
@@ -371,23 +1025,39 @@ static void word(const char *w, int len, int scale, uint32_t c)
         x + gap + width <= right)
         framebuffer_fill_rect(x, py, gap + width, h,
                               framebuffer_rgb(255, 230, 90));
+    if (sdepth) {                       /* fade towards what is behind */
+        const struct style *t = &stack[sdepth - 1].st;
+        uint32_t under_text = behind(sdepth);
+        int i2;
+        for (i2 = sdepth - 1; i2 >= 0 && flows(stack[i2].tag, stack[i2].st.display); --i2)
+            if (stack[i2].st.has_bg) {
+                if (py >= TOP && py + h < (int)framebuffer_get_height() && x + gap + width <= right)
+                    framebuffer_fill_rect(x, py, gap + width, h, under_text);
+                break;
+            }
+        uint32_t behind_c = mark ? framebuffer_rgb(255, 230, 90) :
+                          pre || code ? framebuffer_rgb(228, 228, 234) : under_text;
+        if (c == t->color) c = mix(c, behind_c, t->trans);
+        if (t->opacity) c = mix(c, behind_c, 255 - (t->opacity - 1) * 255 / 100);
+    }
     /* underline and strike also cover the space before the word */
     if (py >= TOP && py + h < (int)framebuffer_get_height() &&
         x + gap + width <= right) {
-        if (under || (flags & F_UNDER)) framebuffer_fill_rect(x, py + h - 2 * scale, gap + width, scale, c);
-        if (strike || (flags & F_STRIKE)) framebuffer_fill_rect(x, py + h / 2, gap + width, scale, c);
+        if (u) framebuffer_fill_rect(x, py + h - 2 * thick, gap + width, thick, c);
+        if (k) framebuffer_fill_rect(x, py + h / 2, gap + width, thick, c);
     }
     x += gap;
     for (i = 0; i < len; ++i) {
-        int gw = ui_regular_width[w[i] - 32] * scale;
+        int gw = advance(w[i], scale);
         if (x + gw <= right && py >= TOP &&
-            py + (int)UI_FONT_HEIGHT * scale < (int)framebuffer_get_height())
+            py + h < (int)framebuffer_get_height())
         {
             glyph(x, py, w[i], scale, c);
-            if (bold || (flags & F_BOLD)) glyph(x + 1, py, w[i], scale, c);
+            if (b) glyph(x + 1, py, w[i], scale, c);
         }
         x += gw;
     }
+    x -= shift;
     space = 0;
 }
 /* prints the [n] mark of the next element; returns n, or -1 when full */
@@ -455,19 +1125,21 @@ static void input(const char *t, uint32_t text)
         if (value[len] < 32 || value[len] >= 127) value[len] = '?';
     if (is_button_input(t)) {
         if (js_clickable(t) || submits(t))
-            number(t, color[A], 1);
-        word("[", 1, 1, text);
-        word(value, len, 1, text);
-        word("]", 1, 1, text);
+            number(t, color[A], 16);
+        word("[", 1, 16, text);
+        word(value, len, 16, text);
+        word("]", 1, 16, text);
         space = 1;
         return;
     }
     if (type_is(t, "password"))
         for (i = 0; i < len; ++i) value[i] = '*';
-    n = number(t, color[A], 1);
+    n = number(t, color[A], 16);
     x += ui_regular_width[0];
     if (x + FIELD_W > right) { x = LEFT; y += line_h; }
     py = y - scroll;
+    int shift = aligned(x + FIELD_W, 0);
+    x += shift;
     box(x, py - 2, FIELD_W, UI_FONT_HEIGHT + 4, n >= 0 && n == editing);
     if (visible(py)) {
         /* show the end of a long value */
@@ -475,11 +1147,11 @@ static void input(const char *t, uint32_t text)
              width + ui_regular_width[value[first - 1] - 32] < FIELD_W - 24; --first)
             width += ui_regular_width[value[first - 1] - 32];
         for (i = first, width = x + 6; i < len; ++i)
-            width += glyph(width, py, value[i], 1, ink);
+            width += glyph(width, py, value[i], 16, ink);
         if (n >= 0 && n == editing)
-            glyph(width, py, '_', 1, color[A]);
+            glyph(width, py, '_', 16, color[A]);
     }
-    x += FIELD_W;
+    x += FIELD_W - shift;
     space = 1;
 }
 /* <textarea>: a box showing the last lines of its text */
@@ -487,7 +1159,7 @@ static void textarea(const char *t)
 {
     static char value[VALUE_MAX];
     char rows_attr[8];
-    int width = (int)framebuffer_get_width() - MARGIN - LEFT, rows = 3;
+    int width = edge - LEFT, rows = 3;
     int pass, i, n, line = 0, lines = 1, w, py;
 
     if (html_attr(t, "rows", rows_attr, sizeof(rows_attr)) && rows_attr[0] >= '1' &&
@@ -496,7 +1168,7 @@ static void textarea(const char *t)
     if (width > 480) width = 480;
     js_field(t, value, sizeof(value));
     newline(4);
-    n = number(t, color[A], 1);
+    n = number(t, color[A], 16);
     y += line_h;
     x = LEFT;
     space = 0;
@@ -516,7 +1188,7 @@ static void textarea(const char *t)
             }
             if (pass && line >= lines - rows && visible(py + (line - (lines > rows ? lines - rows : 0)) * 18))
                 w += glyph(w, py + (line - (lines > rows ? lines - rows : 0)) * 18, c,
-                           1, framebuffer_rgb(20, 20, 25));
+                           16, framebuffer_rgb(20, 20, 25));
             else
                 w += ui_regular_width[c - 32];
         }
@@ -524,7 +1196,7 @@ static void textarea(const char *t)
     }
     line = lines > rows ? rows - 1 : lines - 1;
     if (n >= 0 && n == editing && visible(py + line * 18))
-        glyph(w, py + line * 18, '_', 1, color[A]);
+        glyph(w, py + line * 18, '_', 16, color[A]);
     y += rows * 18 + 10;
 }
 static void read_href(const char *t, char *out)
@@ -582,12 +1254,16 @@ static void free_images(void)
 /* draws on its own line, shrunk to fit the width, blended over the background */
 static void picture(const image_t *im)
 {
-    uint32_t maxw = framebuffer_get_width() - MARGIN - LEFT;
+    uint32_t maxw = edge - LEFT;
     uint32_t dw = im->w < maxw ? im->w : maxw;
     uint32_t dh = im->h * dw / im->w, dx, dy;
     int sh = (int)framebuffer_get_height();
+    uint32_t under = behind(sdepth);
 
     newline(4);
+    int a = current_align();
+    uint32_t left = LEFT + (a == ALIGN_CENTER ? (maxw - dw) / 2 :
+                            a == ALIGN_RIGHT ? maxw - dw : 0);
     for (dy = 0; dy < dh; ++dy) {
         int py = y - scroll + (int)dy;
         if (py < TOP || py >= sh) continue;
@@ -596,10 +1272,10 @@ static void picture(const image_t *im)
                 ((dy * im->h / dh) * im->w + dx * im->w / dw) * 4;
             uint32_t a = s[3];
             /* back is a packed colour: assumes 8 bits per channel, XRGB */
-            uint32_t r = (s[0] * a + ((back >> 16) & 255) * (255 - a)) / 255;
-            uint32_t g = (s[1] * a + ((back >> 8) & 255) * (255 - a)) / 255;
-            uint32_t b = (s[2] * a + (back & 255) * (255 - a)) / 255;
-            framebuffer_put_pixel(LEFT + dx, py, framebuffer_rgb(r, g, b));
+            uint32_t r = (s[0] * a + ((under >> 16) & 255) * (255 - a)) / 255;
+            uint32_t g = (s[1] * a + ((under >> 8) & 255) * (255 - a)) / 255;
+            uint32_t b = (s[2] * a + (under & 255) * (255 - a)) / 255;
+            framebuffer_put_pixel(left + dx, py, framebuffer_rgb(r, g, b));
         }
     }
     y += (int)dh + 4;
@@ -633,7 +1309,7 @@ static void end_row(void)
     if (!col) return;
     col = 0;
     indent = base;
-    edge = (int)framebuffer_get_width() - MARGIN;
+    edge = table_edge;
     y = row_bottom + 4;
     x = LEFT; space = 0;
     py = y - scroll - 3;
@@ -643,7 +1319,7 @@ static void end_row(void)
 }
 static void begin_cell(int head)
 {
-    int width = ((int)framebuffer_get_width() - MARGIN - MARGIN - base) / cols;
+    int width = (table_edge - MARGIN - base) / cols;
     end_cell();
     if (!col) row_top = row_bottom = y;
     if (col >= cols) return;
@@ -653,6 +1329,11 @@ static void begin_cell(int head)
     y = row_top; x = LEFT; space = 0;
     cell = head ? 2 : 1;
     if (head) bold++;
+}
+/* is this side of the element just opened set by CSS? */
+static int css_set(int side)
+{
+    return sdepth && HAS(stack[sdepth - 1].st.set, side);
 }
 static void render(const char *s)
 {
@@ -665,6 +1346,8 @@ static void render(const char *s)
     cols = col = cell = 0;
     edge = (int)framebuffer_get_width() - MARGIN;
     x = MARGIN; y = TOP + 12; line_h = 24; nlinks = 0; space = 0; sdepth = 0; nchain = 0;
+    below = closed = dd = first_line = nboxes = 0;
+    mark_y = -1;
     for (p = s; *p; ++p) {
         unsigned char c = *p;
         if (c == '<' || c == ' ' || c == '\n' || c == '\r' || c == '\t') {
@@ -701,6 +1384,7 @@ static void render(const char *s)
         }
         ++p;                                         /* inside a tag */
         int gap = 0, closing = *p == '/', was = sdepth;
+        closed = closed_display = below = 0;
         if (closing) { close_tag(p + 1); leave(p + 1); }
         else if (*p != '!' && !is_tag(p, "script") && !is_tag(p, "style") && !is_tag(p, "title"))
             gap = open_tag(p - 1);
@@ -723,14 +1407,18 @@ static void render(const char *s)
             im = src[0] ? get_image(src) : 0;
             if (im) picture(im);
             else { word("[img]", 5, size(scale), ink(st, 0)); space = 1; }
-        } else if (is_tag(p, "h1")) { newline(16); st = H1; scale = 2; line_h = 42; }
-        else if (is_tag(p, "h2") || is_tag(p, "h3")) { newline(12); st = H2; line_h = 28; }
+        } else if (is_tag(p, "h1")) { newline(css_set(TOP_SIDE) ? 0 : 16); st = H1; scale = 2; line_h = 42; }
+        else if (is_tag(p, "h2") || is_tag(p, "h3")) { newline(css_set(TOP_SIDE) ? 0 : 12); st = H2; line_h = 28; }
         else if (is_tag(p, "/h1") || is_tag(p, "/h2") || is_tag(p, "/h3")) {
-            newline(8); st = BODY; scale = 1; line_h = 24;
-        } else if (is_tag(p, "p")) { newline(10); st = P; }
-        else if (is_tag(p, "/p")) { newline(6); st = BODY; }
+            newline(HAS(closed, BOTTOM_SIDE) ? 0 : 8); st = BODY; scale = 1; line_h = 24;
+        } else if (is_tag(p, "p")) { newline(css_set(TOP_SIDE) ? 0 : 10); st = P; }
+        else if (is_tag(p, "/p")) { newline(HAS(closed, BOTTOM_SIDE) ? 0 : 6); st = BODY; }
         else if (is_tag(p, "br")) { if (x == LEFT) y += line_h; else newline(0); }
-        else if (is_tag(p, "div") || is_tag(p, "/div")) newline(0);
+        else if (is_tag(p, "div") || is_tag(p, "/div")) {
+            int display = closing ? closed_display :
+                          sdepth > was ? stack[sdepth - 1].st.display : 0;
+            if (display != 2) newline(0);
+        }
         else if (is_tag(p, "ul") || is_tag(p, "ol")) {
             newline(2);
             if (depth < LISTS) {
@@ -761,19 +1449,19 @@ static void render(const char *s)
             while (*p && !starts(p, "</textarea")) ++p;
         } else if (*p != '/' && (js_clickable(p - 1) ||
                                  (is_tag(p, "button") && submits(p - 1)))) {
-            number(p - 1, color[A], scale);
+            number(p - 1, color[A], size(scale));
             if (is_tag(p, "a")) in_a = 1;
         } else if (is_tag(p, "a")) {
             static char href[256];
             read_href(p, href);
-            if (href[0] && number(p - 1, color[A], scale) >= 0) {
+            if (href[0] && number(p - 1, color[A], size(scale)) >= 0) {
                 space = 0;
                 in_a = 1;
             }
         } else if (is_tag(p, "/a")) in_a = 0;
         else if (is_tag(p, "table")) {
             end_row(); newline(8);
-            cols = columns(p); base = indent;
+            cols = columns(p); base = indent; table_edge = edge;
         } else if (is_tag(p, "/table")) {
             end_row(); cols = 0; newline(8);
         } else if (cols && (is_tag(p, "tr") || is_tag(p, "/tr"))) end_row();
@@ -796,8 +1484,28 @@ static void render(const char *s)
         else if (is_tag(p, "/b") || is_tag(p, "/strong")) { if (bold) bold--; }
         else if (is_tag(p, "u")) under = 1;
         else if (is_tag(p, "/u")) under = 0;
-        else if (is_tag(p, "s")) strike = 1;
-        else if (is_tag(p, "/s")) strike = 0;
+        else if (is_tag(p, "s") || is_tag(p, "del") || is_tag(p, "strike")) strike = 1;
+        else if (is_tag(p, "/s") || is_tag(p, "/del") || is_tag(p, "/strike")) strike = 0;
+        else if (is_tag(p, "ins")) under = 1;
+        else if (is_tag(p, "/ins")) under = 0;
+        else if (is_tag(p, "dl") || is_tag(p, "/dl") || is_tag(p, "dt") ||
+                 is_tag(p, "dd") || is_tag(p, "/dd")) {
+            /* </dd> is often left out: the next dt, dd or </dl> ends it */
+            newline(is_tag(p, "dl") || is_tag(p, "/dl") ? 8 : 2);
+            if (dd) { indent = indent > INDENT ? indent - INDENT : 0; dd = 0; }
+            if (is_tag(p, "dd")) { indent += INDENT; dd = 1; }
+            x = LEFT;
+        } else if (is_tag(p, "figure")) {
+            newline(css_set(TOP_SIDE) ? 0 : 6);
+            if (!css_set(LEFT_SIDE)) indent += INDENT;
+            x = LEFT;
+        }
+        else if (is_tag(p, "/figure")) {
+            newline(HAS(closed, BOTTOM_SIDE) ? 0 : 6);
+            if (!HAS(closed, LEFT_SIDE) && indent >= INDENT) indent -= INDENT;
+            x = LEFT;
+        } else if (is_tag(p, "figcaption") || is_tag(p, "/figcaption") ||
+                   is_tag(p, "aside") || is_tag(p, "/aside")) newline(4);
         else if (is_tag(p, "mark")) mark = 1;
         else if (is_tag(p, "/mark")) mark = 0;
         else if (is_tag(p, "h4") || is_tag(p, "h5") || is_tag(p, "h6")) {
@@ -810,12 +1518,16 @@ static void render(const char *s)
             hy = y - scroll;
             if (hy >= TOP && hy + 2 < (int)framebuffer_get_height())
                 framebuffer_fill_rect(LEFT, hy,
-                    (int)framebuffer_get_width() - MARGIN - LEFT, 2, color[BODY]);
+                    edge - LEFT, 2, color[BODY]);
             y += 10;
         } else if (is_tag(p, "blockquote")) {
-            newline(6); indent += INDENT; x = LEFT;
+            newline(css_set(TOP_SIDE) ? 0 : 6);
+            if (!css_set(LEFT_SIDE)) indent += INDENT;
+            x = LEFT;
         } else if (is_tag(p, "/blockquote")) {
-            newline(6); if (indent) indent -= INDENT; x = LEFT;
+            newline(HAS(closed, BOTTOM_SIDE) ? 0 : 6);
+            if (!HAS(closed, LEFT_SIDE) && indent >= INDENT) indent -= INDENT;
+            x = LEFT;
         } else if (is_tag(p, "header") || is_tag(p, "/header") ||
                    is_tag(p, "footer") || is_tag(p, "/footer") ||
                    is_tag(p, "nav") || is_tag(p, "/nav") ||
@@ -823,20 +1535,51 @@ static void render(const char *s)
                    is_tag(p, "article") || is_tag(p, "/article") ||
                    is_tag(p, "main") || is_tag(p, "/main"))
             newline(4);
-        if (gap) newline(gap);
-        if (size(scale) == 2) line_h = 42;
-        else if (closing && sdepth < was && line_h == 42) { newline(0); line_h = 24; }
+        if (below) vmargin(below);
+        if (gap) vmargin(gap);
+        if (!closing && sdepth > was) begin_box();
+        int lh = sdepth ? stack[sdepth - 1].st.lh : 0;
+        if (lh && lh != LH_NORMAL) {
+            line_h = lh > 0 ? lh : size(scale) * -lh / 100;
+            line_h = line_h < 8 ? 8 : line_h > 200 ? 200 : line_h;
+        } else if (size(scale) > 18 || (sdepth && stack[sdepth - 1].st.scale))
+            line_h = size(scale) > 18 ? size(scale) * 21 / 16 : size(scale) * 3 / 2;
+        else if (closing && sdepth < was && line_h != 24 && st != H2) {
+            if (line_h >= 32) newline(0);
+            line_h = 24;
+        }
         p = html_tag_end(p);
         if (!*p) break;
     }
     if (len) word(w, len, size(scale), ink(st, in_a));
+    while (sdepth) pop();
+}
+static void layout(const char *html)
+{
+    const char *p;
+    nlines = 0;
+    for (p = html; *p; ++p)             /* measure only if something aligns */
+        if (starts(p, "text-align") || starts(p, "<center") || starts(p, "align=") ||
+            starts(p, "background") || starts(p, "border")) {
+            int keep = scroll;
+            measuring = 1;
+            scroll = 1 << 24;           /* everything is off the screen */
+            render(html);
+            scroll = keep;
+            measuring = 0;
+            /* the measuring pass may have found the colour of <body> */
+            framebuffer_fill_rect(0, 0, framebuffer_get_width(),
+                                  framebuffer_get_height(), back);
+            break;
+        }
+    render(html);
 }
 static void draw(const char *html, const char *url)
 {
     uint32_t w = framebuffer_get_width();
     char go[] = "open number: _   Enter: ok";
     framebuffer_fill_rect(0, 0, w, framebuffer_get_height(), back);
-    render(html);
+    layout(html);
     framebuffer_fill_rect(0, 0, w, TOP, framebuffer_rgb(45, 30, 80));
     label(16, url, framebuffer_rgb(255, 255, 255));
     if (pending) go[13] = (char)('0' + pending);
@@ -863,14 +1606,10 @@ static char wait_key(const char *html, const char *url, const char *field_id)
         __asm__ volatile("hlt");            /* wake on the next interrupt */
     }
 }
-/* turns a link or form address into what the shell expects */
+/* hands a link or form address to the shell, which resolves it */
 static int go_to(const char *href, char *link)
 {
-    const char *c;
     int i = 0;
-    /* a relative link stays on this host (resolved from its root) */
-    for (c = href; *c && !starts(c, "://"); ++c) ;
-    if (!*c && href[0] != '/') link[i++] = '/';
     while (*href && i < 255) link[i++] = *href++;
     link[i] = '\0';
     js_close();
@@ -949,7 +1688,7 @@ static int activate(const char *html, const char *url, int n, char *link)
         draw(html, url);
         return 0;
     }
-    return href[0] ? go_to(href, link) : 0;
+    return href[0] && href[0] != '#' ? go_to(href, link) : 0;
 }
 int web_view(const char *html, const char *url, char *link)
 {

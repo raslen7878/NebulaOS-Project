@@ -11,4 +11,7 @@ int web_load_image(const char *src, image_t *img);
 
 int web_view(const char *html, const char *url, char *link);
 
+/* fetches a <script src>; its length, or -1. Provided by the shell. */
+int web_load_script(const char *src, const char **text);
+
 #endif

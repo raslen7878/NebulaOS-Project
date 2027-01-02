@@ -23,4 +23,6 @@ void print_field(const char *name, uint64_t v);     /* "  name 0x..." */
 void interrupts_init(void);     /* GDT with TSS, IDT, PIC, 100 Hz timer */
 uint64_t timer_ticks(void);
 
+int memory_test(void);          /* 1 if all checks pass */
+
 #endif

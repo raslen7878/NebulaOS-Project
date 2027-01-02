@@ -9,7 +9,6 @@
 #define TOP    48
 #define ITEMS  99
 enum { BODY, H1, H2, P, A, STYLES };
-static const char *const names[STYLES] = { "body", "h1", "h2", "p", "a" };
 static uint32_t color[STYLES], back;
 static const char *items[ITEMS];    /* the tag of each numbered element */
 static int nlinks, x, y, line_h, scroll, space;
@@ -52,6 +51,12 @@ static int hex(char c)
     c = low(c);
     return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
 }
+#define NO_COLOR 0x01000000u
+struct style { uint32_t color; uint8_t scale, gap; };   /* 0 = not set */
+static struct { char sel[24]; struct style st; } rules[48];
+static struct { char tag[10]; struct style st; int same; } stack[16];
+static int nrules, sdepth;
+
 static void parse_color(const char *s, uint32_t *out)
 {
     static const struct { const char *n; uint8_t r, g, b; } known[] = {
@@ -71,29 +76,161 @@ static void parse_color(const char *s, uint32_t *out)
         if (starts(s, known[i].n))
             *out = framebuffer_rgb(known[i].r, known[i].g, known[i].b);
 }
-/* only "tag { color: ..; background: .. }" rules are understood */
+static const char *blank(const char *s)
+{
+    for (;;) {
+        while (*s == ' ' || *s == '\n' || *s == '\r' || *s == '\t') ++s;
+        if (s[0] != '/' || s[1] != '*') return s;
+        for (s += 2; *s && !(s[0] == '*' && s[1] == '/'); ++s) ;
+        if (*s) s += 2;
+    }
+}
+static int pixels(const char *s)
+{
+    int v = 0;
+    for (s = blank(s); *s >= '0' && *s <= '9' && v < 1000; ++s) v = v * 10 + *s - '0';
+    return v;
+}
+/* "name: value; ..." up to one of the characters that end the block */
+static void declarations(const char *s, char end, struct style *st)
+{
+    while (*s && *s != end && *s != '<') {
+        s = blank(s);
+        if (starts(s, "color:")) parse_color(s + 6, &st->color);
+        else if (starts(s, "background:")) parse_color(s + 11, &back);
+        else if (starts(s, "background-color:")) parse_color(s + 17, &back);
+        else if (starts(s, "font-size:")) st->scale = pixels(s + 10) >= 20 ? 2 : 1;
+        else if (starts(s, "margin:") || starts(s, "margin-top:")) {
+            int v = pixels(s + (low(s[6]) == ':' ? 7 : 11));
+            st->gap = v > 64 ? 64 : v;
+        }
+        while (*s && *s != ';' && *s != end && *s != '<') ++s;
+        if (*s == ';') ++s;
+    }
+}
+/* selectors: tag, .class, #id and lists of them; anything else is ignored.
+ * A background colour is only meant for the page, so only body may set it. */
 static void parse_css(const char *s)
 {
-    int i, st;
-    while (*s && !starts(s, "</style")) {
-        st = -1;
-        for (i = 0; i < STYLES; ++i) {
-            const char *n = names[i], *p = s;
-            while (*n && low(*p) == *n) { ++p; ++n; }
-            while (*p == ' ') ++p;
-            if (!*n && *p == '{') st = i;
-        }
-        if (st < 0) { ++s; continue; }
-        while (*s && *s != '{') ++s;
-        while (*s && *s != '}') {
+    while (*(s = blank(s)) && !starts(s, "</style")) {
+        const char *sel = s, *body;
+        int level = 0;
+        while (*s && *s != '{' && *s != '<') ++s;
+        if (*s != '{') return;
+        body = s + 1;
+        do {                                    /* also skips @media {{}} */
+            if (*s == '{') ++level;
+            else if (*s == '}') --level;
             ++s;
-            while (*s == ' ' || *s == '\n' || *s == '\r') ++s;
-            if (starts(s, "color:")) parse_color(s + 6, &color[st]);
-            if (starts(s, "background:")) parse_color(s + 11, &back);
-            if (starts(s, "background-color:")) parse_color(s + 17, &back);
-            while (*s && *s != ';' && *s != '}') ++s;
+        } while (*s && level);
+        if (*sel == '@') continue;
+        while (sel < body - 1) {
+            char name[24];
+            int n = 0, simple = 1;
+            uint32_t keep = back;
+            struct style st = { NO_COLOR, 0, 0 };
+            sel = blank(sel);
+            while (sel < body - 1 && *sel != ',') {
+                if (*sel == ' ' || *sel == '\n') {
+                    sel = blank(sel);
+                    if (*sel != ',' && *sel != '{') simple = 0;
+                    continue;
+                }
+                if (*sel == ':' || *sel == '>' || *sel == '[' || (n && (*sel == '.' || *sel == '#')))
+                    simple = 0;
+                if (n < 23) name[n++] = low(*sel);
+                ++sel;
+            }
+            if (*sel == ',') ++sel;
+            name[n] = '\0';
+            if (!simple || !n || nrules == 48) continue;
+            declarations(body, '}', &st);
+            if (!(n == 4 && starts(name, "body"))) back = keep;
+            for (n = 0; n < 24; ++n) rules[nrules].sel[n] = name[n];
+            rules[nrules++].st = st;
         }
     }
+}
+static void merge(struct style *to, const struct style *from)
+{
+    if (from->color != NO_COLOR) to->color = from->color;
+    if (from->scale) to->scale = from->scale;
+    if (from->gap) to->gap = from->gap;
+}
+/* does rule selector `sel` name this tag, one of its classes or its id? */
+static int matches(const char *sel, const char *tag, const char *classes, const char *id)
+{
+    const char *want = sel + (*sel == '.' || *sel == '#'), *have;
+    have = *sel == '.' ? classes : *sel == '#' ? id : tag;
+    while (*have) {
+        const char *w = want;
+        while (*w && low(*have) == *w) { ++w; ++have; }
+        if (!*w && (!*have || *have == ' ')) return 1;
+        while (*have && *have != ' ') ++have;
+        while (*have == ' ') ++have;
+    }
+    return 0;
+}
+/* the style of an opening tag (t points at '<'); returns its gap */
+static int open_tag(const char *t)
+{
+    char tag[10], classes[96], id[32], inline_css[160];
+    struct style st = { NO_COLOR, 0, 0 }, own = { NO_COLOR, 0, 0 };
+    uint32_t keep = back;
+    int n = 0, i, pass;
+
+    for (++t; n < 9 && ((low(*t) >= 'a' && low(*t) <= 'z') || (n && *t >= '0' && *t <= '9')); ++t)
+        tag[n++] = low(*t);
+    tag[n] = '\0';
+    while (*t != '<') --t;
+    if (!n || is_tag(t + 1, "br") || is_tag(t + 1, "hr") || is_tag(t + 1, "img") ||
+        is_tag(t + 1, "input") || is_tag(t + 1, "meta") || is_tag(t + 1, "link"))
+        return 0;
+    html_attr(t, "class", classes, sizeof(classes));
+    html_attr(t, "id", id, sizeof(id));
+    html_attr(t, "style", inline_css, sizeof(inline_css));
+    for (pass = 0; pass < 3; ++pass)            /* tag, then class, then id */
+        for (i = 0; i < nrules; ++i)
+            if ((rules[i].sel[0] == '.' ? 1 : rules[i].sel[0] == '#' ? 2 : 0) == pass &&
+                matches(rules[i].sel, tag, classes, id))
+                merge(&own, &rules[i].st);
+    declarations(inline_css, '\0', &own);
+    back = keep;
+
+    /* a new <p> or <li> ends the one before it */
+    if (sdepth && (tag[0] == 'p' || (tag[0] == 'l' && tag[1] == 'i')) &&
+        matches(stack[sdepth - 1].tag, tag, "", ""))
+        --sdepth;
+    if (own.color == NO_COLOR && !own.scale && !own.gap) {
+        if (sdepth && matches(stack[sdepth - 1].tag, tag, "", ""))
+            ++stack[sdepth - 1].same;            /* its end tag is not ours */
+        return 0;
+    }
+    if (sdepth == 16) return own.gap;
+    if (sdepth) { st = stack[sdepth - 1].st; st.gap = 0; }
+    merge(&st, &own);
+    for (i = 0; i <= n; ++i) stack[sdepth].tag[i] = tag[i];
+    stack[sdepth].st = st;
+    stack[sdepth++].same = 0;
+    return own.gap;
+}
+/* t points at the name after "</" */
+static void close_tag(const char *t)
+{
+    if (!sdepth || !is_tag(t, stack[sdepth - 1].tag)) return;
+    if (stack[sdepth - 1].same) --stack[sdepth - 1].same;
+    else --sdepth;
+}
+static uint32_t ink(int st, int in_a)
+{
+    if (sdepth && stack[sdepth - 1].st.color != NO_COLOR &&
+        (!in_a || (stack[sdepth - 1].tag[0] == 'a' && !stack[sdepth - 1].tag[1])))
+        return stack[sdepth - 1].st.color;
+    return color[in_a ? A : st];
+}
+static int size(int scale)
+{
+    return sdepth && stack[sdepth - 1].st.scale ? stack[sdepth - 1].st.scale : scale;
 }
 static void newline(int gap)
 {
@@ -430,17 +567,17 @@ static void render(const char *s)
     pre = code = depth = 0;
     cols = col = cell = 0;
     edge = (int)framebuffer_get_width() - MARGIN;
-    x = MARGIN; y = TOP + 12; line_h = 24; nlinks = 0; space = 0;
+    x = MARGIN; y = TOP + 12; line_h = 24; nlinks = 0; space = 0; sdepth = 0;
     for (p = s; *p; ++p) {
         unsigned char c = *p;
         if (c == '<' || c == ' ' || c == '\n' || c == '\r' || c == '\t') {
-            if (len) word(w, len, scale, color[in_a ? A : st]);
+            if (len) word(w, len, size(scale), ink(st, in_a));
             len = 0;
             if (c != '<') {
                 if (!pre) space = 1;
                 else if (c == '\n') { x = LEFT; y += line_h; }
-                else if (c == ' ') word(" ", 1, scale, color[st]);
-                else if (c == '\t') word("    ", 4, scale, color[st]);
+                else if (c == ' ') word(" ", 1, size(scale), ink(st, 0));
+                else if (c == '\t') word("    ", 4, size(scale), ink(st, 0));
                 continue;
             }
         } else {
@@ -454,7 +591,7 @@ static void render(const char *s)
                 else if (starts(p, "&#39;"))  { c = '\''; p += 4; }
                 else if (starts(p, "&copy;")) {
                     if (len + 3 > (int)sizeof(w)) {
-                        word(w, len, scale, color[in_a ? A : st]);
+                        word(w, len, size(scale), ink(st, in_a));
                         len = 0;
                     }
                     w[len++] = '('; w[len++] = 'c'; c = ')'; p += 5;
@@ -462,10 +599,14 @@ static void render(const char *s)
             }
             if (c >= 0x80 && c < 0xC0) continue;     /* rest of a UTF-8 char */
             w[len++] = c >= 32 && c < 127 ? c : '?';
-            if (len == (int)sizeof(w)) { word(w, len, scale, color[in_a ? A : st]); len = 0; }
+            if (len == (int)sizeof(w)) { word(w, len, size(scale), ink(st, in_a)); len = 0; }
             continue;
         }
         ++p;                                         /* inside a tag */
+        int gap = 0, closing = *p == '/', was = sdepth;
+        if (closing) close_tag(p + 1);
+        else if (*p != '!' && !is_tag(p, "script") && !is_tag(p, "style") && !is_tag(p, "title"))
+            gap = open_tag(p - 1);
         if (starts(p, "!--")) {
             while (*p && !starts(p, "-->")) ++p;
             if (*p) p += 2;
@@ -479,7 +620,7 @@ static void render(const char *s)
             read_src(p, src);
             im = src[0] ? get_image(src) : 0;
             if (im) picture(im);
-            else { word("[img]", 5, scale, color[st]); space = 1; }
+            else { word("[img]", 5, size(scale), ink(st, 0)); space = 1; }
         } else if (is_tag(p, "h1")) { newline(16); st = H1; scale = 2; line_h = 42; }
         else if (is_tag(p, "h2") || is_tag(p, "h3")) { newline(12); st = H2; line_h = 28; }
         else if (is_tag(p, "/h1") || is_tag(p, "/h2") || is_tag(p, "/h3")) {
@@ -506,13 +647,13 @@ static void render(const char *s)
                 if (n >= 10) num[k++] = (char)('0' + n / 10 % 10);
                 num[k++] = (char)('0' + n % 10);
                 num[k++] = '.';
-                word(num, k, scale, color[st]);
+                word(num, k, size(scale), ink(st, 0));
                 count[depth - 1]++;
             } else
-                word("-", 1, scale, color[st]);
+                word("-", 1, size(scale), ink(st, 0));
             space = 1;
         }
-        else if (is_tag(p, "input")) input(p - 1, color[st]);
+        else if (is_tag(p, "input")) input(p - 1, ink(st, 0));
         else if (is_tag(p, "textarea")) {
             textarea(p - 1);
             while (*p && !starts(p, "</textarea")) ++p;
@@ -580,10 +721,13 @@ static void render(const char *s)
                    is_tag(p, "article") || is_tag(p, "/article") ||
                    is_tag(p, "main") || is_tag(p, "/main"))
             newline(4);
+        if (gap) newline(gap);
+        if (size(scale) == 2) line_h = 42;
+        else if (closing && sdepth < was && line_h == 42) { newline(0); line_h = 24; }
         p = html_tag_end(p);
         if (!*p) break;
     }
-    if (len) word(w, len, scale, color[in_a ? A : st]);
+    if (len) word(w, len, size(scale), ink(st, in_a));
 }
 static void draw(const char *html, const char *url)
 {
@@ -713,6 +857,7 @@ int web_view(const char *html, const char *url, char *link)
 
     html = js_open(html);                       /* run the scripts first */
     back = framebuffer_rgb(250, 250, 252);
+    nrules = 0;
     for (i = 0; i < STYLES; ++i) color[i] = framebuffer_rgb(35, 35, 40);
     color[A] = framebuffer_rgb(30, 70, 200);
     for (p = html; *p; ++p)

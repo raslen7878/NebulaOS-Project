@@ -1,6 +1,7 @@
 /* NebulaOS interactive shell: serial and keyboard console. */
 
 #include "../apps/web/web.h"
+#include "../apps/web/js.h"
 #include "../apps/web/tls.h"
 #include "../include/sysstat.h"
 #include "../include/shell.h"
@@ -910,6 +911,61 @@ int web_load_script(const char *src, const char **text)
     return len;
 }
 
+/* fetches up to four <link rel="stylesheet"> files and adds them to the page as
+ * <style> blocks, where the renderer already looks for CSS */
+static void add_stylesheets(char *page, int max, char *body, const char *host,
+                            const char *path, int secure)
+{
+    char rel[24], href[256], other[128], target[256];
+    const char *p, *s, *stop = body + strlen(body);
+    int used = (int)(stop - page), sheets = 0, n, i, tls, dir;
+    char *at, *css;
+
+    for (p = body; p < stop && sheets < 4; ++p) {
+        if (*p != '<' || (strncmp(p, "<link", 5) != 0 && strncmp(p, "<LINK", 5) != 0))
+            continue;
+        if (!html_attr(p, "rel", rel, sizeof(rel)) || strcmp(rel, "stylesheet") != 0 ||
+            !html_attr(p, "href", href, sizeof(href)))
+            continue;
+        s = href; tls = secure;
+        strncpy(other, host, sizeof(other) - 1u);
+        other[sizeof(other) - 1u] = '\0';
+        if (strncmp(s, "http://", 7) == 0) { s += 7; tls = 0; }
+        else if (strncmp(s, "https://", 8) == 0) { s += 8; tls = 1; }
+        else if (s[0] == '/' && s[1] == '/') s += 2;
+        if (s != href) {                        /* another host */
+            for (i = 0; s[i] && s[i] != '/' && i < 127; ++i) other[i] = s[i];
+            other[i] = '\0';
+            s += i;
+        }
+        for (dir = 0, i = 0; path[i] && path[i] != '?'; ++i)
+            if (path[i] == '/') dir = i + 1;
+        n = 0;
+        if (*s != '/') {                        /* relative to the page */
+            for (i = 0; i < dir && n < 254; ++i) target[n++] = path[i];
+            if (!n) target[n++] = '/';
+        }
+        while (*s && n < 255) target[n++] = *s++;
+        target[n] = '\0';
+
+        if (max - used < 4096) break;
+        at = page + used;
+        memcpy(at, "<style>", 7);
+        n = tls ? https_fetch(other, target, at + 7, max - used - 16)
+                : http_fetch(other, target, at + 7, max - used - 16);
+        ++sheets;
+        if (n < 13 || at[7 + 9] != '2') { *at = '\0'; continue; }
+        at[7 + n] = '\0';
+        for (css = at + 7; *css && strncmp(css, "\r\n\r\n", 4) != 0; ++css) ;
+        if (!*css) { *at = '\0'; continue; }
+        css += 4;
+        n = (int)strlen(css);
+        memmove(at + 7, css, (unsigned int)n);
+        memcpy(at + 7 + n, "</style>", 9);
+        used += 7 + n + 8;
+    }
+}
+
 /* web [host[/path]]: shows a page; without a host, a built in test page */
 static int cmd_web(int argc, char **argv)
 {
@@ -966,6 +1022,7 @@ static int cmd_web(int argc, char **argv)
             }
         }
         jumps = 0;
+        add_stylesheets(page, sizeof(page) - 1, body, host, url, secure);
         if (web_view(body, host, link) == 0) break;
         if (web_host[0]) {
             web_resolve(link, next, sizeof(next));

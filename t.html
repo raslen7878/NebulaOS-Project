@@ -1,10 +1,18 @@
-<style>
-  body { max-width: 600px; margin: 0 auto; background: #eef; }
-  .box { background: #fc6; border: 2px solid #840; padding: 12px; text-align: center; }
-  .t { font-size: 18px; line-height: 1.5; text-indent: 30px; }
-</style>
-<body>
-<div class="box">Hello NebulaOS</div>
-<p class="t">A long paragraph to check wrapping, line height and the indent of the first line only.</p>
-<table border="1" cellpadding="5"><tr><th>CPU<th>RAM</tr><tr><td>x86<td>512 MB</tr></table>
-</body>
+<h2>QuickJS test</h2>
+<p id="out">-</p>
+<input id="name" value="ali">
+<button id="b">go</button>
+<script>
+const out = document.getElementById('out');
+let n = 0;
+document.getElementById('b').addEventListener('click', () => {
+  n++;
+  out.textContent = `hello ${document.querySelector('#name').value} #${n}`;
+  console.log('click', n);
+});
+setTimeout(async () => {
+  await null;
+  out.textContent = 'async ok';
+  console.log('timer ok', 2n ** 64n);
+}, 500);
+</script>

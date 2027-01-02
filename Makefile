@@ -348,6 +348,19 @@ $(BUILD_DIR)/jslibc.o: apps/web/jslibc.c | $(BUILD_DIR)
 	$(CC) $(JS_CFLAGS) -fno-tree-loop-distribute-patterns -c $< -o $@
 $(BUILD_DIR)/jsmath.o: apps/web/jsmath.c | $(BUILD_DIR)
 	$(CC) $(JS_CFLAGS) -c $< -o $@
+# DOM (Lexbor): run scripts/get_lexbor.sh once before building
+LX_SRC := $(foreach m,core dom html tag ns,$(shell find third_party/lexbor/source/lexbor/$(m) -name '*.c' 2>/dev/null))
+LX_OBJS := $(patsubst third_party/lexbor/source/%.c,$(BUILD_DIR)/lx/%.o,$(LX_SRC))
+LX_CFLAGS = $(JS_CFLAGS) -Iapps/web/lxlibc -Ithird_party/lexbor/source -DLEXBOR_STATIC -w
+CORE_OBJS += $(BUILD_DIR)/dom.o $(LX_OBJS)
+
+$(BUILD_DIR)/lx/%.o: third_party/lexbor/source/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(LX_CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/dom.o: apps/web/dom.c apps/web/dom.h | $(BUILD_DIR)
+	$(CC) $(LX_CFLAGS) -c $< -o $@
+
 QJS_CFLAGS = $(filter-out -Iinclude,$(CFLAGS)) -nostdinc \
   -isystem $(shell $(CC) -print-file-name=include) -Iapps/web/qjslibc \
   -U__linux__ -U__linux -Ulinux -U__unix__ -U__unix -Uunix -U__gnu_linux__ \

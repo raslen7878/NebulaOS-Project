@@ -24,7 +24,7 @@ static unsigned char js_stack[STACK_MAX] __attribute__((aligned(16)));
 extern void js_on_stack(void (*fn)(void *), void *arg, void *stack_top);
 
 #define ID_MAX     64
-#define LISTEN_MAX 32
+#define LISTEN_MAX 128
 
 static char out[OUT_MAX];
 static unsigned int out_len, used, deadline;
@@ -510,6 +510,11 @@ static JSValue js_parent(JSContext *c, JSValueConst self, int argc, JSValueConst
 
 static int inner(const char *id, char **from, char **to)
 {
+    if (!strcmp(id, "__page")) {         /* a page without a <body> tag */
+        *from = out;
+        *to = out + out_len;
+        return 1;
+    }
     return inner_at(find_id(id), from, to);
 }
 
@@ -680,6 +685,105 @@ static JSValue js_log(JSContext *c, JSValueConst self, int argc, JSValueConst *a
 #define DONE(var) JS_FreeCString(c, var)
 #define NATIVE(name) static JSValue name(JSContext *c, JSValueConst self, int argc, JSValueConst *argv)
 
+/* the whole element at t: [t, *end) */
+static int outer_at(char *t, char **end)
+{
+    char *from, *to;
+    if (!inner_at(t, &from, &to))
+        return 0;
+    if (is_void(t))
+        to = from;
+    else if (*to && to[1] == '/') {       /* its own closing tag, not the parent's */
+        const char *a = t + 1, *b = to + 2;
+        while (!name_end(*a) && lower(*a) == lower(*b)) { ++a; ++b; }
+        if (name_end(*a) && name_end(*b)) {
+            to = (char *)html_tag_end(to);
+            if (*to) ++to;
+        }
+    }
+    *end = to;
+    return 1;
+}
+/* take(id): removes the element from the page and returns its HTML */
+NATIVE(js_take)
+{
+    char *t, *end;
+    JSValue r = JS_UNDEFINED;
+    STR(id, 0);
+    t = find_id(id);
+    DONE(id);
+    if (t && outer_at(t, &end)) {
+        r = JS_NewStringLen(c, t, end - t);
+        if (!JS_IsException(r))
+            splice(t, end, "", 0);
+    }
+    return r;
+}
+/* insert(id, html, where): 0 at the end of the element, 1 at its start,
+ * 2 before it. False if there is no such element. */
+NATIVE(js_insert)
+{
+    size_t len;
+    int where, ok = 1, found = 0;
+    char *from, *to, *at = 0;
+    if (JS_ToInt32(c, &where, argv[2]))
+        return JS_EXCEPTION;
+    STR(id, 0);
+    const char *html = JS_ToCStringLen(c, &len, argv[1]);
+    if (!html) {
+        DONE(id);
+        return JS_EXCEPTION;
+    }
+    if (where == 2)
+        at = find_id(id);
+    else if (inner(id, &from, &to))
+        at = where ? from : to;
+    if (at) {
+        found = 1;
+        ok = splice(at, at, html, len);
+    }
+    DONE(id);
+    DONE(html);
+    return ok ? JS_NewBool(c, found) : JS_ThrowRangeError(c, "page too large");
+}
+/* kids(id): the ids of the element's child elements */
+NATIVE(js_kids)
+{
+    static unsigned short child[256];
+    char *t, id[ID_MAX];
+    int i, me, n = 0;
+    STR(key, 0);
+    t = !strcmp(key, "__page") ? 0 : find_id(key);
+    DONE(key);
+    JSValue a = JS_NewArray(c);
+    if (!t)
+        return a;
+    build_nodes();
+    for (me = 0; me < nnodes && out + nodes[me].start != t; ++me) ;
+    for (i = me + 1; i < nnodes && n < 256; ++i)
+        if (nodes[i].parent == me)
+            child[n++] = (unsigned short)i;
+    /* last first: adding an id only moves the text after it */
+    while (n--) {
+        unsigned int at = nodes[child[n]].start;
+        ensure_id(out + at, id);
+        JS_SetPropertyUint32(c, a, n, JS_NewString(c, id));
+    }
+    return a;
+}
+NATIVE(js_tagname)
+{
+    char *t, name[16];
+    int n = 0;
+    STR(id, 0);
+    t = find_id(id);
+    DONE(id);
+    if (!t)
+        return JS_UNDEFINED;
+    while (n < 15 && !name_end(t[n + 1])) { name[n] = t[n + 1]; ++n; }
+    return JS_NewStringLen(c, name, n);
+}
+
 NATIVE(js_has)
 {
     STR(id, 0);
@@ -847,14 +951,16 @@ NATIVE(js_untimer)
 /* the part of the DOM that is easier to write in JavaScript */
 static const char prelude[] =
     "(function(g, has, get, set, listen, getattr, setattr, query,"
-    "          getvalue, setvalue, timer, untimer, parent) {"
+    "          getvalue, setvalue, timer, untimer, parent,"
+    "          take, insert, kids, tagname) {"
     "  var handlers = Object.create(null);"
     "  function El(key) { this.key = key; }"
     "  var P = El.prototype;"
     "  function prop(name, g2, s2) {"
     "    Object.defineProperty(P, name, { get: g2, set: s2 });"
     "  }"
-    "  function wrap(key) { return new El(key); }"
+    "  var cache = Object.create(null);"
+    "  function wrap(key) { return cache[key] || (cache[key] = new El(key)); }"
     "  function attribute(name, attr) {"
     "    prop(name, function() { var v = getattr(this.key, attr);"
     "                            return v === undefined ? '' : v; },"
@@ -877,7 +983,8 @@ static const char prelude[] =
     "  prop('value', function() { return getvalue(this.key); },"
     "       function(v) { setvalue(this.key, String(v)); });"
     "  attribute('className', 'class');"
-    "  prop('id', function() { return /^_nb/.test(this.key) ? '' : this.key; });"
+    "  prop('id', function() { return /^_nb/.test(this.key) ? '' : this.key; },"
+    "       function(v) { setattr(this.key, 'id', String(v)); });"
     "  prop('innerHTML', function() { return get(this.key); },"
     "       function(v) { set(this.key, String(v)); });"
     "  prop('textContent', function() {"
@@ -902,6 +1009,180 @@ static const char prelude[] =
     "  P.setAttribute = function(n, v) { setattr(this.key, String(n), String(v)); };"
     "  P.querySelectorAll = function(s) { return query(String(s), this.key).map(wrap); };"
     "  P.querySelector = function(s) { return this.querySelectorAll(s)[0] || null; };"
+    /* ---- elements made, moved and removed by scripts ---- */
+    "  var made = Object.create(null), nmade = 0;\n"
+    "  var VOID = /^(br|hr|img|input|meta|link)$/;\n"
+    "  var native = { get: get, set: set, getattr: getattr, setattr: setattr,\n"
+    "                 getvalue: getvalue, setvalue: setvalue, parent: parent };\n"
+    "  function esc(s) {\n"
+    "    return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;')\n"
+    "                    .replace(/>/g, '&gt;').replace(/\"/g, '&quot;'); }\n"
+    "  function unesc(s) {\n"
+    "    return s.replace(/&lt;/g, '<').replace(/&gt;/g, '>')\n"
+    "            .replace(/&quot;/g, '\"').replace(/&amp;/g, '&'); }\n"
+    "  function html(key) {\n"
+    "    var r = made[key];\n"
+    "    if (r.raw !== undefined) return r.raw;\n"
+    "    var s = '<' + r.tag + ' id=\"' + esc(key) + '\"';\n"
+    "    for (var n in r.attrs) s += ' ' + n + '=\"' + esc(r.attrs[n]) + '\"';\n"
+    "    if (VOID.test(r.tag)) return s + '>';\n"
+    "    return s + '>' + get(key) + '</' + r.tag + '>';\n"
+    "  }\n"
+    "  get = function(key) {\n"
+    "    var r = made[key];\n"
+    "    if (!r) return native.get(key);\n"
+    "    return (r.parts || []).map(function(p) {\n"
+    "      return typeof p === 'string' ? p : html(p.k); }).join('');\n"
+    "  };\n"
+    "  set = function(key, v) {\n"
+    "    var r = made[key];\n"
+    "    if (!r) return native.set(key, v);\n"
+    "    (r.parts || []).forEach(function(p) {\n"
+    "      if (typeof p !== 'string') made[p.k].parent = null; });\n"
+    "    r.parts = [String(v)];\n"
+    "  };\n"
+    "  getattr = function(key, n) {\n"
+    "    var r = made[key];\n"
+    "    if (!r) return native.getattr(key, n);\n"
+    "    return r.attrs && r.attrs[n.toLowerCase()];\n"
+    "  };\n"
+    "  setattr = function(key, n, v) {\n"
+    "    if (String(n).toLowerCase() === 'id') return rename(key, String(v));\n"
+    "    var r = made[key];\n"
+    "    if (!r) return native.setattr(key, n, v);\n"
+    "    if (!/^[A-Za-z_][\\w-]*$/.test(n)) throw new TypeError('bad attribute name');\n"
+    "    if (r.attrs) r.attrs[n.toLowerCase()] = String(v);\n"
+    "  };\n"
+    "  getvalue = function(key) {\n"
+    "    var r = made[key];\n"
+    "    if (!r) return native.getvalue(key);\n"
+    "    if (r.tag === 'textarea') return unesc(get(key));\n"
+    "    return (r.attrs && r.attrs.value) || '';\n"
+    "  };\n"
+    "  setvalue = function(key, v) {\n"
+    "    var r = made[key];\n"
+    "    if (!r) return native.setvalue(key, v);\n"
+    "    if (r.tag === 'textarea') set(key, esc(v));\n"
+    "    else if (r.attrs) r.attrs.value = v;\n"
+    "  };\n"
+    "  parent = function(key) {\n"
+    "    var r = made[key];\n"
+    "    if (!r) return native.parent(key);\n"
+    "    return r.parent === null ? undefined : r.parent;\n"
+    "  };\n"
+    "  function rename(key, id) {\n"
+    "    var el = wrap(key), r = made[key], h = handlers[key];\n"
+    "    if (!id || id === key) return;\n"
+    "    if (!r) native.setattr(key, 'id', id);\n"
+    "    else {\n"
+    "      made[id] = r; delete made[key];\n"
+    "      (r.parts || []).forEach(function(p) {\n"
+    "        if (typeof p !== 'string') made[p.k].parent = id; });\n"
+    "      if (r.parent !== null && made[r.parent])\n"
+    "        made[r.parent].parts.forEach(function(p) { if (p.k === key) p.k = id; });\n"
+    "    }\n"
+    "    delete cache[key]; cache[id] = el; el.key = id;\n"
+    "    if (h) {\n"
+    "      handlers[id] = h; delete handlers[key];\n"
+    "      if (h.click) { listen(key, false); listen(id, true); }\n"
+    "    }\n"
+    "  }\n"
+    "  function detach(key) {\n"
+    "    var r = made[key];\n"
+    "    if (!r) {\n"
+    "      var s = take(key);\n"
+    "      if (s !== undefined) made[key] = { raw: s, parent: null };\n"
+    "    } else if (r.parent !== null) {\n"
+    "      var p = made[r.parent];\n"
+    "      if (p) p.parts = p.parts.filter(function(x) { return x.k !== key; });\n"
+    "      r.parent = null;\n"
+    "    }\n"
+    "  }\n"
+    "  function forget(key) {\n"
+    "    var r = made[key];\n"
+    "    if (!r) return;\n"
+    "    (r.parts || []).forEach(function(p) { if (typeof p !== 'string') forget(p.k); });\n"
+    "    delete made[key];\n"
+    "  }\n"
+    "  function place(node, at, where) {\n"
+    "    var isEl = node instanceof El, s;\n"
+    "    if (isEl) {\n"
+    "      for (var a = at; a !== undefined; a = made[a] ? parent(a) : undefined)\n"
+    "        if (a === node.key) throw new Error('cannot put an element inside itself');\n"
+    "      if (where === 2 && at === node.key) return node;\n"
+    "      detach(node.key);\n"
+    "    }\n"
+    "    var into = where === 2 ? (made[at] ? made[at].parent : null) : at;\n"
+    "    if (into !== null && made[into]) {\n"
+    "      var parts = made[into].parts;\n"
+    "      if (!parts) return node;\n"
+    "      var item = isEl ? { k: node.key } : esc(node.data);\n"
+    "      var i = where === 1 ? 0 : parts.length;\n"
+    "      if (where === 2)\n"
+    "        for (i = 0; i < parts.length && parts[i].k !== at; ++i) ;\n"
+    "      parts.splice(i, 0, item);\n"
+    "      if (isEl) made[node.key].parent = into;\n"
+    "    } else {\n"
+    "      s = isEl ? (made[node.key] ? html(node.key) : '') : esc(node.data);\n"
+    "      if (insert(at, s, where) && isEl) forget(node.key);\n"
+    "    }\n"
+    "    return node;\n"
+    "  }\n"
+    "  function Text(data) { this.data = String(data); }\n"
+    "  ['textContent', 'nodeValue'].forEach(function(n) {\n"
+    "    Object.defineProperty(Text.prototype, n, {\n"
+    "      get: function() { return this.data; },\n"
+    "      set: function(v) { this.data = String(v); } }); });\n"
+    "  function node(x) { return x instanceof El || x instanceof Text ? x : new Text(x); }\n"
+    "  P.appendChild = function(c) { return place(c, this.key, 0); };\n"
+    "  P.append = function() {\n"
+    "    for (var i = 0; i < arguments.length; ++i) place(node(arguments[i]), this.key, 0); };\n"
+    "  P.prepend = function() {\n"
+    "    for (var i = arguments.length - 1; i >= 0; --i)\n"
+    "      place(node(arguments[i]), this.key, 1); };\n"
+    "  P.insertBefore = function(c, ref) {\n"
+    "    return ref ? place(c, ref.key, 2) : place(c, this.key, 0); };\n"
+    "  P.remove = function() { detach(this.key); };\n"
+    "  P.removeChild = function(c) { detach(c.key); return c; };\n"
+    "  prop('children', function() {\n"
+    "    var r = made[this.key];\n"
+    "    if (!r) return kids(this.key).map(wrap);\n"
+    "    return (r.parts || []).filter(function(p) { return typeof p !== 'string'; })\n"
+    "                          .map(function(p) { return wrap(p.k); });\n"
+    "  });\n"
+    "  prop('firstElementChild', function() { return this.children[0] || null; });\n"
+    "  prop('tagName', function() {\n"
+    "    var r = made[this.key], t = r ? r.tag : this.key === '__page' ? 'body' : tagname(this.key);\n"
+    "    return t ? t.toUpperCase() : ''; });\n"
+    "  prop('classList', function() {\n"
+    "    var el = this;\n"
+    "    function list() { return el.className.split(/\\s+/).filter(Boolean); }\n"
+    "    function save(a) { el.className = a.join(' '); }\n"
+    "    var c = {\n"
+    "      contains: function(n) { return list().indexOf(String(n)) >= 0; },\n"
+    "      add: function() {\n"
+    "        var a = list();\n"
+    "        for (var i = 0; i < arguments.length; ++i)\n"
+    "          if (a.indexOf(String(arguments[i])) < 0) a.push(String(arguments[i]));\n"
+    "        save(a); },\n"
+    "      remove: function() {\n"
+    "        var drop = Array.prototype.map.call(arguments, String);\n"
+    "        save(list().filter(function(n) { return drop.indexOf(n) < 0; })); },\n"
+    "      toggle: function(n, force) {\n"
+    "        var on = force === undefined ? !c.contains(n) : !!force;\n"
+    "        if (on) c.add(n); else c.remove(n);\n"
+    "        return on; } };\n"
+    "    return c; });\n"
+    "  document.createElement = function(tag) {\n"
+    "    tag = String(tag).toLowerCase();\n"
+    "    if (!/^[a-z][a-z0-9-]*$/.test(tag)) throw new Error('bad tag name');\n"
+    "    var key = '_nbc' + (++nmade);\n"
+    "    made[key] = { tag: tag, attrs: {}, parts: [], parent: null };\n"
+    "    return wrap(key);\n"
+    "  };\n"
+    "  document.createTextNode = function(s) { return new Text(s); };\n"
+    "  Object.defineProperty(document, 'body', { get: function() {\n"
+    "    return wrap(query('body', null)[0] || '__page'); } });\n"
     "  g.window = g.self = g;"
     "  g.navigator = { userAgent: 'NebulaOS', language: 'en' };"
     "  g.location = { href: '', hostname: '', pathname: '/', search: '', protocol: 'https:' };"
@@ -1033,23 +1314,24 @@ static void boot(void)
     static JSCFunction *const natives[] = { js_has, js_get, js_set, js_listen,
                                             js_getattr, js_setattr, js_query,
                                             js_getvalue, js_setvalue,
-                                            js_timer, js_untimer, js_parent };
-    static const int nargs[] = { 1, 1, 2, 2, 2, 3, 2, 1, 2, 2, 1, 1 };
-    JSValue global = JS_GetGlobalObject(ctx), args[13], fn;
+                                            js_timer, js_untimer, js_parent,
+                                            js_take, js_insert, js_kids, js_tagname };
+    static const int nargs[] = { 1, 1, 2, 2, 2, 3, 2, 1, 2, 2, 1, 1, 1, 3, 1, 1 };
+    JSValue global = JS_GetGlobalObject(ctx), args[17], fn;
     int i;
 
     add_object(global, "document", "write", js_write);
     add_object(global, "console", "log", js_log);
     fn = JS_Eval(ctx, prelude, sizeof(prelude) - 1, "prelude", JS_EVAL_TYPE_GLOBAL);
     args[0] = global;
-    for (i = 0; i < 12; ++i)
+    for (i = 0; i < 16; ++i)
         args[i + 1] = JS_NewCFunction(ctx, natives[i], "native", nargs[i]);
     if (!JS_IsException(fn))
-        check(JS_Call(ctx, fn, JS_UNDEFINED, 13, args));
+        check(JS_Call(ctx, fn, JS_UNDEFINED, 17, args));
     else
         report_exception();
     JS_FreeValue(ctx, fn);
-    for (i = 0; i < 13; ++i)
+    for (i = 0; i < 17; ++i)
         JS_FreeValue(ctx, args[i]);
 }
 

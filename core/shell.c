@@ -1,6 +1,7 @@
 /* NebulaOS interactive shell: serial and keyboard console. */
 
 #include "../apps/web/web.h"
+#include "../apps/web/dom.h"
 #include "../apps/web/js.h"
 #include "../apps/web/tls.h"
 #include "../include/sysstat.h"
@@ -966,6 +967,36 @@ static void add_stylesheets(char *page, int max, char *body, const char *host,
     }
 }
 
+static void dom_line(const char *line)
+{
+    vgacon_print(line);
+    vgacon_print("\n");
+}
+
+/* dom <host> [path]: shows the tree Lexbor makes of a page */
+static int cmd_dom(int argc, char **argv)
+{
+    static char page[262144];
+    char *body;
+    int len;
+
+    if (argc < 2) {
+        vgacon_print("Usage: dom <host> [path]\n");
+        return -1;
+    }
+    len = http_fetch(argv[1], argc > 2 ? argv[2] : "/", page, sizeof(page) - 1u);
+    if (len < 0)
+        return -1;
+    page[len] = '\0';
+    for (body = page; *body && strncmp(body, "\r\n\r\n", 4) != 0; ++body) ;
+    if (*body) body += 4;
+    if (dom_dump(body, strlen(body), dom_line) < 0) {
+        vgacon_print("dom: page too big or parse error\n");
+        return -1;
+    }
+    return 0;
+}
+
 /* web [host[/path]]: shows a page; without a host, a built in test page */
 static int cmd_web(int argc, char **argv)
 {
@@ -1296,6 +1327,7 @@ static int shell_dispatch(shell_cmd_t *cmd)
     if (strcmp(cmd->cmd, "ping") == 0) return cmd_ping(cmd->argc, cmd->args);
     if (strcmp(cmd->cmd, "ifconfig") == 0) return cmd_ifconfig();
     if (strcmp(cmd->cmd, "dhcp") == 0) return cmd_dhcp();
+    if (strcmp(cmd->cmd, "dom") == 0) return cmd_dom(cmd->argc, cmd->args);
     if (strcmp(cmd->cmd, "web") == 0) return cmd_web(cmd->argc, cmd->args);
     if (strcmp(cmd->cmd, "http") == 0) return cmd_http(cmd->argc, cmd->args);
     if (strcmp(cmd->cmd, "diskinfo") == 0) return cmd_diskinfo(cmd->argc, cmd->args);

@@ -1,0 +1,129 @@
+#include <lexbor/html/html.h>
+#include <lexbor/dom/interfaces/text.h>
+#include <string.h>
+#include "dom.h"
+
+/* the kernel heap (include/system.h) */
+void *kmalloc(uint32_t size);
+void kfree(void *ptr);
+
+#define DOM_HEAP (6u * 1024u * 1024u)       /* the kernel heap is 16 MB */
+
+/* Lexbor's memory functions. Each block remembers its size, so that the total
+ * stays under DOM_HEAP: a huge page fails cleanly instead of eating the heap. */
+typedef union { size_t size; long long align[2]; } head_t;
+static size_t used;
+
+void *lexbor_malloc(size_t n)
+{
+    head_t *h;
+    if (n > DOM_HEAP || used + n > DOM_HEAP || !(h = kmalloc(n + sizeof(*h))))
+        return 0;
+    h->size = n;
+    used += n;
+    return h + 1;
+}
+void lexbor_free_raw(void *p)
+{
+    if (p) {
+        head_t *h = (head_t *)p - 1;
+        used -= h->size;
+        kfree(h);
+    }
+}
+void *lexbor_free(void *p) { lexbor_free_raw(p); return 0; }
+void *lexbor_realloc(void *p, size_t n)
+{
+    void *q;
+    size_t old;
+    if (!p)
+        return lexbor_malloc(n);
+    old = ((head_t *)p - 1)->size;
+    if (!(q = lexbor_malloc(n)))
+        return 0;
+    memcpy(q, p, old < n ? old : n);
+    lexbor_free_raw(p);
+    return q;
+}
+void *lexbor_calloc(size_t n, size_t size)
+{
+    void *p;
+    if (size && n > DOM_HEAP / size)
+        return 0;
+    if ((p = lexbor_malloc(n * size)))
+        memset(p, 0, n * size);
+    return p;
+}
+
+static void add(char *line, unsigned *n, const char *s, size_t len)
+{
+    while (len-- && *n < 78u) {
+        unsigned char c = *s++;
+        line[(*n)++] = c >= 32 && c < 127 ? c : ' ';
+    }
+    line[*n] = '\0';
+}
+/* walks the tree without recursion: kernel stacks are small */
+static void walk(lxb_dom_node_t *root, void (*print)(const char *))
+{
+    lxb_dom_node_t *node = root->first_child;
+    int depth = 0;
+
+    while (node) {
+        char line[80];
+        unsigned n = 0;
+        int i;
+        size_t len = 0, k;
+
+        for (i = 0; i < depth && i < 20; ++i)
+            add(line, &n, "  ", 2);
+        if (node->type == LXB_DOM_NODE_TYPE_ELEMENT) {
+            const lxb_char_t *name =
+                lxb_dom_element_qualified_name(lxb_dom_interface_element(node), &len);
+            add(line, &n, (const char *)name, len);
+            print(line);
+        } else if (node->type == LXB_DOM_NODE_TYPE_TEXT) {
+            const lexbor_str_t *text = &lxb_dom_interface_text(node)->char_data.data;
+            for (k = 0; k < text->length && text->data[k] <= ' '; ++k) ;
+            if (k < text->length) {             /* not only white space */
+                add(line, &n, "\"", 1);
+                add(line, &n, (const char *)text->data + k, text->length - k);
+                print(line);
+            }
+        }
+        if (node->first_child) {
+            node = node->first_child;
+            ++depth;
+            continue;
+        }
+        while (node != root && !node->next) {
+            node = node->parent;
+            --depth;
+        }
+        node = node == root ? 0 : node->next;
+    }
+}
+int dom_dump(const char *html, unsigned long len, void (*print)(const char *line))
+{
+    lxb_html_document_t *doc;
+    int ok = -1;
+
+    used = 0;
+    doc = lxb_html_document_create();
+    if (!doc)
+        return -1;
+    if (lxb_html_document_parse(doc, (const lxb_char_t *)html, len) == LXB_STATUS_OK) {
+        walk(lxb_dom_interface_node(doc), print);
+        ok = 0;
+    }
+    lxb_html_document_destroy(doc);
+    return ok;
+}
+
+/* Lexbor counts bits in 64-bit words; the kernel does not link libgcc */
+int __ctzdi2(unsigned long long v);
+int __ctzdi2(unsigned long long v)
+{
+    uint32_t low = (uint32_t)v;
+    return low ? __builtin_ctz(low) : 32 + __builtin_ctz((uint32_t)(v >> 32));
+}

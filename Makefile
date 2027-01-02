@@ -328,6 +328,21 @@ JS_CFLAGS = $(filter-out -Iinclude,$(CFLAGS)) -nostdinc \
   -isystem $(shell $(CC) -print-file-name=include) -Iapps/web/jslibc -Ithird_party/duktape \
   -U__linux__ -U__linux -Ulinux -U__unix__ -U__unix -Uunix -U__gnu_linux__
 
+# HTTPS (BearSSL): run scripts/get_bearssl.sh once before building
+BR_SRC := $(wildcard third_party/bearssl/src/*.c third_party/bearssl/src/*/*.c)
+BR_OBJS := $(patsubst third_party/bearssl/src/%.c,$(BUILD_DIR)/bearssl/%.o,$(BR_SRC))
+CORE_OBJS += $(BUILD_DIR)/tls.o $(BR_OBJS)
+BR_CFLAGS = $(JS_CFLAGS) -Ithird_party/bearssl/inc -Ithird_party/bearssl/src \
+  -DBR_USE_URANDOM=0 -DBR_USE_WIN32_RAND=0 -DBR_USE_UNIX_TIME=0 \
+  -DBR_USE_WIN32_TIME=0 -DBR_RDRAND=0 -DBR_SSE2=0 -DBR_AES_X86NI=0 -w
+
+$(BUILD_DIR)/bearssl/%.o: third_party/bearssl/src/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(BR_CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/tls.o: apps/web/tls.c apps/web/tls.h apps/web/trust.inc | $(BUILD_DIR)
+	$(CC) $(BR_CFLAGS) -c $< -o $@
+
 $(BUILD_DIR)/js.o: apps/web/js.c apps/web/js.h third_party/duktape/duk_config.h | $(BUILD_DIR)
 	$(CC) $(JS_CFLAGS) -c $< -o $@
 $(BUILD_DIR)/jslibc.o: apps/web/jslibc.c | $(BUILD_DIR)

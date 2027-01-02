@@ -11,7 +11,7 @@ extern void *krealloc(void *ptr, unsigned int size);
 extern void kfree(void *ptr);
 extern void serial_write_line(const char *s);
 
-#define OUT_MAX   65536
+#define OUT_MAX   524288
 #define HEAP_MAX  (2u * 1024u * 1024u)   /* the kernel heap is only 8 MB */
 #define TIME_MAX  300u                   /* PIT ticks: 3 s per page */
 #define HDR       16u                    /* keeps 16 byte alignment */
@@ -747,6 +747,11 @@ static const char prelude[] =
     "  P.setAttribute = function(n, v) { setattr(this.key, String(n), String(v)); };"
     "  P.querySelectorAll = function(s) { return query(String(s), this.key).map(wrap); };"
     "  P.querySelector = function(s) { return this.querySelectorAll(s)[0] || null; };"
+    "  g.window = g.self = g;"
+    "  g.navigator = { userAgent: 'NebulaOS', language: 'en' };"
+    "  g.location = { href: '', hostname: '', pathname: '/', search: '', protocol: 'https:' };"
+    "  g.addEventListener = function() {};"
+    "  document.cookie = ''; document.addEventListener = function() {};"
     "  document.getElementById = function(id) {"
     "    id = String(id); return has(id) ? wrap(id) : null; };"
     "  document.querySelectorAll = function(s) { return query(String(s), null).map(wrap); };"
@@ -799,16 +804,10 @@ static void fpu_init(void)
     __asm__ volatile("fninit; fldcw %0" :: "m"(cw));
 }
 
+/* script errors go to the serial log, not into the page */
 static void report(const char *e)
 {
     serial_write_line(e);
-    emit_str("<p>JS: ");
-    for (; *e; ++e)                       /* the message is text, not HTML */
-        if (*e == '<') emit_str("&lt;");
-        else if (*e == '&') emit_str("&amp;");
-        else emit(e, 1);
-    emit_str("</p>");
-    out[out_len] = '\0';
 }
 
 static void run(const char *src, unsigned int len)

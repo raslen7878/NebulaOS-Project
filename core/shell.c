@@ -1,6 +1,7 @@
 /* NebulaOS interactive shell: serial and keyboard console. */
 
 #include "../apps/web/web.h"
+#include "../apps/web/tls.h"
 #include "../include/sysstat.h"
 #include "../include/shell.h"
 #include "../include/vgacon.h"
@@ -714,6 +715,41 @@ static int http_fetch(const char *host, const char *path, char *buf, int max)
     return len;
 }
 
+/* like http_fetch, over TLS */
+static int https_fetch(const char *host, const char *path, char *buf, int max)
+{
+    const char *part[5];
+    uint32_t ip;
+    int i, n, len = 0;
+
+    if (net_ready() < 0 || (!net_state()->ip && cmd_dhcp() < 0))
+        return -1;
+    ip = net_aton(host);
+    if (!ip && !(ip = net_resolve(host))) {
+        vgacon_print("web: name not found\n");
+        return -1;
+    }
+    part[0] = "GET "; part[1] = path; part[2] = " HTTP/1.0\r\nHost: ";
+    part[3] = host;   part[4] = "\r\nConnection: close\r\n\r\n";
+    if (tls_open(ip, host) < 0) {
+        vgacon_print("web: cannot start HTTPS\n");
+        return -1;
+    }
+    for (i = 0; i < 5; ++i)
+        if (tls_send(part[i], (int)strlen(part[i])) < 0) break;
+    if (i == 5 && tls_flush() == 0)
+        while (len < max && (n = tls_recv(buf + len, max - len)) > 0)
+            len += n;
+    if (!len) {
+        vgacon_print("web: TLS error ");
+        vgacon_print_int(tls_error());
+        vgacon_print("\n");
+        len = -1;
+    }
+    tls_close();
+    return len;
+}
+
 /* http <host> [path] [port]: fetches a page and prints it as it comes */
 static int cmd_http(int argc, char **argv)
 {
@@ -807,7 +843,7 @@ int web_load_image(const char *src, image_t *img)
 /* web [host[/path]]: shows a page; without a host, a built in test page */
 static int cmd_web(int argc, char **argv)
 {
-    static char page[32768], url[256], link[256], host[128];
+    static char page[524288], url[256], link[256], host[128];
     static const char demo[] =
         "<style>body{background:#f4f0ff} h1{color:#5b21b6} h2{color:blue}</style>"
         "<h1>NebulaOS Web</h1><p>This is the first page drawn by NebulaOS.</p>"
@@ -816,7 +852,7 @@ static int cmd_web(int argc, char **argv)
     extern void desktop_repaint(void);
     const char *s, *path;
     char *body;
-    int i, n, len, jumps = 0;
+    int i, n, len, jumps = 0, secure = 0;
 
     if (argc < 2) {
         web_host[0] = '\0';
@@ -825,7 +861,9 @@ static int cmd_web(int argc, char **argv)
         strncpy(link, argv[1], sizeof(link) - 1u);
     }
     for (;;) {
-        s = strncmp(link, "http://", 7) == 0 ? link + 7 : link;
+        s = link;                               /* "/..." keeps the scheme */
+        if (strncmp(link, "http://", 7) == 0) { s = link + 7; secure = 0; }
+        if (strncmp(link, "https://", 8) == 0) { s = link + 8; secure = 1; }
         if (*s == '/') {                        /* same host */
             path = s;
         } else {
@@ -833,12 +871,9 @@ static int cmd_web(int argc, char **argv)
             host[i] = '\0';
             path = s[i] ? s + i : "/";
         }
-        if (strncmp(link, "https:", 6) == 0) {
-            vgacon_print("web: this page needs HTTPS, not supported yet\n");
-            break;
-        }
         strncpy(url, path, sizeof(url) - 1u);
-        len = http_fetch(host, url, page, sizeof(page) - 1u);
+        len = secure ? https_fetch(host, url, page, sizeof(page) - 1u)
+                     : http_fetch(host, url, page, sizeof(page) - 1u);
         if (len < 0) break;
         page[len] = '\0';
         for (body = page; *body && strncmp(body, "\r\n\r\n", 4) != 0; ++body) ;

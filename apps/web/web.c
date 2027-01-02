@@ -22,7 +22,7 @@ static int pending;                 /* first digit of a two digit number */
 #define IMAGES 8
 static struct { char src[256]; image_t img; int ok; } images[IMAGES];
 static int nimages;
-static int bold, under, strike, mark, indent;
+static int bold, under, strike, mark, indent, italic, slant;
 #define LEFT   (MARGIN + indent)
 #define INDENT 32
 #define LISTS  8
@@ -58,7 +58,7 @@ static int hex(char c)
 enum { WIDTH, MAX_WIDTH, MIN_WIDTH };
 enum { TOP_SIDE, RIGHT_SIDE, BOTTOM_SIDE, LEFT_SIDE };
 #define HAS(set, side) ((set) & (1 << (side)))
-enum { F_BOLD = 1, F_UNDER = 2, F_STRIKE = 4 };
+enum { F_BOLD = 1, F_UNDER = 2, F_STRIKE = 4, F_ITALIC = 8 };
 struct style { uint32_t color; uint8_t scale, display, flags, fmask, caps, set, trans, opacity, align, list;
     uint8_t vis, ws;                        /* visibility, white-space */
     uint8_t spset; int8_t ls, wsp;          /* letter and word spacing */
@@ -70,7 +70,8 @@ struct style { uint32_t color; uint8_t scale, display, flags, fmask, caps, set, 
     /* borders per side: wset, cset say which sides were given */
     uint8_t wset, cset, bw[4], bs[4]; uint32_t bc[4];
     uint8_t pset, sizing; int16_t pad[4];   /* sizing: 2 is border-box */
-    int16_t box, bx0, bx1;                  /* box number + 1 and its sides */ int16_t m[4]; uint8_t autos, sized; int16_t size[3], dl, dr; };   /* size < 0: percent; dl, dr: what was applied */   /* caps: 1 upper, 2 lower, 3 none; set: which m[] were given */   /* display: 1 none, 2 inline, 3 block; fmask: which flags were given */   /* 0 = not set */
+    int16_t box, bx0, bx1;                  /* box number + 1 and its sides */ int16_t m[4]; uint8_t autos, sized; int16_t size[3], dl, dr;
+    uint8_t radius, shadow; int8_t shx, shy; uint32_t shc; };   /* corners, box-shadow */   /* size < 0: percent; dl, dr: what was applied */   /* caps: 1 upper, 2 lower, 3 none; set: which m[] were given */   /* display: 1 none, 2 inline, 3 block; fmask: which flags were given */   /* 0 = not set */
 #define RULES 96
 #define SELECTOR 64
 static struct { char sel[SELECTOR]; int spec; struct style st, imp; } rules[RULES];
@@ -322,7 +323,7 @@ static int hidden(void)
 }
 static int has_box(const struct style *st)
 {
-    return st->has_bg || st->ovf || (st->hset & 4 && st->maxh >= 0) || st->h || st->minh || outline_size(st) || st->pad[0] || st->pad[1] || st->pad[2] || st->pad[3] ||
+    return st->has_bg || st->shadow == 1 || st->ovf || (st->hset & 4 && st->maxh >= 0) || st->h || st->minh || outline_size(st) || st->pad[0] || st->pad[1] || st->pad[2] || st->pad[3] ||
            border_size(st, 0) || border_size(st, 1) ||
            border_size(st, 2) || border_size(st, 3);
 }
@@ -544,7 +545,7 @@ static void declarations(const char *s, char end, struct style *st, int importan
         } else if (starts(s, "text-align:")) {
             int v = align_value(s + 11);
             if (v) st->align = v;
-        } else if (starts(s, "border")) {
+        } else if (starts(s, "border") && !starts(s, "border-radius")) {
             border(s + 6, end, st);
         } else if (starts(s, "list-style-type:") || starts(s, "list-style:")) {
             const char *v = s;
@@ -571,6 +572,32 @@ static void declarations(const char *s, char end, struct style *st, int importan
                 st->fmask |= F_BOLD;
                 st->flags = on ? st->flags | F_BOLD : st->flags & ~F_BOLD;
             }
+        } else if (starts(s, "font-style:")) {
+            const char *v = blank(s + 11);
+            st->fmask |= F_ITALIC;
+            if (starts(v, "italic") || starts(v, "oblique")) st->flags |= F_ITALIC;
+            else st->flags &= ~F_ITALIC;
+        } else if (starts(s, "border-radius:")) {
+            const char *v = blank(s + 14);
+            int n = 0;
+            while (*v >= '0' && *v <= '9' && n < 100) n = n * 10 + *v++ - '0';
+            st->radius = n > 24 ? 24 : n;
+        } else if (starts(s, "box-shadow:")) {
+            const char *v = blank(s + 11);
+            int at[2] = { 0, 0 }, k;
+            uint32_t c = framebuffer_rgb(170, 170, 180);
+            st->shadow = !starts(v, "none") ? 1 : 2;
+            for (k = 0; k < 3; ++k) {           /* x, y and an ignored blur */
+                int sign = *v == '-' ? -1 : 1, n = 0;
+                if (*v == '-') ++v;
+                if (*v < '0' || *v > '9') break;
+                while (*v >= '0' && *v <= '9' && n < 1000) n = n * 10 + *v++ - '0';
+                while (*v == 'p' || *v == 'x') ++v;
+                if (k < 2) at[k] = sign * (n > 40 ? 40 : n);
+                v = blank(v);
+            }
+            parse_color(v, &c);
+            st->shx = at[0]; st->shy = at[1]; st->shc = c;
         } else if (starts(s, "text-decoration:") || starts(s, "text-decoration-line:")) {
             const char *v = s;
             int bits = 0, known = 0;
@@ -582,7 +609,7 @@ static void declarations(const char *s, char end, struct style *st, int importan
             }
             if (known) {
                 st->fmask |= F_UNDER | F_STRIKE;
-                st->flags = (st->flags & F_BOLD) | bits;
+                st->flags = (st->flags & (F_BOLD | F_ITALIC)) | bits;
             }
         }
         else if (starts(s, "display:")) {
@@ -767,6 +794,11 @@ static void merge(struct style *to, const struct style *from)
     if (from->scale) to->scale = from->scale;
     if (from->display) to->display = from->display;
     to->flags = (to->flags & ~from->fmask) | (from->flags & from->fmask);
+    if (from->radius) to->radius = from->radius;
+    if (from->shadow) {
+        to->shadow = from->shadow;
+        to->shx = from->shx; to->shy = from->shy; to->shc = from->shc;
+    }
     to->fmask |= from->fmask;
     {
         int i;
@@ -1325,6 +1357,21 @@ static void edge_line(int fx, int fy, int w, int h, int size, int style, uint32_
     else
         for (i = 0; i < h; i += 2 * dash) fill(fx, fy + i, w, i + dash > h ? h - i : dash, c);
 }
+/* a filled rectangle with rounded corners of radius r */
+static void round_fill(int fx, int fy, int w, int h, int r, uint32_t c)
+{
+    int i, in;
+    if (r * 2 > w) r = w / 2;
+    if (r * 2 > h) r = h / 2;
+    if (r < 0) r = 0;
+    for (i = 0; i < r; ++i) {
+        int d = r - i;
+        for (in = 0; (r - in) * (r - in) + d * d > r * r && in < r; ++in) ;
+        fill(fx + in, fy + i, w - 2 * in, 1, c);
+        fill(fx + in, fy + h - 1 - i, w - 2 * in, 1, c);
+    }
+    fill(fx, fy + r, w, h - 2 * r, c);
+}
 /* called for a new block once its top margin is done */
 /* the height of the content as CSS gives it, or -1 */
 static int fixed_height(const struct style *st, int px)
@@ -1380,11 +1427,21 @@ static void begin_box(void)
     if (hidden()) { start_clip(st); return; }
     y1 = boxes[st->box - 1].y1;
     w = st->bx1 - st->bx0;
+    if (st->shadow == 1)
+        round_fill(st->bx0 + st->shx, y0 + st->shy, w, y1 - y0, st->radius, st->shc);
+    if (st->radius || st->shadow == 1) {
+        /* one border colour and width all round: the top one */
+        int t = st->bs[0] && st->bs[0] != B_NONE && st->bs[0] != B_UNSET ? b[0] : 0;
+        if (t) round_fill(st->bx0, y0, w, y1 - y0, st->radius, c[0]);
+        round_fill(st->bx0 + t, y0 + t, w - 2 * t, y1 - y0 - 2 * t,
+                   st->radius - t, behind(sdepth));
+    } else {
     if (st->has_bg) fill(st->bx0, y0, w, y1 - y0, behind(sdepth));
     edge_line(st->bx0, y0, w, b[0], b[0], st->bs[0], c[0]);
     edge_line(st->bx0, y1 - b[2], w, b[2], b[2], st->bs[2], c[2]);
     edge_line(st->bx0, y0, b[3], y1 - y0, b[3], st->bs[3], c[3]);
     edge_line(st->bx1 - b[1], y0, b[1], y1 - y0, b[1], st->bs[1], c[1]);
+    }
     {                                   /* the outline takes no room */
         int o = outline_size(st);
         uint32_t oc = st->oset & 2 && st->oc != NO_COLOR ? st->oc :
@@ -1458,7 +1515,7 @@ static int glyph(int gx0, int gy0, char ch, int px, uint32_t c)
             v = ((a[y0 * gw + x0] * (256 - fx) + a[y0 * gw + x1] * fx) * (256 - fy) +
                  (a[y1 * gw + x0] * (256 - fx) + a[y1 * gw + x1] * fx) * fy) >> 16;
             if (v > 110)
-                paint(gx0 + dx, gy0 + dy, 1, 1, c);
+                paint(gx0 + dx + (slant ? (h - 1 - dy) / 4 : 0), gy0 + dy, 1, 1, c);
         }
     return w;
 }
@@ -1484,6 +1541,7 @@ static void word(const char *w, int len, int scale, uint32_t c)
     int b = fmask & F_BOLD ? flags & F_BOLD : bold;
     int u = fmask & F_UNDER ? flags & F_UNDER : under;
     int k = fmask & F_STRIKE ? flags & F_STRIKE : strike;
+    int it = fmask & F_ITALIC ? flags & F_ITALIC : italic;
     int caps = sdepth ? stack[sdepth - 1].st.caps : 0;
     char changed[96];
     if ((caps == 1 || caps == 2 || caps == 4) && len <= 96) {
@@ -1544,8 +1602,10 @@ static void word(const char *w, int len, int scale, uint32_t c)
         if (x + gw <= right && py >= TOP &&
             py + h < (int)framebuffer_get_height())
         {
+            slant = it;
             glyph(x, py, w[i], scale, c);
             if (b) glyph(x + 1, py, w[i], scale, c);
+            slant = 0;
         }
         x += gw + ls;
     }
@@ -1931,7 +1991,7 @@ static void render(const char *s)
     char w[96];
     const char *p;
 
-    bold = under = strike = mark = indent = 0;
+    bold = under = strike = mark = indent = italic = slant = 0;
     pre = code = depth = 0;
     cols = col = cell = 0;
     edge = (int)framebuffer_get_width() - MARGIN;
@@ -2116,6 +2176,8 @@ static void render(const char *s)
         else if (is_tag(p, "/code")) code = 0;
         else if (is_tag(p, "b") || is_tag(p, "strong")) bold++;
         else if (is_tag(p, "/b") || is_tag(p, "/strong")) { if (bold) bold--; }
+        else if (is_tag(p, "i") || is_tag(p, "em")) italic++;
+        else if (is_tag(p, "/i") || is_tag(p, "/em")) { if (italic) italic--; }
         else if (is_tag(p, "u")) under = 1;
         else if (is_tag(p, "/u")) under = 0;
         else if (is_tag(p, "s") || is_tag(p, "del") || is_tag(p, "strike")) strike = 1;

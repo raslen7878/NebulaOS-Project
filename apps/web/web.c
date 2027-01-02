@@ -53,7 +53,10 @@ static int hex(char c)
 }
 #define NO_COLOR 0x01000000u
 struct style { uint32_t color; uint8_t scale, gap, display; };   /* display: 1 none */   /* 0 = not set */
-static struct { char sel[24]; struct style st; } rules[48];
+static struct { char up[24], sel[24]; struct style st; } rules[48];
+/* the elements that are open right now, for selectors such as "div p" */
+static struct { char tag[10], classes[48], id[24]; } chain[32];
+static int nchain;
 static struct { char tag[10]; struct style st; int same; } stack[16];
 static int nrules, sdepth;
 
@@ -127,15 +130,22 @@ static void parse_css(const char *s)
         } while (*s && level);
         if (*sel == '@') continue;
         while (sel < body - 1) {
-            char name[24];
+            char name[24], up[24];
             int n = 0, simple = 1;
             uint32_t keep = back;
             struct style st = { NO_COLOR, 0, 0, 0 };
             sel = blank(sel);
+            up[0] = 0;
             while (sel < body - 1 && *sel != ',') {
                 if (*sel == ' ' || *sel == '\n') {
                     sel = blank(sel);
-                    if (*sel != ',' && *sel != '{') simple = 0;
+                    if (*sel != ',' && *sel != '{') {   /* "up name" */
+                        if (up[0] || !n) simple = 0;
+                        else {
+                            for (name[n] = '\0'; n >= 0; --n) up[n] = name[n];
+                            n = 0;
+                        }
+                    }
                     continue;
                 }
                 if (*sel == ':' || *sel == '>' || *sel == '[' || (n && (*sel == '.' || *sel == '#')))
@@ -148,7 +158,10 @@ static void parse_css(const char *s)
             if (!simple || !n || nrules == 48) continue;
             declarations(body, '}', &st);
             if (!(n == 4 && starts(name, "body"))) back = keep;
-            for (n = 0; n < 24; ++n) rules[nrules].sel[n] = name[n];
+            for (n = 0; n < 24; ++n) {
+                rules[nrules].sel[n] = name[n];
+                rules[nrules].up[n] = up[n];
+            }
             rules[nrules++].st = st;
         }
     }
@@ -174,6 +187,33 @@ static int matches(const char *sel, const char *tag, const char *classes, const 
     }
     return 0;
 }
+/* is some open element named by the selector `sel`? */
+static int inside(const char *sel)
+{
+    int i;
+    for (i = nchain - 1; i >= 0; --i)
+        if (matches(sel, chain[i].tag, chain[i].classes, chain[i].id))
+            return 1;
+    return 0;
+}
+static void enter(const char *tag, const char *classes, const char *id)
+{
+    int i;
+    if (nchain == 32) return;
+    for (i = 0; i < 9 && tag[i]; ++i) chain[nchain].tag[i] = tag[i];
+    chain[nchain].tag[i] = '\0';
+    for (i = 0; i < 47 && classes[i]; ++i) chain[nchain].classes[i] = classes[i];
+    chain[nchain].classes[i] = '\0';
+    for (i = 0; i < 23 && id[i]; ++i) chain[nchain].id[i] = id[i];
+    chain[nchain++].id[i] = '\0';
+}
+/* closes the nearest open element with this name, and all inside it */
+static void leave(const char *t)
+{
+    int i;
+    for (i = nchain - 1; i >= 0; --i)
+        if (is_tag(t, chain[i].tag)) { nchain = i; return; }
+}
 /* the style of an opening tag (t points at '<'); returns its gap */
 static int open_tag(const char *t)
 {
@@ -192,15 +232,22 @@ static int open_tag(const char *t)
     html_attr(t, "class", classes, sizeof(classes));
     html_attr(t, "id", id, sizeof(id));
     html_attr(t, "style", inline_css, sizeof(inline_css));
-    for (pass = 0; pass < 3; ++pass)            /* tag, then class, then id */
+    /* a new <p> or <li> ends the one before it */
+    if (nchain && (tag[0] == 'p' || (tag[0] == 'l' && tag[1] == 'i')) &&
+        matches(chain[nchain - 1].tag, tag, "", ""))
+        --nchain;
+    for (pass = 0; pass < 6; ++pass)    /* tag, class, id; "a b" after "b" */
         for (i = 0; i < nrules; ++i)
-            if ((rules[i].sel[0] == '.' ? 1 : rules[i].sel[0] == '#' ? 2 : 0) == pass &&
-                matches(rules[i].sel, tag, classes, id))
+            if ((rules[i].sel[0] == '.' ? 1 : rules[i].sel[0] == '#' ? 2 : 0) * 2 +
+                    (rules[i].up[0] != 0) == pass &&
+                matches(rules[i].sel, tag, classes, id) &&
+                (!rules[i].up[0] || inside(rules[i].up)))
                 merge(&own, &rules[i].st);
     declarations(inline_css, '\0', &own);
     back = keep;
     if (own.display == 1)
         return -1;                              /* not shown at all */
+    enter(tag, classes, id);
 
     /* a new <p> or <li> ends the one before it */
     if (sdepth && (tag[0] == 'p' || (tag[0] == 'l' && tag[1] == 'i')) &&
@@ -590,7 +637,7 @@ static void render(const char *s)
     pre = code = depth = 0;
     cols = col = cell = 0;
     edge = (int)framebuffer_get_width() - MARGIN;
-    x = MARGIN; y = TOP + 12; line_h = 24; nlinks = 0; space = 0; sdepth = 0;
+    x = MARGIN; y = TOP + 12; line_h = 24; nlinks = 0; space = 0; sdepth = 0; nchain = 0;
     for (p = s; *p; ++p) {
         unsigned char c = *p;
         if (c == '<' || c == ' ' || c == '\n' || c == '\r' || c == '\t') {
@@ -627,7 +674,7 @@ static void render(const char *s)
         }
         ++p;                                         /* inside a tag */
         int gap = 0, closing = *p == '/', was = sdepth;
-        if (closing) close_tag(p + 1);
+        if (closing) { close_tag(p + 1); leave(p + 1); }
         else if (*p != '!' && !is_tag(p, "script") && !is_tag(p, "style") && !is_tag(p, "title"))
             gap = open_tag(p - 1);
         if (gap < 0) {

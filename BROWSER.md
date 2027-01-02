@@ -11,7 +11,7 @@ web https://example.com
   ├─ 2. TCP      فتح الاتصال
   ├─ 3. TLS      تشفير وتثبيت من الشهادة (HTTPS برك)
   ├─ 4. HTTP     طلب الصفحة (و redirect كان لزم)
-  ├─ 5. JS       Duktape يشغل السكريبتات
+  ├─ 5. JS       QuickJS يشغل السكريبتات
   └─ 6. الرسم    HTML + CSS → الشاشة
 ```
 
@@ -23,7 +23,7 @@ web https://example.com
 | `apps/web/tls.c` | HTTPS بـ BearSSL |
 | `core/shell.c` | الأمر `web` وجلب الصفحات |
 | `apps/web/web.c` | الرسم، CSS، الـ keyboard |
-| `apps/web/js.c` | Duktape، DOM مبسط، جدول العناصر |
+| `apps/web/js.c` | QuickJS، DOM مبسط، جدول العناصر |
 
 ## الفكرة الأساسية
 

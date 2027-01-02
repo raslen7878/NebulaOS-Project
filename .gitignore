@@ -37,3 +37,8 @@ iso/boot/nebula.elf
 *.orig
 *.bin
 *.img
+
+# fetched by scripts/get_quickjs.sh
+third_party/quickjs/
+!scripts/get_quickjs.sh
+!scripts/quickjs-nebula.patch

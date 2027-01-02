@@ -1,4 +1,4 @@
-/* The part of libm that Duktape needs, on the x87 FPU. */
+/* The part of libm that the JavaScript engine needs, on the x87 FPU. */
 #include <math.h>
 
 #define X87_1(name, ins) \

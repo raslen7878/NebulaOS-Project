@@ -1,24 +1,25 @@
-/* JavaScript for the web viewer (Duktape). There is no DOM tree: the page is
+/* JavaScript for the web viewer (QuickJS). There is no DOM tree: the page is
  * one HTML string. Elements are named by their id (one is added to elements
  * found by querySelector that have none) and read or rewritten in place. */
 #include <string.h>
-#include "../../third_party/duktape/duk_minimal_printf.h"
-#define snprintf duk_minimal_snprintf
-#include "../../third_party/duktape/duktape.h"
+#include <stdio.h>
+#include "../../third_party/quickjs/quickjs.h"
 #include "js.h"
 #include "web.h"
+
+extern unsigned int pit_get_ticks(void);
 
 extern void *krealloc(void *ptr, unsigned int size);
 extern void kfree(void *ptr);
 extern void serial_write_line(const char *s);
 
 #define OUT_MAX   524288
-#define HEAP_MAX  (2u * 1024u * 1024u)   /* the kernel heap is only 8 MB */
+#define HEAP_MAX  (8u * 1024u * 1024u)   /* the kernel heap is 16 MB */
 #define TIME_MAX  300u                   /* PIT ticks: 3 s per page */
 #define HDR       16u                    /* keeps 16 byte alignment */
 
 /* JS recurses in C (parser, JSON, regexp), too deep for the 64 KB boot stack */
-#define STACK_MAX (256u * 1024u)
+#define STACK_MAX (512u * 1024u)          /* QuickJS frames are big */
 static unsigned char js_stack[STACK_MAX] __attribute__((aligned(16)));
 extern void js_on_stack(void (*fn)(void *), void *arg, void *stack_top);
 
@@ -27,7 +28,8 @@ extern void js_on_stack(void (*fn)(void *), void *arg, void *stack_top);
 
 static char out[OUT_MAX];
 static unsigned int out_len, used, deadline;
-static duk_context *ctx;
+static JSRuntime *rt;
+static JSContext *ctx;
 static char listening[LISTEN_MAX][ID_MAX];   /* ids with a click handler set from JS */
 static unsigned int next_id;
 
@@ -488,20 +490,22 @@ static void build_nodes(void)
     }
 }
 /* parent(id): the id of the enclosing element, or undefined */
-static duk_ret_t js_parent(duk_context *c)
+static JSValue js_parent(JSContext *c, JSValueConst self, int argc, JSValueConst *argv)
 {
-    char *t = find_id(duk_to_string(c, 0));
+    const char *arg = JS_ToCString(c, argv[0]);
+    if (!arg) return JS_EXCEPTION;
+    char *t = find_id(arg);
+    JS_FreeCString(c, arg);
     char id[ID_MAX];
     int i;
 
-    if (!t) return 0;
+    if (!t) return JS_UNDEFINED;
     build_nodes();
     for (i = 0; i < nnodes; ++i)
         if (out + nodes[i].start == t) break;
-    if (i == nnodes || nodes[i].parent < 0) return 0;
+    if (i == nnodes || nodes[i].parent < 0) return JS_UNDEFINED;
     ensure_id(out + nodes[nodes[i].parent].start, id);
-    duk_push_string(c, id);
-    return 1;
+    return JS_NewString(c, id);
 }
 
 static int inner(const char *id, char **from, char **to)
@@ -581,21 +585,21 @@ int js_clickable(const char *t)
     return html_attr(t, "id", v, sizeof(v)) && listening_to(v) >= 0;
 }
 
-int js_timed_out(void *udata)
-{
-    (void)udata;
-    return (int)(pit_get_ticks() - deadline) >= 0;
-}
+static int timed_out;
 
-/* allocator with a per page limit; the size sits in front of each block */
-static void *js_realloc(void *ud, void *ptr, duk_size_t size)
+/* allocator with a per page limit; the size sits in front of each block.
+ * QuickJS decides when to collect cycles from s->malloc_size. */
+static void *heap_realloc(JSMallocState *s, void *ptr, size_t size)
 {
     char *base = ptr ? (char *)ptr - HDR : 0;
     unsigned int old = base ? *(unsigned int *)base : 0;
-    (void)ud;
     if (!size) {
-        used -= old;
-        kfree(base);
+        if (base) {
+            used -= old;
+            s->malloc_size -= old;
+            s->malloc_count--;
+            kfree(base);
+        }
         return 0;
     }
     if (size > HEAP_MAX || used - old + size > HEAP_MAX)
@@ -605,146 +609,215 @@ static void *js_realloc(void *ud, void *ptr, duk_size_t size)
         return 0;
     *(unsigned int *)base = size;
     used = used - old + size;
+    s->malloc_size = s->malloc_size - old + size;
+    if (!ptr) s->malloc_count++;
     return base + HDR;
 }
-static void *js_alloc(void *ud, duk_size_t size) { return js_realloc(ud, 0, size); }
-static void js_free(void *ud, void *ptr) { if (ptr) js_realloc(ud, ptr, 0); }
-
-static void js_fatal(void *ud, const char *msg)
+static void *heap_alloc(JSMallocState *s, size_t size) { return heap_realloc(s, 0, size ? size : 1); }
+static void heap_free(JSMallocState *s, void *ptr) { heap_realloc(s, ptr, 0); }
+static size_t heap_usable(const void *ptr)
 {
-    (void)ud;
-    serial_write_line("[js] fatal");
-    serial_write_line(msg ? msg : "?");
-    for (;;) __asm__ volatile("hlt");
+    return ptr ? *(const unsigned int *)((const char *)ptr - HDR) : 0;
 }
 
-static const char *join_args(duk_context *ctx)
+static void run(const char *src, unsigned int len);
+
+/* JS_Eval wants a NUL after the source */
+static void run_copy(const char *src, unsigned int len)
 {
-    duk_push_string(ctx, " ");
-    duk_insert(ctx, 0);
-    duk_join(ctx, duk_get_top(ctx) - 1);
-    return duk_to_string(ctx, -1);
+    char *copy = js_malloc(ctx, len + 1);
+    if (!copy) {
+        serial_write_line("[js] script too large");
+        return;
+    }
+    memcpy(copy, src, len);
+    copy[len] = '\0';
+    run(copy, len);
+    js_free(ctx, copy);
 }
-static duk_ret_t js_write(duk_context *ctx)
+
+/* the arguments of document.write / console.log joined by spaces */
+static void join_args(JSContext *c, int argc, JSValueConst *argv,
+                      void (*sink)(const char *))
 {
-    emit_str(join_args(ctx));
-    return 0;
+    int i;
+    for (i = 0; i < argc; ++i) {
+        const char *s = JS_ToCString(c, argv[i]);
+        if (!s) {
+            JS_FreeValue(c, JS_GetException(c));
+            continue;
+        }
+        if (i) sink(" ");
+        sink(s);
+        JS_FreeCString(c, s);
+    }
 }
-static duk_ret_t js_log(duk_context *ctx)
+static char line[512];
+static void to_line(const char *s)
 {
-    serial_write_line(join_args(ctx));
-    return 0;
+    size_t n = strlen(line), k = strlen(s);
+    if (k > sizeof(line) - 1 - n) k = sizeof(line) - 1 - n;
+    memcpy(line + n, s, k);
+    line[n + k] = '\0';
 }
-static duk_ret_t js_has(duk_context *c)
+static JSValue js_write(JSContext *c, JSValueConst self, int argc, JSValueConst *argv)
 {
-    duk_push_boolean(c, find_id(duk_require_string(c, 0)) != 0);
-    return 1;
+    join_args(c, argc, argv, emit_str);
+    return JS_UNDEFINED;
 }
-static duk_ret_t js_get(duk_context *c)
+static JSValue js_log(JSContext *c, JSValueConst self, int argc, JSValueConst *argv)
+{
+    line[0] = '\0';
+    join_args(c, argc, argv, to_line);
+    serial_write_line(line);
+    return JS_UNDEFINED;
+}
+
+/* the C string of argument i, freed by DONE */
+#define STR(var, i) \
+    const char *var = JS_ToCString(c, argv[i]); \
+    if (!var) return JS_EXCEPTION
+#define DONE(var) JS_FreeCString(c, var)
+#define NATIVE(name) static JSValue name(JSContext *c, JSValueConst self, int argc, JSValueConst *argv)
+
+NATIVE(js_has)
+{
+    STR(id, 0);
+    int r = find_id(id) != 0;
+    DONE(id);
+    return JS_NewBool(c, r);
+}
+NATIVE(js_get)
 {
     char *from, *to;
-    if (!inner(duk_require_string(c, 0), &from, &to))
-        return 0;
-    duk_push_lstring(c, from, to - from);
-    return 1;
+    STR(id, 0);
+    int r = inner(id, &from, &to);
+    DONE(id);
+    return r ? JS_NewStringLen(c, from, to - from) : JS_UNDEFINED;
 }
-static duk_ret_t js_set(duk_context *c)
+NATIVE(js_set)
 {
-    const char *id = duk_require_string(c, 0);
-    duk_size_t len;
-    const char *html = duk_require_lstring(c, 1, &len);
+    size_t len;
     char *from, *to;
-
-    if (inner(id, &from, &to) && !splice(from, to, html, len))
-        return duk_range_error(c, "page too large");
-    return 0;
+    int ok = 1;
+    STR(id, 0);
+    const char *html = JS_ToCStringLen(c, &len, argv[1]);
+    if (html && inner(id, &from, &to))
+        ok = splice(from, to, html, len);
+    DONE(id);
+    if (!html) return JS_EXCEPTION;
+    DONE(html);
+    return ok ? JS_UNDEFINED : JS_ThrowRangeError(c, "page too large");
 }
-static duk_ret_t js_getattr(duk_context *c)
+NATIVE(js_getattr)
 {
     static char v[2048];
-    char *t = find_id(duk_require_string(c, 0));
-    if (!t || !html_attr(t, duk_require_string(c, 1), v, sizeof(v)))
-        return 0;
-    duk_push_string(c, v);
-    return 1;
+    STR(id, 0);
+    STR(name, 1);
+    char *t = find_id(id);
+    int r = t && html_attr(t, name, v, sizeof(v));
+    DONE(id);
+    DONE(name);
+    return r ? JS_NewString(c, v) : JS_UNDEFINED;
 }
-static duk_ret_t js_setattr(duk_context *c)
+NATIVE(js_setattr)
 {
-    char *t = find_id(duk_require_string(c, 0));
-    const char *name = duk_require_string(c, 1), *e;
+    STR(id, 0);
+    STR(name, 1);
+    STR(value, 2);
+    JSValue result = JS_UNDEFINED;
+    const char *e;
+    char *t = find_id(id);
     for (e = name; word_char(*e); ++e) ;
     if (*e || e == name)
-        return duk_type_error(c, "bad attribute name");
-    if (t && !set_attr(t, name, duk_require_string(c, 2)))
-        return duk_range_error(c, "page too large");
-    return 0;
+        result = JS_ThrowTypeError(c, "bad attribute name");
+    else if (t && !set_attr(t, name, value))
+        result = JS_ThrowRangeError(c, "page too large");
+    DONE(id);
+    DONE(name);
+    DONE(value);
+    return result;
 }
 /* query(selector, scope id or null) -> array of element ids */
-static duk_ret_t js_query(duk_context *c)
+static JSValue run_query(JSContext *c, const char *sel, const char *scope)
 {
-    const char *sel = duk_require_string(c, 0), *check = sel;
+    const char *check = sel;
     char *found[FOUND_MAX], *from = out, *to = out + out_len, id[ID_MAX];
     struct part parts[PARTS_MAX];
     int n, i;
 
     do {
         if (parse_selector(&check, parts) < 0)
-            return duk_syntax_error(c, "unsupported selector: %s", sel);
+            return JS_ThrowSyntaxError(c, "unsupported selector: %s", sel);
     } while (*check);
-    if (!duk_is_null_or_undefined(c, 1)) {
-        if (!inner(duk_require_string(c, 1), &from, &to))
-            from = to = out;
-    }
+    if (scope && !inner(scope, &from, &to))
+        from = to = out;
     n = query(sel, from, to, found, FOUND_MAX);
     /* last first: adding an id only moves the text after it */
-    duk_push_array(c);
+    JSValue a = JS_NewArray(c);
     for (i = n - 1; i >= 0; --i) {
         ensure_id(found[i], id);
-        duk_push_string(c, id);
-        duk_put_prop_index(c, -2, i);
+        JS_SetPropertyUint32(c, a, i, JS_NewString(c, id));
     }
-    return 1;
+    return a;
 }
-static duk_ret_t js_listen(duk_context *c)
+NATIVE(js_query)
 {
-    const char *id = duk_require_string(c, 0);
-    int on = duk_to_boolean(c, 1), i = listening_to(id);
+    const char *scope = 0;
+    STR(sel, 0);
+    if (!JS_IsNull(argv[1]) && !JS_IsUndefined(argv[1]))
+        scope = JS_ToCString(c, argv[1]);
+    JSValue r = run_query(c, sel, scope);
+    DONE(sel);
+    if (scope) DONE(scope);
+    return r;
+}
+NATIVE(js_listen)
+{
+    STR(id, 0);
+    int on = JS_ToBool(c, argv[1]), i = listening_to(id), full = 0;
 
     if (i >= 0 && !on)
         listening[i][0] = '\0';
-    if (i >= 0 || !on || strlen(id) >= ID_MAX)
-        return 0;
-    for (i = 0; i < LISTEN_MAX; ++i)
-        if (!listening[i][0]) {
-            memcpy(listening[i], id, strlen(id) + 1);
-            return 0;
-        }
-    return duk_range_error(c, "too many click handlers");
+    if (i < 0 && on && strlen(id) < ID_MAX) {
+        for (i = 0; i < LISTEN_MAX && listening[i][0]; ++i) ;
+        if (i < LISTEN_MAX) memcpy(listening[i], id, strlen(id) + 1);
+        else full = 1;
+    }
+    DONE(id);
+    return full ? JS_ThrowRangeError(c, "too many click handlers") : JS_UNDEFINED;
 }
-
-static duk_ret_t js_getvalue(duk_context *c)
+NATIVE(js_getvalue)
 {
     static char v[4096];
-    char *t = find_id(duk_require_string(c, 0));
+    STR(id, 0);
+    char *t = find_id(id);
+    DONE(id);
     if (!t)
-        return 0;
+        return JS_UNDEFINED;
     js_field(t, v, sizeof(v));
-    duk_push_string(c, v);
-    return 1;
+    return JS_NewString(c, v);
 }
-static duk_ret_t js_setvalue(duk_context *c)
+NATIVE(js_setvalue)
 {
-    char *t = find_id(duk_require_string(c, 0));
+    STR(id, 0);
+    STR(value, 1);
+    char *t = find_id(id);
     if (t)
-        js_set_field(t, duk_require_string(c, 1));
-    return 0;
+        js_set_field(t, value);
+    DONE(id);
+    DONE(value);
+    return JS_UNDEFINED;
 }
 /* timer(ms, repeats) -> id */
-static duk_ret_t js_timer(duk_context *c)
+NATIVE(js_timer)
 {
-    double ms = duk_to_number(c, 0);
-    int repeats = duk_to_boolean(c, 1), i;
+    double ms;
+    int repeats = JS_ToBool(c, argv[1]), i;
     unsigned int ticks;
+
+    if (JS_ToFloat64(c, &ms, argv[0]))
+        return JS_EXCEPTION;
 
     if (!(ms > 0)) ms = 0;
     if (ms > 3600000) ms = 3600000;
@@ -755,18 +828,20 @@ static duk_ret_t js_timer(duk_context *c)
             timers[i].id = ++next_timer;
             timers[i].due = pit_get_ticks() + ticks;
             timers[i].every = repeats ? ticks : 0;
-            duk_push_int(c, next_timer);
-            return 1;
+            return JS_NewInt32(c, next_timer);
         }
-    return duk_range_error(c, "too many timers");
+    return JS_ThrowRangeError(c, "too many timers");
 }
-static duk_ret_t js_untimer(duk_context *c)
+NATIVE(js_untimer)
 {
-    int id = duk_to_int(c, 0), i;
+    int id, i;
+
+    if (JS_ToInt32(c, &id, argv[0]))
+        return JS_EXCEPTION;
     for (i = 0; i < TIMER_MAX; ++i)
         if (timers[i].id == id)
             timers[i].id = 0;
-    return 0;
+    return JS_UNDEFINED;
 }
 
 /* the part of the DOM that is easier to write in JavaScript */
@@ -830,8 +905,32 @@ static const char prelude[] =
     "  g.window = g.self = g;"
     "  g.navigator = { userAgent: 'NebulaOS', language: 'en' };"
     "  g.location = { href: '', hostname: '', pathname: '/', search: '', protocol: 'https:' };"
-    "  g.addEventListener = function() {};"
-    "  document.cookie = ''; document.addEventListener = function() {};"
+    /* DOMContentLoaded and load, fired once all the page's scripts have run */
+    "  var waiting = [];"
+    "  function listen_page(who) {"
+    "    who.addEventListener = function(type, f) {"
+    "      if (typeof f === 'function') waiting.push({ who: who, type: type, f: f }); };"
+    "    who.removeEventListener = function(type, f) {"
+    "      waiting = waiting.filter(function(w) {"
+    "        return w.who !== who || w.type !== type || w.f !== f; }); };"
+    "  }"
+    "  listen_page(g); listen_page(document);"
+    "  document.cookie = ''; document.readyState = 'loading';"
+    "  function call(f, who, e) {"
+    "    try { f.call(who, e); } catch (x) { console.log(String(x)); } }"
+    "  g.__ready = function(type, code) {"
+    "    function event(target) {"
+    "      return { type: type, target: target, preventDefault: function() {},"
+    "               stopPropagation: function() {} }; }"
+    "    var first = type === 'DOMContentLoaded';"
+    "    document.readyState = first ? 'interactive' : 'complete';"
+    "    (first ? [document, g] : [g]).forEach(function(who) {"
+    "      waiting.filter(function(w) { return w.who === who && w.type === type; })"
+    "             .forEach(function(w) { call(w.f, who, event(document)); }); });"
+    "    if (!first && typeof g.onload === 'function') call(g.onload, g, event(document));"
+    "    if (code !== null) call(new Function('event', code), g, event(document));"
+    "  };"
+    "  console.error = console.warn = console.info = console.debug = console.log;"
     "  document.getElementById = function(id) {"
     "    id = String(id); return has(id) ? wrap(id) : null; };"
     "  document.querySelectorAll = function(s) { return query(String(s), null).map(wrap); };"
@@ -840,7 +939,8 @@ static const char prelude[] =
     "  g.__fire = function(key, type, code) {"
     "    var self = wrap(key), h = handlers[key], r;"
     "    var e = { type: type, target: self, defaultPrevented: false,"
-    "              preventDefault: function() { this.defaultPrevented = true; } };"
+    "              preventDefault: function() { this.defaultPrevented = true; },"
+    "              stopPropagation: function() {} };"
     "    if (h && h[type]) r = h[type].call(self, e);"
     "    else if (code !== null) r = new Function('event', code).call(self, e);"
     "    return r !== false && !e.defaultPrevented;"
@@ -866,13 +966,6 @@ static const char prelude[] =
     "  };"
     "})";
 
-static void add_object(duk_context *ctx, const char *obj, const char *fn, duk_c_function f)
-{
-    duk_push_object(ctx);
-    duk_push_c_function(ctx, f, DUK_VARARGS);
-    duk_put_prop_string(ctx, -2, fn);
-    duk_put_global_string(ctx, obj);
-}
 
 static void fpu_init(void)
 {
@@ -890,32 +983,117 @@ static void report(const char *e)
     serial_write_line(e);
 }
 
+static void report_exception(void)
+{
+    JSValue e = JS_GetException(ctx);
+    const char *s = JS_ToCString(ctx, e);
+    report(s ? s : "[js] error (out of memory?)");
+    if (s) JS_FreeCString(ctx, s);
+    JS_FreeValue(ctx, e);
+}
+
+/* takes ownership of v; 0 if it was an exception */
+static int check(JSValue v)
+{
+    if (JS_IsException(v)) {
+        report_exception();
+        return 0;
+    }
+    JS_FreeValue(ctx, v);
+    return 1;
+}
+
+/* promise reactions (then, await) */
+static void run_jobs(void)
+{
+    JSContext *c;
+    int r;
+    while ((int)(pit_get_ticks() - deadline) < 0 &&
+           (r = JS_ExecutePendingJob(rt, &c)) != 0)
+        if (r < 0)
+            report_exception();
+}
+
+/* src must be NUL terminated at src[len] */
 static void run(const char *src, unsigned int len)
 {
-    if (duk_peval_lstring(ctx, src, len) != 0)
-        report(duk_safe_to_string(ctx, -1));
-    duk_pop(ctx);
+    check(JS_Eval(ctx, src, len, "page", JS_EVAL_TYPE_GLOBAL));
+    run_jobs();
+}
+
+static void add_object(JSValue global, const char *obj, const char *fn, JSCFunction *f)
+{
+    JSValue o = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, o, fn, JS_NewCFunction(ctx, f, fn, 1));
+    JS_SetPropertyStr(ctx, global, obj, o);
 }
 
 static void boot(void)
 {
-    static const duk_c_function natives[] = { js_has, js_get, js_set, js_listen,
-                                             js_getattr, js_setattr, js_query,
-                                             js_getvalue, js_setvalue,
-                                             js_timer, js_untimer, js_parent };
+    static JSCFunction *const natives[] = { js_has, js_get, js_set, js_listen,
+                                            js_getattr, js_setattr, js_query,
+                                            js_getvalue, js_setvalue,
+                                            js_timer, js_untimer, js_parent };
     static const int nargs[] = { 1, 1, 2, 2, 2, 3, 2, 1, 2, 2, 1, 1 };
+    JSValue global = JS_GetGlobalObject(ctx), args[13], fn;
     int i;
 
-    add_object(ctx, "document", "write", js_write);
-    add_object(ctx, "console", "log", js_log);
-    if (duk_peval_string(ctx, prelude) == 0) {
-        duk_push_global_object(ctx);
-        for (i = 0; i < 12; ++i)
-            duk_push_c_function(ctx, natives[i], nargs[i]);
-        if (duk_pcall(ctx, 13) != 0)
-            report(duk_safe_to_string(ctx, -1));
+    add_object(global, "document", "write", js_write);
+    add_object(global, "console", "log", js_log);
+    fn = JS_Eval(ctx, prelude, sizeof(prelude) - 1, "prelude", JS_EVAL_TYPE_GLOBAL);
+    args[0] = global;
+    for (i = 0; i < 12; ++i)
+        args[i + 1] = JS_NewCFunction(ctx, natives[i], "native", nargs[i]);
+    if (!JS_IsException(fn))
+        check(JS_Call(ctx, fn, JS_UNDEFINED, 13, args));
+    else
+        report_exception();
+    JS_FreeValue(ctx, fn);
+    for (i = 0; i < 13; ++i)
+        JS_FreeValue(ctx, args[i]);
+}
+
+/* the interrupt handler stops scripts that run too long */
+static int interrupt(JSRuntime *r, void *opaque)
+{
+    (void)r; (void)opaque;
+    if ((int)(pit_get_ticks() - deadline) >= 0) {
+        timed_out = 1;
+        return 1;
     }
-    duk_pop(ctx);
+    return 0;
+}
+
+static const JSMallocFunctions allocator = {
+    heap_alloc, heap_free, heap_realloc, heap_usable
+};
+
+/* DOMContentLoaded or load; code is <body onload>, or 0 */
+static void ready(const char *type, const char *code)
+{
+    JSValue global = JS_GetGlobalObject(ctx), fn, args[2];
+
+    fn = JS_GetPropertyStr(ctx, global, "__ready");
+    args[0] = JS_NewString(ctx, type);
+    args[1] = code ? JS_NewString(ctx, code) : JS_NULL;
+    check(JS_Call(ctx, fn, JS_UNDEFINED, 2, args));
+    JS_FreeValue(ctx, args[0]);
+    JS_FreeValue(ctx, args[1]);
+    JS_FreeValue(ctx, fn);
+    JS_FreeValue(ctx, global);
+    run_jobs();
+}
+
+static void page_ready(void)
+{
+    static char code[1024];
+    const char *s, *body = 0;
+
+    ready("DOMContentLoaded", 0);
+    for (s = out; *s && !body; ++s)
+        if (tag(s, "<body") && name_end(s[5]))
+            body = s;
+    ready("load", body && html_attr(body, "onload", code, sizeof(code)) ? code : 0);
 }
 
 static void load(void *arg)
@@ -923,9 +1101,19 @@ static void load(void *arg)
     const char *s = arg, *body, *end;
     static char src[256];
 
-    ctx = duk_create_heap(js_alloc, js_realloc, js_free, 0, js_fatal);
-    if (!ctx)
+    rt = JS_NewRuntime2(&allocator, 0);
+    if (!rt)
         return;
+    JS_UpdateStackTop(rt);
+    JS_SetMaxStackSize(rt, STACK_MAX - 64u * 1024u);
+    JS_SetMemoryLimit(rt, HEAP_MAX);
+    JS_SetInterruptHandler(rt, interrupt, 0);
+    ctx = JS_NewContext(rt);
+    if (!ctx) {
+        JS_FreeRuntime(rt);
+        rt = 0;
+        return;
+    }
     boot();
     while (*s) {
         if (tag(s, "<!--")) {             /* a commented out script must not run */
@@ -941,10 +1129,10 @@ static void load(void *arg)
                 const char *text;
                 int n = web_load_script(src, &text);
                 deadline = pit_get_ticks() + TIME_MAX;   /* not the network's time */
-                if (n >= 0) run(text, (unsigned int)n);
+                if (n >= 0) run_copy(text, (unsigned int)n);
                 else report("[js] could not load a script");
             } else {
-                run(body, end - body);
+                run_copy(body, end - body);
             }
             s = html_tag_end(end);
             if (*s) ++s;
@@ -953,6 +1141,7 @@ static void load(void *arg)
             out[out_len] = '\0';          /* scripts search the page so far */
         }
     }
+    page_ready();
 }
 
 /* runs the handler; 0 if it cancelled the default action */
@@ -960,17 +1149,24 @@ static int fire(const char *id, const char *type, const char *attribute)
 {
     static char code[1024];
     char *t = find_id(id);            /* an earlier handler may have moved it */
-    int has_code = t && html_attr(t, attribute, code, sizeof(code)), go = 1;
+    int has_code = t && html_attr(t, attribute, code, sizeof(code)), go = 1, i;
+    JSValue global = JS_GetGlobalObject(ctx), fn, r, args[3];
 
-    duk_get_global_string(ctx, "__fire");
-    duk_push_string(ctx, id);
-    duk_push_string(ctx, type);
-    if (has_code) duk_push_string(ctx, code); else duk_push_null(ctx);
-    if (duk_pcall(ctx, 3) != 0)
-        report(duk_safe_to_string(ctx, -1));
+    fn = JS_GetPropertyStr(ctx, global, "__fire");
+    args[0] = JS_NewString(ctx, id);
+    args[1] = JS_NewString(ctx, type);
+    args[2] = has_code ? JS_NewString(ctx, code) : JS_NULL;
+    r = JS_Call(ctx, fn, JS_UNDEFINED, 3, args);
+    if (JS_IsException(r))
+        report_exception();
     else
-        go = duk_to_boolean(ctx, -1);
-    duk_pop(ctx);
+        go = JS_ToBool(ctx, r);
+    for (i = 0; i < 3; ++i)
+        JS_FreeValue(ctx, args[i]);
+    JS_FreeValue(ctx, r);
+    JS_FreeValue(ctx, fn);
+    JS_FreeValue(ctx, global);
+    run_jobs();
     return go;
 }
 
@@ -998,38 +1194,51 @@ static void change(void *arg)
 static void run_timer(void *arg)
 {
     int i, id = *(int *)arg;
+    JSValue global = JS_GetGlobalObject(ctx), fn, arg0 = JS_NewInt32(ctx, id);
 
-    duk_get_global_string(ctx, "__timer");
-    duk_push_int(ctx, id);
-    if (duk_pcall(ctx, 1) != 0) {
-        report(duk_safe_to_string(ctx, -1));
+    fn = JS_GetPropertyStr(ctx, global, "__timer");
+    if (!check(JS_Call(ctx, fn, JS_UNDEFINED, 1, &arg0))) {
         dirty = 1;
         for (i = 0; i < TIMER_MAX; ++i)   /* do not repeat the error forever */
             if (timers[i].id == id)
                 timers[i].id = 0;
     }
-    duk_pop(ctx);
+    JS_FreeValue(ctx, fn);
+    JS_FreeValue(ctx, global);
+    run_jobs();
 }
 
 static void destroy(void *arg)
 {
     (void)arg;
-    duk_destroy_heap(ctx);
+    JS_FreeContext(ctx);
+    JS_FreeRuntime(rt);
     ctx = 0;
+    rt = 0;
+}
+
+static void enter(void *arg)
+{
+    struct { void (*fn)(void *); void *arg; } *call = arg;
+    if (rt)
+        JS_UpdateStackTop(rt);
+    call->fn(call->arg);
 }
 
 static void on_js_stack(void (*fn)(void *), const void *arg)
 {
+    struct { void (*fn)(void *); void *arg; } call = { fn, (void *)arg };
     fpu_init();
+    timed_out = 0;
     deadline = pit_get_ticks() + TIME_MAX;
-    js_on_stack(fn, (void *)arg, js_stack + STACK_MAX);
+    js_on_stack(enter, &call, js_stack + STACK_MAX);
 }
 
 static int uses_js(const char *s)
 {
     for (; *s; ++s)
         if (script_open(s) || tag(s, "onclick") || tag(s, "<input") ||
-            tag(s, "<textarea") || tag(s, "<form"))
+            tag(s, "<textarea") || tag(s, "<form") || tag(s, "onload="))
             return 1;
     return 0;
 }

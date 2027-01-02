@@ -9,7 +9,7 @@
 #include "../include/string.h"
 #include <stdint.h>
 
-#define KERNEL_HEAP_SIZE (8u * 1024u * 1024u)
+#define KERNEL_HEAP_SIZE (16u * 1024u * 1024u)
 #define HEAP_ALIGNMENT 16u
 #define HEAP_BLOCK_MAGIC 0x4E42484Du /* "NBHM" */
 

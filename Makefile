@@ -121,7 +121,8 @@ CORE_OBJS += $(BUILD_DIR)/image.o
 CORE_OBJS += $(BUILD_DIR)/doc_viewer.o
 CORE_OBJS += $(BUILD_DIR)/web.o
 CORE_OBJS += $(BUILD_DIR)/js.o $(BUILD_DIR)/jsmath.o $(BUILD_DIR)/setjmp.o $(BUILD_DIR)/jslibc.o
-CORE_OBJS += $(BUILD_DIR)/duktape.o $(BUILD_DIR)/duk_minimal_printf.o
+# QuickJS: run scripts/get_quickjs.sh once before building
+CORE_OBJS += $(BUILD_DIR)/qjslibc.o $(addprefix $(BUILD_DIR)/qjs/,quickjs.o dtoa.o libregexp.o libunicode.o cutils.o)
 ALL_OBJS = $(BOOT_ASM_OBJS) $(BOOT_C_OBJS) $(KERNEL_OBJS) $(DRIVER_OBJS) $(LIB_OBJS) $(CORE_OBJS) $(ICON_OBJS) $(SECURITY_OBJS) $(TEST_OBJS) $(ARCH_OBJS) $(ARCH_ASM_OBJS) $(MM_OBJS) $(SYS_OBJS) $(LOADER_OBJS)
 
 # Targets
@@ -323,9 +324,9 @@ $(BUILD_DIR)/terminal_app.o: apps/terminal/terminal.c apps/terminal/terminal.h |
 	$(CC) $(CFLAGS) -c $< -o $@
 	@echo "  [CC]    $< -> $@"
 
-# JavaScript (Duktape): built against our own tiny libc headers, not the host's
+# JavaScript and HTTPS: built against our own tiny libc headers, not the host's
 JS_CFLAGS = $(filter-out -Iinclude,$(CFLAGS)) -nostdinc \
-  -isystem $(shell $(CC) -print-file-name=include) -Iapps/web/jslibc -Ithird_party/duktape \
+  -isystem $(shell $(CC) -print-file-name=include) -Iapps/web/jslibc \
   -U__linux__ -U__linux -Ulinux -U__unix__ -U__unix -Uunix -U__gnu_linux__
 
 # HTTPS (BearSSL): run scripts/get_bearssl.sh once before building
@@ -343,18 +344,29 @@ $(BUILD_DIR)/bearssl/%.o: third_party/bearssl/src/%.c
 $(BUILD_DIR)/tls.o: apps/web/tls.c apps/web/tls.h apps/web/trust.inc | $(BUILD_DIR)
 	$(CC) $(BR_CFLAGS) -c $< -o $@
 
-$(BUILD_DIR)/js.o: apps/web/js.c apps/web/js.h third_party/duktape/duk_config.h | $(BUILD_DIR)
-	$(CC) $(JS_CFLAGS) -c $< -o $@
 $(BUILD_DIR)/jslibc.o: apps/web/jslibc.c | $(BUILD_DIR)
 	$(CC) $(JS_CFLAGS) -fno-tree-loop-distribute-patterns -c $< -o $@
 $(BUILD_DIR)/jsmath.o: apps/web/jsmath.c | $(BUILD_DIR)
 	$(CC) $(JS_CFLAGS) -c $< -o $@
+QJS_CFLAGS = $(filter-out -Iinclude,$(CFLAGS)) -nostdinc \
+  -isystem $(shell $(CC) -print-file-name=include) -Iapps/web/qjslibc \
+  -U__linux__ -U__linux -Ulinux -U__unix__ -U__unix -Uunix -U__gnu_linux__ \
+  -DNEBULAOS -DCONFIG_VERSION='"$(shell cat third_party/quickjs/VERSION 2>/dev/null)"'
+
+third_party/quickjs/%.c:
+	@echo "QuickJS is missing: run scripts/get_quickjs.sh first"; false
+
+$(BUILD_DIR)/qjs/%.o: third_party/quickjs/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(QJS_CFLAGS) -w -c $< -o $@
+$(BUILD_DIR)/js.o: apps/web/js.c apps/web/js.h | $(BUILD_DIR)
+	@test -f third_party/quickjs/quickjs.h || { echo "QuickJS is missing: run scripts/get_quickjs.sh first"; false; }
+	$(CC) $(QJS_CFLAGS) -Wno-unused-parameter -c $< -o $@
+$(BUILD_DIR)/qjslibc.o: apps/web/qjslibc.c | $(BUILD_DIR)
+	$(CC) $(QJS_CFLAGS) -fno-builtin -c $< -o $@
+
 $(BUILD_DIR)/setjmp.o: apps/web/setjmp.S | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
-$(BUILD_DIR)/duktape.o: third_party/duktape/duktape.c third_party/duktape/duk_config.h | $(BUILD_DIR)
-	$(CC) $(JS_CFLAGS) -w -c $< -o $@
-$(BUILD_DIR)/duk_minimal_printf.o: third_party/duktape/duk_minimal_printf.c | $(BUILD_DIR)
-	$(CC) $(JS_CFLAGS) -w -c $< -o $@
 
 $(BUILD_DIR)/web.o: apps/web/web.c apps/web/web.h | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@

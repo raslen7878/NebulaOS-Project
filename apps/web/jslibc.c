@@ -1,4 +1,4 @@
-/* The libc functions Duktape (and gcc's own code) call as real symbols. */
+/* The libc functions JavaScript, BearSSL and gcc's own code call as real symbols. */
 #include <stddef.h>
 
 void *memcpy(void *d, const void *s, size_t n)
@@ -36,7 +36,7 @@ int strncmp(const char *a, const char *b, size_t n)
 }
 int strcmp(const char *a, const char *b) { return strncmp(a, b, (size_t)-1); }
 
-/* Duktape gets its own allocator and fatal handler, so these are never used;
+/* QuickJS gets its own allocator, so these are never used;
  * they only satisfy the linker. */
 void abort(void) { for (;;) __asm__ volatile("cli; hlt"); }
 void *realloc(void *p, size_t n) { (void)p; (void)n; return 0; }

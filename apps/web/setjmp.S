@@ -1,4 +1,4 @@
-/* i386 cdecl setjmp/longjmp for Duktape's error handling. */
+/* i386 cdecl setjmp/longjmp for the JavaScript code. */
 .text
 .global setjmp
 setjmp:

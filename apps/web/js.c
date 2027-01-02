@@ -1091,6 +1091,80 @@ static const char prelude[] =
     "    made[key] = { tag: tag, attrs: {}, parts: [], parent: null };\n"
     "    return wrap(key);\n"
     "  };\n"
+    "  function noIds(s) { return String(s).replace(/ id=\"_nb\\w*\"/g, ''); }\n"
+    "  function siblings(el) { var p = el.parentElement; return p ? p.children : []; }\n"
+    "  P.hasAttribute = function(n) { return this.getAttribute(n) !== null; };\n"
+    "  P.removeAttribute = function(n) {\n"
+    "    var r = made[this.key]; n = String(n).toLowerCase();\n"
+    "    if (n === 'id') return;\n"
+    "    if (r) { if (r.attrs) delete r.attrs[n]; } else __dom.removeAttr(this.key, n);\n"
+    "  };\n"
+    "  prop('parentNode', function() { return this.parentElement; });\n"
+    "  prop('firstChild', function() { return this.children[0] || null; });\n"
+    "  prop('nextElementSibling', function() {\n"
+    "    var a = siblings(this), i = a.indexOf(this); return i >= 0 && a[i + 1] || null; });\n"
+    "  prop('nextSibling', function() { return this.nextElementSibling; });\n"
+    "  P.matches = function(s) { return document.querySelectorAll(s).indexOf(this) >= 0; };\n"
+    "  P.closest = function(s) {\n"
+    "    var all = document.querySelectorAll(s);\n"
+    "    for (var e = this; e; e = e.parentElement) if (all.indexOf(e) >= 0) return e;\n"
+    "    return null;\n"
+    "  };\n"
+    "  P.replaceWith = function(n) {\n"
+    "    var p = this.parentElement;\n"
+    "    if (!p || n === this) return;\n"
+    "    p.insertBefore(node(n), this); this.remove();\n"
+    "  };\n"
+    "  P.replaceChild = function(n, old) {\n"
+    "    if (n !== old) { this.insertBefore(n, old); old.remove(); } return old; };\n"
+    "  prop('outerHTML', function() {\n"
+    "    var r = made[this.key], s = r ? html(this.key) : __dom.outer(this.key);\n"
+    "    return s === undefined ? '' : noIds(s); });\n"
+    "  P.cloneNode = function(deep) {\n"
+    "    var el = document.createElement(this.tagName.toLowerCase()), r = made[el.key];\n"
+    "    var s = this.outerHTML, open = /^<[^\\s\\/>]+((?:\"[^\"]*\"|'[^']*'|[^'\">])*)>/.exec(s);\n"
+    "    var re = /([^\\s=\\/]+)(?:\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+)))?/g, m;\n"
+    "    while (open && (m = re.exec(open[1]))) {\n"
+    "      var n = m[1].toLowerCase();\n"
+    "      if (n !== 'id') r.attrs[n] = unesc(m[2] || m[3] || m[4] || '');\n"
+    "    }\n"
+    "    if (deep && !VOID.test(r.tag)) r.parts = [noIds(this.innerHTML)];\n"
+    "    return el;\n"
+    "  };\n"
+    "  document.getElementsByClassName = P.getElementsByClassName = function(c) {\n"
+    "    var s = String(c).trim().split(/\\s+/).join('.');\n"
+    "    return s ? this.querySelectorAll('.' + s) : []; };\n"
+    "  document.getElementsByTagName = P.getElementsByTagName = function(t) {\n"
+    "    return this.querySelectorAll(String(t).toLowerCase()); };\n"
+    "  prop('innerText', function() { return this.textContent; },\n"
+    "       function(v) { this.textContent = v; });\n"
+    "  var PLACES = { beforebegin: 2, afterbegin: 1, beforeend: 0, afterend: 3 };\n"
+    "  P.insertAdjacentHTML = function(pos, s) {\n"
+    "    var where = PLACES[String(pos).toLowerCase()], key = this.key, r = made[key];\n"
+    "    if (where === undefined) throw new Error('bad position');\n"
+    "    s = String(s);\n"
+    "    if (!r) { insert(key, s, where); return; }\n"
+    "    if (where < 2) {\n"
+    "      if (r.parts) r.parts[where ? 'unshift' : 'push'](s);\n"
+    "    } else if (r.parent !== null) {\n"
+    "      if (!made[r.parent]) { insert(r.parent, s, 0); return; }\n"
+    "      var parts = made[r.parent].parts, i = 0;\n"
+    "      while (i < parts.length && parts[i].k !== key) ++i;\n"
+    "      parts.splice(where === 2 ? i : i + 1, 0, s);\n"
+    "    }\n"
+    "  };\n"
+    "  prop('dataset', function() {\n"
+    "    var el = this;\n"
+    "    function attr(n) {\n"
+    "      return 'data-' + String(n).replace(/[A-Z]/g, function(c) { return '-' + c.toLowerCase(); }); }\n"
+    "    return new Proxy({}, {\n"
+    "      get: function(o, n) {\n"
+    "        if (typeof n !== 'string') return undefined;\n"
+    "        var v = el.getAttribute(attr(n)); return v === null ? undefined : v; },\n"
+    "      set: function(o, n, v) { el.setAttribute(attr(n), v); return true; },\n"
+    "      has: function(o, n) { return el.hasAttribute(attr(n)); },\n"
+    "      deleteProperty: function(o, n) { el.removeAttribute(attr(n)); return true; } });\n"
+    "  });\n"
     "  document.createTextNode = function(s) { return new Text(s); };\n"
     "  Object.defineProperty(document, 'body', { get: function() {\n"
     "    return wrap(query('body', null)[0] || '__page'); } });\n"
@@ -1215,9 +1289,14 @@ static void run(const char *src, unsigned int len)
 
 static void add_object(JSValue global, const char *obj, const char *fn, JSCFunction *f)
 {
-    JSValue o = JS_NewObject(ctx);
+    JSValue o = JS_GetPropertyStr(ctx, global, obj);
+    if (!JS_IsObject(o)) {
+        JS_FreeValue(ctx, o);
+        o = JS_NewObject(ctx);
+        JS_SetPropertyStr(ctx, global, obj, JS_DupValue(ctx, o));
+    }
     JS_SetPropertyStr(ctx, o, fn, JS_NewCFunction(ctx, f, fn, 1));
-    JS_SetPropertyStr(ctx, global, obj, o);
+    JS_FreeValue(ctx, o);
 }
 
 /* textContent through the Lexbor tree. Both return nothing when the tree
@@ -1347,9 +1426,13 @@ NATIVE(js_insert)
         out_len = n;
         dirty = found = 1;
     } else {
+        char *t, *end;
         if (where == 2)
             at = find_id(id);
-        else if (inner(id, &from, &to))
+        else if (where == 3) {
+            if ((t = find_id(id)) && outer_at(t, &end))
+                at = end;
+        } else if (inner(id, &from, &to))
             at = where ? from : to;
         if (at) {
             found = 1;
@@ -1409,6 +1492,85 @@ NATIVE(js_query)
     if (scope) DONE(scope);
     return r;
 }
+NATIVE(js_outer)
+{
+    char *t, *end;
+    JSValue r = JS_UNDEFINED;
+    STR(id, 0);
+    t = find_id(id);
+    DONE(id);
+    if (t && outer_at(t, &end))
+        r = JS_NewStringLen(c, t, end - t);
+    return r;
+}
+/* cuts the attribute out of the opening tag (used while the page loads) */
+static void cut_attr(char *t, const char *name)
+{
+    char *s = t + 1;
+
+    while (*s && !is_space(*s) && *s != '>' && *s != '/')
+        ++s;
+    while (*s && *s != '>') {
+        char *from = s, *word, q;
+        const char *n = name;
+
+        while (is_space(*s) || *s == '/')
+            ++s;
+        word = s;
+        while (*s && !is_space(*s) && *s != '=' && *s != '>' && *s != '/')
+            ++s;
+        if (s == word) {
+            if (s == from)
+                ++s;
+            continue;
+        }
+        while (*n && word < s && lower(*word) == lower(*n))
+            ++word, ++n;
+        int same = !*n && word == s;
+        char *end = s;
+        while (is_space(*s))
+            ++s;
+        if (*s == '=') {
+            ++s;
+            while (is_space(*s))
+                ++s;
+            if ((q = *s) == '"' || q == '\'') {
+                for (++s; *s && *s != q; ++s) ;
+                if (*s)
+                    ++s;
+            } else {
+                while (*s && !is_space(*s) && *s != '>')
+                    ++s;
+            }
+            end = s;
+        }
+        s = end;
+        if (same) {
+            splice(from, end, "", 0);
+            return;
+        }
+    }
+}
+NATIVE(js_removeattr)
+{
+    int n = -1;
+    STR(id, 0);
+    STR(name, 1);
+    if (!loading)
+        n = dom_attr_remove(out, out_len, out_version, id, name, tree, sizeof(tree));
+    if (n >= 0) {
+        memcpy(out, tree, n + 1);
+        out_len = n;
+        dirty = 1;
+    } else {
+        char *t = find_id(id);
+        if (t)
+            cut_attr(t, name);
+    }
+    DONE(id);
+    DONE(name);
+    return JS_UNDEFINED;
+}
 static void boot(void)
 {
     static JSCFunction *const natives[] = { js_has, js_get, js_set, js_listen,
@@ -1424,6 +1586,8 @@ static void boot(void)
     add_object(global, "console", "log", js_log);
     add_object(global, "__dom", "getText", js_gettext);
     add_object(global, "__dom", "setText", js_settext);
+    add_object(global, "__dom", "removeAttr", js_removeattr);
+    add_object(global, "__dom", "outer", js_outer);
     fn = JS_Eval(ctx, prelude, sizeof(prelude) - 1, "prelude", JS_EVAL_TYPE_GLOBAL);
     args[0] = global;
     for (i = 0; i < 16; ++i)

@@ -27,6 +27,8 @@ int dom_inner_set(const char *html, unsigned long len, unsigned long version,
 int dom_query(const char *html, unsigned long len, unsigned long version,
               const char *selector, const char *scope, unsigned int *next_id,
               char (*ids)[64], int max, char *to, int to_max, int *new_len);
+int dom_attr_remove(const char *html, unsigned long len, unsigned long version,
+                    const char *id, const char *name, char *to, int max);
 /* frees the tree kept between calls */
 void dom_close(void);
 

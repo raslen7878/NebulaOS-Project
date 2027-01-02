@@ -700,22 +700,62 @@ static void declarations(const char *s, char end, struct style *st, int importan
         if (*s == ';') ++s;
     }
 }
+/* Does the screen satisfy the list of an "@media" rule, which runs from q to
+ * end? Only width, orientation and the screen type are known; a query with
+ * anything else does not match. */
+static int media_matches(const char *q, const char *end)
+{
+    int width = (int)framebuffer_get_width(), ok = 1, negate = 0;
+
+    for (;; ++q) {
+        if (q >= end || *q == ',') {
+            if (ok != negate) return 1;
+            if (q >= end) return 0;
+            ok = 1; negate = 0;
+        } else if (starts(q, "not ")) {
+            negate = 1; q += 3;
+        } else if (starts(q, "print") || starts(q, "speech")) {
+            ok = 0;
+        } else if (*q == '(') {
+            const char *v = blank(q + 1);
+            int most = starts(v, "max-width:"), least = starts(v, "min-width:");
+            if (most || least) {
+                int n = 0;
+                v = blank(v + 10);
+                while (*v >= '0' && *v <= '9' && n < 100000) n = n * 10 + *v++ - '0';
+                while (*v == '.' || (*v >= '0' && *v <= '9')) ++v;
+                if (starts(v, "em") || starts(v, "rem")) n *= 16;
+                if (most ? width > n : width < n) ok = 0;
+            } else if (!starts(v, "orientation: landscape") &&
+                       !starts(v, "orientation:landscape")) {
+                ok = 0;
+            }
+            while (q < end && *q != ')') ++q;
+            if (q >= end) --q;
+        }
+    }
+}
 /* selectors: tag, .class, #id and lists of them; anything else is ignored.
  * A background colour is only meant for the page, so only body may set it. */
-static void parse_css(const char *s)
+static void parse_rules(const char *s, const char *end, int nested)
 {
-    while (*(s = blank(s)) && !starts(s, "</style")) {
+    while (*(s = blank(s)) && (!end || s < end) && !starts(s, "</style")) {
         const char *sel = s, *body;
         int level = 0;
         while (*s && *s != '{' && *s != '<') ++s;
         if (*s != '{') return;
         body = s + 1;
-        do {                                    /* also skips @media {{}} */
+        do {                                    /* over nested {{}} too */
             if (*s == '{') ++level;
             else if (*s == '}') --level;
             ++s;
         } while (*s && level);
-        if (*sel == '@') continue;
+        if (*sel == '@') {
+            if (starts(sel, "@media") && nested < 4 &&
+                media_matches(sel + 6, body - 1))
+                parse_rules(body, level ? 0 : s - 1, nested + 1);
+            continue;
+        }
         while (sel < body - 1) {
             /* one selector of the list, with single spaces and bare '>' */
             char name[SELECTOR];
@@ -768,6 +808,7 @@ static void parse_css(const char *s)
         }
     }
 }
+static void parse_css(const char *s) { parse_rules(s, 0, 0); }
 static void merge(struct style *to, const struct style *from)
 {
     if (from->color != NO_COLOR) { to->color = from->color; to->trans = from->trans; }

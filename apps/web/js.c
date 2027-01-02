@@ -709,47 +709,6 @@ static int outer_at(char *t, char **end)
     return 1;
 }
 /* take(id): removes the element from the page and returns its HTML */
-NATIVE(js_take)
-{
-    char *t, *end;
-    JSValue r = JS_UNDEFINED;
-    STR(id, 0);
-    t = find_id(id);
-    DONE(id);
-    if (t && outer_at(t, &end)) {
-        r = JS_NewStringLen(c, t, end - t);
-        if (!JS_IsException(r))
-            splice(t, end, "", 0);
-    }
-    return r;
-}
-/* insert(id, html, where): 0 at the end of the element, 1 at its start,
- * 2 before it. False if there is no such element. */
-NATIVE(js_insert)
-{
-    size_t len;
-    int where, ok = 1, found = 0;
-    char *from, *to, *at = 0;
-    if (JS_ToInt32(c, &where, argv[2]))
-        return JS_EXCEPTION;
-    STR(id, 0);
-    const char *html = JS_ToCStringLen(c, &len, argv[1]);
-    if (!html) {
-        DONE(id);
-        return JS_EXCEPTION;
-    }
-    if (where == 2)
-        at = find_id(id);
-    else if (inner(id, &from, &to))
-        at = where ? from : to;
-    if (at) {
-        found = 1;
-        ok = splice(at, at, html, len);
-    }
-    DONE(id);
-    DONE(html);
-    return ok ? JS_NewBool(c, found) : JS_ThrowRangeError(c, "page too large");
-}
 /* kids(id): the ids of the element's child elements */
 NATIVE(js_kids)
 {
@@ -1360,6 +1319,71 @@ NATIVE(js_setattr)
     DONE(name);
     DONE(value);
     return result;
+}
+NATIVE(js_take)
+{
+    static char cut[OUT_MAX];
+    int n = -1, cut_len = 0;
+    JSValue r = JS_UNDEFINED;
+    STR(id, 0);
+    if (!loading)
+        n = dom_take(out, out_len, out_version, id, cut, sizeof(cut), &cut_len,
+                     tree, sizeof(tree));
+    if (n >= 0) {
+        r = JS_NewStringLen(c, cut, cut_len);
+        if (!JS_IsException(r)) {
+            memcpy(out, tree, n + 1);
+            out_len = n;
+            dirty = 1;
+        } else {
+            dom_close();        /* the text keeps the element, the tree does not */
+        }
+    } else {
+        char *end, *t = find_id(id);
+        if (t && outer_at(t, &end)) {
+            r = JS_NewStringLen(c, t, end - t);
+            if (!JS_IsException(r))
+                splice(t, end, "", 0);
+        }
+    }
+    DONE(id);
+    return r;
+}
+/* insert(id, html, where): 0 at the end of the element, 1 at its start,
+ * 2 before it. False if there is no such element. */
+NATIVE(js_insert)
+{
+    size_t len;
+    int where, n = -1, ok = 1, found = 0;
+    char *from, *to, *at = 0;
+    if (JS_ToInt32(c, &where, argv[2]))
+        return JS_EXCEPTION;
+    STR(id, 0);
+    const char *html = JS_ToCStringLen(c, &len, argv[1]);
+    if (!html) {
+        DONE(id);
+        return JS_EXCEPTION;
+    }
+    if (!loading)
+        n = dom_insert(out, out_len, out_version, id, html, len, where,
+                       tree, sizeof(tree));
+    if (n >= 0) {
+        memcpy(out, tree, n + 1);
+        out_len = n;
+        dirty = found = 1;
+    } else {
+        if (where == 2)
+            at = find_id(id);
+        else if (inner(id, &from, &to))
+            at = where ? from : to;
+        if (at) {
+            found = 1;
+            ok = splice(at, at, html, len);
+        }
+    }
+    DONE(id);
+    DONE(html);
+    return ok ? JS_NewBool(c, found) : JS_ThrowRangeError(c, "page too large");
 }
 static void boot(void)
 {

@@ -248,6 +248,54 @@ int dom_attr_set(const char *html, unsigned long len, unsigned long version,
                     (const lxb_char_t *)name, strlen(name),
                     (const lxb_char_t *)value, n) != 0, to, max);
 }
+/* removes the element: its own text goes to `cut`, the new page to `to` */
+int dom_take(const char *html, unsigned long len, unsigned long version,
+             const char *id, char *cut, int cut_max, int *cut_len,
+             char *to, int max)
+{
+    lxb_dom_node_t *node = find(html, len, version, id);
+    struct sink sink = { cut, 0, (size_t)cut_max };
+
+    if (!node || node->type != LXB_DOM_NODE_TYPE_ELEMENT || !strcmp(id, "__page")
+        || lxb_html_serialize_tree_cb(node, collect, &sink) != LXB_STATUS_OK)
+        return -1;
+    *cut_len = (int)sink.len;
+    lxb_dom_node_destroy_deep(node);
+    return save(1, to, max);
+}
+/* adds a piece of HTML: where 0 at the end of the element, 1 at its start,
+ * 2 before it */
+int dom_insert(const char *html, unsigned long len, unsigned long version,
+               const char *id, const char *piece, unsigned long n, int where,
+               char *to, int max)
+{
+    lxb_dom_node_t *node = find(html, len, version, id);
+    lxb_dom_node_t *at, *frag, *child, *first;
+
+    if (!node || node->type != LXB_DOM_NODE_TYPE_ELEMENT)
+        return -1;
+    at = where == 2 ? node->parent : node;  /* the element that gets it */
+    if (!at || at->type != LXB_DOM_NODE_TYPE_ELEMENT || lxb_html_node_is_void(at))
+        return -1;
+    frag = lxb_html_document_parse_fragment(live, lxb_dom_interface_element(at),
+                                            (const lxb_char_t *)piece, n);
+    if (!frag) {
+        dom_close();
+        return -1;
+    }
+    first = at->first_child;        /* prepend goes before the old first one */
+    while ((child = frag->first_child)) {
+        lxb_dom_node_remove(child);
+        if (where == 2)
+            lxb_dom_node_insert_before(node, child);
+        else if (where == 1 && first)
+            lxb_dom_node_insert_before(first, child);
+        else
+            lxb_dom_node_insert_child(at, child);
+    }
+    lxb_dom_node_destroy(frag);
+    return save(1, to, max);
+}
 int dom_dump(const char *html, unsigned long len, void (*print)(const char *line))
 {
     lxb_html_document_t *doc;

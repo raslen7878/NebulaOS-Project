@@ -18,6 +18,7 @@ void js_field(const char *tag, char *v, int max);
 void js_set_field(const char *tag, const char *value);
 const char *js_form_of(const char *tag);
 int js_submit(const char *form, char *url, int max);   /* 1: open url */
+int js_key(const char *id, char key);   /* keydown and keyup */
 int js_tick(void);                      /* timers; 1 if the page changed */
 /* tags move when the page changes: keep an id (64 bytes), then look it up */
 void js_id(const char *tag, char *id);

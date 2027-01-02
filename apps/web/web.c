@@ -2374,8 +2374,14 @@ static int edit(const char *html, const char *url, int n, char *link)
     draw(html, url);
     for (;;) {
         key = wait_key(html, url, id);
+        int typed = key != 0x1B ? js_key(id, key) : 0;  /* Esc always works */
         if (!(t = js_find(id)))
             break;
+        if (typed) {
+            draw(html, url);
+            if (typed == 2)
+                continue;
+        }
         if (!area && (key == '\n' || key == '\r')) { enter = 1; break; }
         if (key == 0x1B) {
             if (!area) { js_set_field(t, old); changed = 0; }
@@ -2450,6 +2456,11 @@ int web_view(const char *html, const char *url, char *link)
     draw(html, url);
     for (;;) {
         key = wait_key(html, url, 0);
+        if (key != 'q' && key != 0x1B) {        /* quitting always works */
+            int typed = js_key("", key);
+            if (typed) draw(html, url);
+            if (typed == 2) continue;
+        }
         n = 0;
         if (pending) {                          /* second digit, or Enter */
             if (key >= '0' && key <= '9') n = pending * 10 + key - '0';

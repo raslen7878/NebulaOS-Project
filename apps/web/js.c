@@ -912,8 +912,10 @@ static const char prelude[] =
     "           if (type === 'click') listen(this.key, !!h[type]); });"
     "  }"
     "  event('click'); event('input'); event('change'); event('submit');"
+    "  event('keydown'); event('keyup');"
     "  P.addEventListener = function(type, f) {"
-    "    if (type === 'click' || type === 'input' || type === 'change' || type === 'submit')"
+    "    if (type === 'click' || type === 'input' || type === 'change' || type === 'submit'"
+    "        || type === 'keydown' || type === 'keyup')"
     "      this['on' + type] = f; };"
     "  P.getAttribute = function(n) {"
     "    var v = getattr(this.key, String(n)); return v === undefined ? null : v; };"
@@ -1202,13 +1204,15 @@ static const char prelude[] =
     "  document.querySelectorAll = function(s) { return query(String(s), null).map(wrap); };"
     "  document.querySelector = function(s) {"
     "    return document.querySelectorAll(s)[0] || null; };"
+    "  var extra = null;\n"
     "  g.__fire = function(key, type, code) {\n"
     "    var self = wrap(key), stop = false, stopNow = false;\n"
     "    var e = { type: type, target: self, currentTarget: self, bubbles: true,\n"
     "      defaultPrevented: false,\n"
     "      preventDefault: function() { this.defaultPrevented = true; },\n"
     "      stopPropagation: function() { stop = true; },\n"
-    "      stopImmediatePropagation: function() { stop = stopNow = true; } };\n"
+    "    stopImmediatePropagation: function() { stop = stopNow = true; } };\n"
+    "  if (extra) Object.assign(e, extra);\n"
     "    function run(f, who) {\n"
     "      e.currentTarget = who;\n"
     "      try { if (f.call(who, e) === false) e.defaultPrevented = true; }\n"
@@ -1224,6 +1228,38 @@ static const char prelude[] =
     "        if (!stop && !stopNow && w.who === who && w.type === type) run(w.f, who); });\n"
     "    });\n"
     "    return !e.defaultPrevented;\n"
+    "  };\n"
+    "  var KEYS = { '\\n': ['Enter', 13], '\\r': ['Enter', 13], '\\x1b': ['Escape', 27],\n"
+    "    '\\b': ['Backspace', 8], '\\t': ['Tab', 9] };\n"
+    "  function heard(el, type) {\n"
+    "    for (var e = el; e; e = e.parentElement)\n"
+    "      if ((handlers[e.key] && handlers[e.key][type]) || e.getAttribute('on' + type) !== null)\n"
+    "        return true;\n"
+    "    return [document, g].some(function(who) {\n"
+    "      return typeof who['on' + type] === 'function' ||\n"
+    "        waiting.some(function(w) { return w.who === who && w.type === type; }); });\n"
+    "  }\n"
+    "  g.__key = function(id, ch) {\n"
+    "    var el = id ? wrap(id) : document.body, k = KEYS[ch] || [ch, ch.toUpperCase().charCodeAt(0)];\n"
+    "    var result = 0;\n"
+    "    ['keydown', 'keyup'].forEach(function(type) {\n"
+    "      if (!heard(el, type)) return;\n"
+    "      extra = { key: k[0], keyCode: k[1], which: k[1] };\n"
+    "      var ok = g.__fire(el.key, type, el.getAttribute('on' + type));\n"
+    "      [document, g].forEach(function(who) {\n"
+    "        var f = who['on' + type];\n"
+    "        if (typeof f === 'function') {\n"
+    "          var e = { type: type, target: el, key: k[0], keyCode: k[1], which: k[1],\n"
+    "                    preventDefault: function() { ok = false; },\n"
+    "                    stopPropagation: function() {} };\n"
+    "          call(f, who, e);\n"
+    "        }\n"
+    "      });\n"
+    "      extra = null;\n"
+    "      if (!result) result = 1;\n"
+    "      if (type === 'keydown' && !ok) result = 2;\n"
+    "    });\n"
+    "    return result;\n"
     "  };\n"
     "  var tasks = Object.create(null);"
     "  function later(repeats) {"
@@ -1733,6 +1769,45 @@ static int fire(const char *id, const char *type, const char *attribute)
 }
 
 struct event { char id[ID_MAX]; int go; };
+
+static void on_js_stack(void (*fn)(void *), const void *arg);
+
+static void press(void *arg)
+{
+    struct event *e = arg;
+    char ch[2] = { (char)e->go, 0 };
+    JSValue global = JS_GetGlobalObject(ctx), fn, r, args[2];
+    int go = 0;
+
+    fn = JS_GetPropertyStr(ctx, global, "__key");
+    args[0] = JS_NewString(ctx, e->id);
+    args[1] = JS_NewString(ctx, ch);
+    r = JS_Call(ctx, fn, JS_UNDEFINED, 2, args);
+    if (JS_IsException(r))
+        report_exception();
+    else
+        JS_ToInt32(ctx, &go, r);
+    e->go = go;
+    JS_FreeValue(ctx, args[0]);
+    JS_FreeValue(ctx, args[1]);
+    JS_FreeValue(ctx, r);
+    JS_FreeValue(ctx, fn);
+    JS_FreeValue(ctx, global);
+    run_jobs();
+}
+/* keydown then keyup for the element with this id ("" is the body):
+ * 0 nobody listens, 1 handled, 2 the default action was cancelled */
+int js_key(const char *id, char key)
+{
+    struct event e;
+
+    if (!ctx)
+        return 0;
+    snprintf(e.id, sizeof(e.id), "%s", id);
+    e.go = (unsigned char)key;
+    on_js_stack(press, &e);
+    return e.go;
+}
 
 static void click(void *arg)
 {

@@ -30,6 +30,20 @@ int driver_register(const driver_ops_t *ops)
     return 0;
 }
 
+/* Bit i is set once driver i has started successfully. */
+static uint32_t g_ready;
+
+const driver_ops_t *device_ask(uint32_t caps)
+{
+    int i;
+    if (!caps) return 0;
+    for (i = 0; i < g_driver_count && i < 32; i++) {
+        if ((g_ready & (1u << i)) && (g_drivers[i]->caps & caps) == caps)
+            return g_drivers[i];
+    }
+    return 0;
+}
+
 const driver_ops_t *driver_find_by_name(const char *name)
 {
     int i;
@@ -60,8 +74,8 @@ int drivers_init_all(void)
     }
 
     for (i = 0; i < g_driver_count; i++) {
-        if (g_drivers[i]->init) {
-            g_drivers[i]->init();
+        if (!g_drivers[i]->init || g_drivers[i]->init() == 0) {
+            if (i < 32) g_ready |= 1u << i;
         }
     }
     return 0;

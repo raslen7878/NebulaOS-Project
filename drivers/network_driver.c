@@ -37,6 +37,7 @@ static const driver_ops_t net_ops = {
     .shutdown = net_shutdown,
     .read = 0,
     .write = 0,
+    .caps = CAP_NETWORK,
 };
 
 int driver_network_register(void)

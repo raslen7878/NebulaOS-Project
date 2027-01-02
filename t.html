@@ -1,8 +1,10 @@
-<div id="box"><p id="a">Hello</p></div>
-<button onclick="document.getElementById('a').style.color='red'">Red</button>
-<button onclick="document.getElementById('box').style.display='none'">Hide</button>
-<button onclick="document.getElementById('a').parentElement.style.color='green'">Parent</button>
-<style>p{color:blue} div p{color:red}</style>
-<p>أنا برا</p>
-<div><p>Inside div</p></div>
-<p>Outside</p>
+<style>
+  body { max-width: 600px; margin: 0 auto; background: #eef; }
+  .box { background: #fc6; border: 2px solid #840; padding: 12px; text-align: center; }
+  .t { font-size: 18px; line-height: 1.5; text-indent: 30px; }
+</style>
+<body>
+<div class="box">Hello NebulaOS</div>
+<p class="t">A long paragraph to check wrapping, line height and the indent of the first line only.</p>
+<table border="1" cellpadding="5"><tr><th>CPU<th>RAM</tr><tr><td>x86<td>512 MB</tr></table>
+</body>

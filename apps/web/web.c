@@ -52,7 +52,8 @@ static int hex(char c)
     return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
 }
 #define NO_COLOR 0x01000000u
-struct style { uint32_t color; uint8_t scale, gap, display; };   /* display: 1 none */   /* 0 = not set */
+enum { F_BOLD = 1, F_UNDER = 2, F_STRIKE = 4 };
+struct style { uint32_t color; uint8_t scale, gap, display, flags; };   /* display: 1 none */   /* 0 = not set */
 static struct { char up[24], sel[24]; struct style st; } rules[48];
 /* the elements that are open right now, for selectors such as "div p" */
 static struct { char tag[10], classes[48], id[24]; } chain[32];
@@ -64,9 +65,25 @@ static void parse_color(const char *s, uint32_t *out)
 {
     static const struct { const char *n; uint8_t r, g, b; } known[] = {
         {"white",255,255,255}, {"black",0,0,0}, {"red",200,30,30},
-        {"green",20,130,50}, {"blue",30,70,200}, {"gray",110,110,110} };
+        {"green",20,130,50}, {"blue",30,70,200}, {"gray",110,110,110},
+        {"grey",110,110,110}, {"yellow",230,190,0}, {"orange",230,120,0},
+        {"purple",120,40,150}, {"navy",0,0,128}, {"teal",0,128,128},
+        {"pink",230,100,150}, {"silver",192,192,192}, {"maroon",128,0,0} };
     int v[6], n = 0, i;
     while (*s == ' ') ++s;
+    if (starts(s, "rgb")) {                     /* rgb() and rgba(), alpha ignored */
+        while (*s && *s != '(' && *s != ';' && *s != '<') ++s;
+        if (*s != '(') return;
+        for (++s; n < 3; ++n) {
+            while (*s == ' ' || *s == ',') ++s;
+            if (*s < '0' || *s > '9') return;
+            for (v[n] = 0; *s >= '0' && *s <= '9'; ++s)
+                if (v[n] < 1000) v[n] = v[n] * 10 + *s - '0';
+            if (v[n] > 255) v[n] = 255;
+        }
+        *out = framebuffer_rgb(v[0], v[1], v[2]);
+        return;
+    }
     if (*s == '#') {
         for (++s; n < 6 && hex(*s) >= 0; ++s) v[n++] = hex(*s);
         if (n == 6)
@@ -102,6 +119,14 @@ static void declarations(const char *s, char end, struct style *st)
         if (starts(s, "color:")) parse_color(s + 6, &st->color);
         else if (starts(s, "background:")) parse_color(s + 11, &back);
         else if (starts(s, "background-color:")) parse_color(s + 17, &back);
+        else if (starts(s, "font-weight:")) {
+            const char *v = blank(s + 12);
+            if (starts(v, "bold") || (*v >= '6' && *v <= '9')) st->flags |= F_BOLD;
+        } else if (starts(s, "text-decoration:")) {
+            const char *v = blank(s + 16);
+            if (starts(v, "underline")) st->flags |= F_UNDER;
+            else if (starts(v, "line-through")) st->flags |= F_STRIKE;
+        }
         else if (starts(s, "display:"))
             st->display = starts(blank(s + 8), "none") ? 1 : 2;
         else if (starts(s, "font-size:")) st->scale = pixels(s + 10) >= 20 ? 2 : 1;
@@ -133,7 +158,7 @@ static void parse_css(const char *s)
             char name[24], up[24];
             int n = 0, simple = 1;
             uint32_t keep = back;
-            struct style st = { NO_COLOR, 0, 0, 0 };
+            struct style st = { NO_COLOR, 0, 0, 0, 0 };
             sel = blank(sel);
             up[0] = 0;
             while (sel < body - 1 && *sel != ',') {
@@ -172,6 +197,7 @@ static void merge(struct style *to, const struct style *from)
     if (from->scale) to->scale = from->scale;
     if (from->gap) to->gap = from->gap;
     if (from->display) to->display = from->display;
+    to->flags |= from->flags;
 }
 /* does rule selector `sel` name this tag, one of its classes or its id? */
 static int matches(const char *sel, const char *tag, const char *classes, const char *id)
@@ -218,7 +244,7 @@ static void leave(const char *t)
 static int open_tag(const char *t)
 {
     char tag[10], classes[96], id[32], inline_css[160];
-    struct style st = { NO_COLOR, 0, 0, 0 }, own = { NO_COLOR, 0, 0, 0 };
+    struct style st = { NO_COLOR, 0, 0, 0, 0 }, own = { NO_COLOR, 0, 0, 0, 0 };
     uint32_t keep = back;
     int n = 0, i, pass;
 
@@ -253,7 +279,7 @@ static int open_tag(const char *t)
     if (sdepth && (tag[0] == 'p' || (tag[0] == 'l' && tag[1] == 'i')) &&
         matches(stack[sdepth - 1].tag, tag, "", ""))
         --sdepth;
-    if (own.color == NO_COLOR && !own.scale && !own.gap) {
+    if (own.color == NO_COLOR && !own.scale && !own.gap && !own.flags) {
         if (sdepth && matches(stack[sdepth - 1].tag, tag, "", ""))
             ++stack[sdepth - 1].same;            /* its end tag is not ours */
         return 0;
@@ -330,6 +356,7 @@ static void word(const char *w, int len, int scale, uint32_t c)
 {
     int i, width = 0, py;
     int right = edge;
+    int flags = sdepth ? stack[sdepth - 1].st.flags : 0;   /* from CSS */
     for (i = 0; i < len; ++i) width += ui_regular_width[w[i] - 32] * scale;
     int gap = space && x > LEFT ? ui_regular_width[0] * scale : 0;
     int h = (int)UI_FONT_HEIGHT * scale;
@@ -347,8 +374,8 @@ static void word(const char *w, int len, int scale, uint32_t c)
     /* underline and strike also cover the space before the word */
     if (py >= TOP && py + h < (int)framebuffer_get_height() &&
         x + gap + width <= right) {
-        if (under) framebuffer_fill_rect(x, py + h - 2 * scale, gap + width, scale, c);
-        if (strike) framebuffer_fill_rect(x, py + h / 2, gap + width, scale, c);
+        if (under || (flags & F_UNDER)) framebuffer_fill_rect(x, py + h - 2 * scale, gap + width, scale, c);
+        if (strike || (flags & F_STRIKE)) framebuffer_fill_rect(x, py + h / 2, gap + width, scale, c);
     }
     x += gap;
     for (i = 0; i < len; ++i) {
@@ -357,7 +384,7 @@ static void word(const char *w, int len, int scale, uint32_t c)
             py + (int)UI_FONT_HEIGHT * scale < (int)framebuffer_get_height())
         {
             glyph(x, py, w[i], scale, c);
-            if (bold) glyph(x + 1, py, w[i], scale, c);
+            if (bold || (flags & F_BOLD)) glyph(x + 1, py, w[i], scale, c);
         }
         x += gw;
     }

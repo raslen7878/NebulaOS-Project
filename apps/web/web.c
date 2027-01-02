@@ -52,7 +52,7 @@ static int hex(char c)
     return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
 }
 #define NO_COLOR 0x01000000u
-struct style { uint32_t color; uint8_t scale, gap; };   /* 0 = not set */
+struct style { uint32_t color; uint8_t scale, gap, display; };   /* display: 1 none */   /* 0 = not set */
 static struct { char sel[24]; struct style st; } rules[48];
 static struct { char tag[10]; struct style st; int same; } stack[16];
 static int nrules, sdepth;
@@ -99,6 +99,8 @@ static void declarations(const char *s, char end, struct style *st)
         if (starts(s, "color:")) parse_color(s + 6, &st->color);
         else if (starts(s, "background:")) parse_color(s + 11, &back);
         else if (starts(s, "background-color:")) parse_color(s + 17, &back);
+        else if (starts(s, "display:"))
+            st->display = starts(blank(s + 8), "none") ? 1 : 2;
         else if (starts(s, "font-size:")) st->scale = pixels(s + 10) >= 20 ? 2 : 1;
         else if (starts(s, "margin:") || starts(s, "margin-top:")) {
             int v = pixels(s + (low(s[6]) == ':' ? 7 : 11));
@@ -128,7 +130,7 @@ static void parse_css(const char *s)
             char name[24];
             int n = 0, simple = 1;
             uint32_t keep = back;
-            struct style st = { NO_COLOR, 0, 0 };
+            struct style st = { NO_COLOR, 0, 0, 0 };
             sel = blank(sel);
             while (sel < body - 1 && *sel != ',') {
                 if (*sel == ' ' || *sel == '\n') {
@@ -156,6 +158,7 @@ static void merge(struct style *to, const struct style *from)
     if (from->color != NO_COLOR) to->color = from->color;
     if (from->scale) to->scale = from->scale;
     if (from->gap) to->gap = from->gap;
+    if (from->display) to->display = from->display;
 }
 /* does rule selector `sel` name this tag, one of its classes or its id? */
 static int matches(const char *sel, const char *tag, const char *classes, const char *id)
@@ -175,7 +178,7 @@ static int matches(const char *sel, const char *tag, const char *classes, const 
 static int open_tag(const char *t)
 {
     char tag[10], classes[96], id[32], inline_css[160];
-    struct style st = { NO_COLOR, 0, 0 }, own = { NO_COLOR, 0, 0 };
+    struct style st = { NO_COLOR, 0, 0, 0 }, own = { NO_COLOR, 0, 0, 0 };
     uint32_t keep = back;
     int n = 0, i, pass;
 
@@ -196,6 +199,8 @@ static int open_tag(const char *t)
                 merge(&own, &rules[i].st);
     declarations(inline_css, '\0', &own);
     back = keep;
+    if (own.display == 1)
+        return -1;                              /* not shown at all */
 
     /* a new <p> or <li> ends the one before it */
     if (sdepth && (tag[0] == 'p' || (tag[0] == 'l' && tag[1] == 'i')) &&
@@ -213,6 +218,24 @@ static int open_tag(const char *t)
     stack[sdepth].st = st;
     stack[sdepth++].same = 0;
     return own.gap;
+}
+/* p points at the name of a hidden element: returns the '>' of its end tag */
+static const char *skip_element(const char *p)
+{
+    char name[10];
+    int n = 0, level = 1;
+
+    while (n < 9 && ((low(p[n]) >= 'a' && low(p[n]) <= 'z') || (p[n] >= '0' && p[n] <= '9'))) {
+        name[n] = low(p[n]);
+        ++n;
+    }
+    name[n] = '\0';
+    for (p = html_tag_end(p); *p && level; ++p)
+        if (*p == '<') {
+            if (p[1] == '/' && is_tag(p + 2, name)) --level;
+            else if (is_tag(p + 1, name)) ++level;
+        }
+    return html_tag_end(p);
 }
 /* t points at the name after "</" */
 static void close_tag(const char *t)
@@ -607,6 +630,11 @@ static void render(const char *s)
         if (closing) close_tag(p + 1);
         else if (*p != '!' && !is_tag(p, "script") && !is_tag(p, "style") && !is_tag(p, "title"))
             gap = open_tag(p - 1);
+        if (gap < 0) {
+            p = skip_element(p);
+            if (!*p) break;
+            continue;
+        }
         if (starts(p, "!--")) {
             while (*p && !starts(p, "-->")) ++p;
             if (*p) p += 2;

@@ -438,6 +438,71 @@ static int query(const char *sel, const char *from, const char *to,
     return n;
 }
 
+/* The element table: one row per element of the page, rebuilt on demand
+ * because scripts move the text around. */
+#define NODES_MAX 2048
+static struct { unsigned int start; short parent; } nodes[NODES_MAX];
+static int nnodes;
+
+static int node_char(char c)
+{
+    c |= 32;
+    return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
+}
+static int node_same(const char *a, const char *b)
+{
+    while (node_char(*a) && (*a | 32) == (*b | 32)) { ++a; ++b; }
+    return !node_char(*a) && !node_char(*b);
+}
+static int node_void(const char *n)
+{
+    static const char *const v[] = { "br", "hr", "img", "input", "meta", "link" };
+    int i;
+    for (i = 0; i < 6; ++i)
+        if (node_same(n, v[i])) return 1;
+    return 0;
+}
+static void build_nodes(void)
+{
+    const char *s = out;
+    int cur = -1, i;
+
+    nnodes = 0;
+    while (*s) {
+        if (*s != '<') { ++s; continue; }
+        if (s[1] == '/') {                      /* close the nearest match */
+            for (i = cur; i >= 0; i = nodes[i].parent)
+                if (node_same(out + nodes[i].start + 1, s + 2)) {
+                    cur = nodes[i].parent;
+                    break;
+                }
+        } else if (node_char(s[1]) && nnodes < NODES_MAX) {
+            nodes[nnodes].start = (unsigned int)(s - out);
+            nodes[nnodes].parent = (short)cur;
+            if (!node_void(s + 1)) cur = nnodes;
+            ++nnodes;
+        }
+        s = html_tag_end(s);
+        if (*s) ++s;
+    }
+}
+/* parent(id): the id of the enclosing element, or undefined */
+static duk_ret_t js_parent(duk_context *c)
+{
+    char *t = find_id(duk_to_string(c, 0));
+    char id[ID_MAX];
+    int i;
+
+    if (!t) return 0;
+    build_nodes();
+    for (i = 0; i < nnodes; ++i)
+        if (out + nodes[i].start == t) break;
+    if (i == nnodes || nodes[i].parent < 0) return 0;
+    ensure_id(out + nodes[nodes[i].parent].start, id);
+    duk_push_string(c, id);
+    return 1;
+}
+
 static int inner(const char *id, char **from, char **to)
 {
     return inner_at(find_id(id), from, to);
@@ -706,7 +771,7 @@ static duk_ret_t js_untimer(duk_context *c)
 /* the part of the DOM that is easier to write in JavaScript */
 static const char prelude[] =
     "(function(g, has, get, set, listen, getattr, setattr, query,"
-    "          getvalue, setvalue, timer, untimer) {"
+    "          getvalue, setvalue, timer, untimer, parent) {"
     "  var handlers = Object.create(null);"
     "  function El(key) { this.key = key; }"
     "  var P = El.prototype;"
@@ -719,6 +784,20 @@ static const char prelude[] =
     "                            return v === undefined ? '' : v; },"
     "         function(v) { setattr(this.key, attr, String(v)); });"
     "  }"
+    "  prop('parentElement', function() {"
+    "    var k = parent(this.key); return k === undefined ? null : wrap(k); });"
+    "  prop('style', function() {"
+    "    var key = this.key, s = {};"
+    "    ['display', 'color'].forEach(function(n) {"
+    "      var re = new RegExp('(^|;)\\\\s*' + n + '\\\\s*:\\\\s*([^;]*)', 'i');"
+    "      Object.defineProperty(s, n, {"
+    "        get: function() { var m = re.exec(getattr(key, 'style') || '');"
+    "                          return m ? m[2] : ''; },"
+    "        set: function(v) {"
+    "          var rest = (getattr(key, 'style') || '').replace(re, '');"
+    "          setattr(key, 'style', (v ? n + ':' + v + ';' : '') + rest); } });"
+    "    });"
+    "    return s; });"
     "  prop('value', function() { return getvalue(this.key); },"
     "       function(v) { setvalue(this.key, String(v)); });"
     "  attribute('className', 'class');"
@@ -822,17 +901,17 @@ static void boot(void)
     static const duk_c_function natives[] = { js_has, js_get, js_set, js_listen,
                                              js_getattr, js_setattr, js_query,
                                              js_getvalue, js_setvalue,
-                                             js_timer, js_untimer };
-    static const int nargs[] = { 1, 1, 2, 2, 2, 3, 2, 1, 2, 2, 1 };
+                                             js_timer, js_untimer, js_parent };
+    static const int nargs[] = { 1, 1, 2, 2, 2, 3, 2, 1, 2, 2, 1, 1 };
     int i;
 
     add_object(ctx, "document", "write", js_write);
     add_object(ctx, "console", "log", js_log);
     if (duk_peval_string(ctx, prelude) == 0) {
         duk_push_global_object(ctx);
-        for (i = 0; i < 11; ++i)
+        for (i = 0; i < 12; ++i)
             duk_push_c_function(ctx, natives[i], nargs[i]);
-        if (duk_pcall(ctx, 12) != 0)
+        if (duk_pcall(ctx, 13) != 0)
             report(duk_safe_to_string(ctx, -1));
     }
     duk_pop(ctx);
